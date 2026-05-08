@@ -1,0 +1,115 @@
+# Retrieval
+
+## Purpose
+
+Retrieval gives the formalizer mathematical memory. It should reduce hallucinated
+Lean names, improve statement shape, and provide examples of similar
+formalizations.
+
+Retrieval is evidence, not proof of semantic correctness.
+
+## Retrieval Priority
+
+```mermaid
+flowchart TB
+    Q["Canonical English + Normalized Intent"] --> T1["1. Trusted local examples"]
+    Q --> T2["2. pgvector over trusted examples"]
+    Q --> T3["3. LeanSearch / Loogle"]
+    Q --> T4["4. Local Mathlib search"]
+    Q --> T5["5. Verified synthetic examples<br/>weak context only"]
+
+    T1 --> NORM["Normalize to common result schema"]
+    T2 --> NORM
+    T3 --> NORM
+    T4 --> NORM
+    T5 --> NORM
+
+    NORM --> COMPRESS["Compress context"]
+    COMPRESS --> FORM["Formalizer input"]
+```
+
+## Input Schema
+
+```json
+{
+  "canonical_english": "For every natural number n, ...",
+  "domain": "number_theory",
+  "normalized_intent": {
+    "variables": [],
+    "assumptions": [],
+    "claim": "..."
+  },
+  "top_k": 10
+}
+```
+
+## Output Schema
+
+```json
+{
+  "candidates": [
+    {
+      "source": "trusted_db",
+      "name": "number_theory_sum_first_n_odd_numbers",
+      "lean_type": "theorem ...",
+      "import_module": "Mathlib",
+      "score": 0.87,
+      "why_relevant": "same finite sum shape",
+      "raw_result": {}
+    }
+  ]
+}
+```
+
+## Context Compression
+
+Do not pass large raw search results into prompts. Compress each result to:
+
+- source
+- theorem or declaration name
+- Lean type
+- import module if known
+- relevance reason
+- score
+
+## LeanSearch and Loogle
+
+External search clients should:
+
+- use timeouts
+- retry only transient failures
+- cache responses when useful
+- store raw payloads for reproducibility
+- normalize into the common candidate schema
+
+If LeanSearch fails, the pipeline should continue using local retrieval when
+possible.
+
+## Local Mathlib Search
+
+Local search may include:
+
+- grep or ripgrep over Mathlib source
+- declaration index
+- docstring index
+- type-shape search if available
+
+Local search should not block the pipeline indefinitely.
+
+## Matching and Warnings
+
+The retriever can flag possible mismatches, but validation owns final judgment.
+
+Useful warnings:
+
+- retrieved examples use `Finset.range n`; candidate uses `Finset.range (n+1)`
+- retrieved examples use `Nat`; candidate uses `Int`
+- retrieved theorem requires an assumption missing from the candidate
+- generated theorem uses a stronger typeclass than retrieved examples
+
+## Synthetic Data Policy
+
+Backtranslated or synthetic examples may help retrieval experiments, but only
+human-accepted examples are trusted. Synthetic examples should be visibly marked
+and lower priority.
+

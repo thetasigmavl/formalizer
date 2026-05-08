@@ -1,0 +1,220 @@
+# Implementation Plan
+
+## MVP Strategy
+
+Build the smallest complete system that can:
+
+1. accept a Chinese or English theorem statement
+2. produce Lean theorem candidates
+3. type-check them with Lean 4 and Mathlib
+4. validate semantic faithfulness
+5. present candidates for human review
+6. store accepted candidates as trusted examples
+
+Do not start with proof generation or fine-tuning.
+
+## Development Order
+
+```mermaid
+flowchart LR
+    A["1. Lean Checker"] --> B["2. LLM Client + Prompts"]
+    B --> C["3. FastAPI /formalize"]
+    C --> D["4. PostgreSQL Models + Migrations"]
+    D --> E["5. Validator<br/>round-trip + critic"]
+    E --> F["6. Human Review API"]
+    F --> G["7. Trusted DB Retrieval"]
+    G --> H["8. LeanSearch / Loogle"]
+    H --> I["9. Benchmark Runner"]
+    I --> J["10. Backtranslation Data Engine"]
+```
+
+## Phase 1: Lean Checker
+
+Implement:
+
+- local Lean project under `app/lean/project`
+- temporary candidate file writing
+- `lake env lean Candidate.lean`
+- timeout handling
+- Lean output classification
+- code sanitizer
+
+Acceptance:
+
+- a valid theorem with `by sorry` passes
+- syntax errors fail
+- unknown identifiers fail
+- `axiom`, `constant`, `unsafe`, and `example` are rejected
+
+## Phase 2: LLM Client and Prompts
+
+Implement:
+
+- provider abstraction
+- mock provider for tests
+- JSON schema validation
+- prompt files:
+  - `canonicalizer.md`
+  - `normalizer.md`
+  - `formalizer.md`
+  - `backtranslator.md`
+  - `critic.md`
+  - `repair.md`
+
+Acceptance:
+
+- each prompt returns parseable JSON
+- malformed JSON is handled explicitly
+- prompt hash or version is recorded
+
+## Phase 3: API and Pipeline
+
+Implement:
+
+- `POST /formalize`
+- `GET /formalize/{task_id}`
+- core orchestrator
+- task statuses
+- background execution option
+
+Acceptance:
+
+- one end-to-end task can run locally
+- task state is inspectable
+- failures include stage-specific reports
+
+## Phase 4: Database
+
+Implement migrations and repository helpers for:
+
+- formalization tasks
+- normalized intents
+- retrieved candidates
+- Lean candidates
+- validation runs
+- human reviews
+- accepted formalizations
+
+Acceptance:
+
+- no trusted record can be created without a human accept operation
+- validation runs are stored separately from candidates
+- prompt and model provenance are stored
+
+## Phase 5: Validation
+
+Implement:
+
+- hard gate aggregator
+- hidden assumption check
+- round-trip backtranslation
+- critic check
+- scoring
+
+Acceptance:
+
+- compiling but semantically suspicious statements are not automatically trusted
+- added assumptions are flagged
+- stronger typeclass assumptions are flagged
+
+## Phase 6: Review
+
+Implement:
+
+- accept endpoint
+- reject endpoint
+- review queue endpoint if useful
+- frontend or minimal review view
+
+Acceptance:
+
+- accept promotes to trusted examples
+- reject stores reviewer reason
+- validation report is visible to reviewer
+
+## Phase 7: Retrieval
+
+Implement:
+
+- trusted example search
+- vector search with pgvector
+- LeanSearch or Loogle integration
+- local Mathlib search if useful
+
+Acceptance:
+
+- retrieved context appears in formalizer input
+- raw retrieval payloads are stored
+- external search failure does not crash the whole pipeline
+
+## Phase 8: Benchmarks
+
+Build first benchmark set:
+
+```text
+number_theory: 40
+group_theory: 20
+```
+
+Metrics:
+
+- Lean type-check success rate
+- high-confidence rate
+- human acceptance among high-confidence
+- hidden-assumption failure rate
+- average repair attempts
+
+MVP targets:
+
+```text
+Lean type-check success rate >= 80%
+Automatic high-confidence rate >= 50%
+Human acceptance among high-confidence >= 85%
+Average repair attempts <= 2
+No hidden-assumption acceptance in reviewed samples
+```
+
+## Phase 9: Backtranslation Data Engine
+
+After the trusted path is stable, add:
+
+```text
+Mathlib theorem statement
+  -> informal natural-language paraphrase
+  -> automatic filters
+  -> optional human spot-check
+  -> retrieval or training data
+```
+
+Backtranslated data must not enter trusted examples without review.
+
+## First Demo Scenario
+
+Input:
+
+```text
+前 n 个奇数之和等于 n 的平方。
+```
+
+Expected candidate:
+
+```lean
+import Mathlib
+
+set_option autoImplicit false
+
+theorem number_theory_sum_first_n_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+```
+
+Expected report:
+
+```text
+Lean check: pass with sorry
+Hidden assumptions: pass
+Round-trip: pass
+Critic: pass
+Verdict: HIGH_CONFIDENCE, pending human review
+```
+

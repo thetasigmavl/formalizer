@@ -1,0 +1,135 @@
+# Architecture
+
+## System Goal
+
+Translate Chinese or English natural-language mathematical theorem statements
+into Lean 4 theorem statements using Mathlib. The MVP validates statements but
+does not generate proofs.
+
+The target workflow is:
+
+```text
+natural-language theorem
+  -> canonical English
+  -> structured mathematical intent
+  -> retrieved mathematical context
+  -> Lean theorem candidates
+  -> Lean type-checking
+  -> semantic validation
+  -> human review
+  -> trusted reusable database
+```
+
+## Overall Architecture
+
+```mermaid
+flowchart TB
+    U["User input<br/>Chinese or English theorem"] --> FE["Review UI / Web App"]
+
+    FE --> API["Backend API<br/>FastAPI"]
+    API --> ORCH["Pipeline Orchestrator"]
+
+    ORCH --> LANG["Language Detector"]
+    LANG --> CANON["Canonicalizer<br/>standard English theorem"]
+    CANON --> NORM["Intent Normalizer<br/>variables, assumptions, claim"]
+
+    NORM --> RET["Retriever"]
+    RET --> LDB["Trusted Local DB"]
+    RET --> VDB["Vector Index<br/>pgvector"]
+    RET --> LS["LeanSearch / Loogle"]
+    RET --> MATHLIB["Local Mathlib Search"]
+
+    RET --> FORM["LLM Formalizer<br/>GPT-5.5 via client abstraction"]
+    FORM --> CANDS["Lean theorem candidates"]
+
+    CANDS --> LEAN["Lean Checker<br/>Lean 4 + Mathlib"]
+    LEAN --> VAL["Semantic Validator"]
+
+    VAL --> ROUND["Round-trip Backtranslation"]
+    VAL --> CRITIC["LLM Critic"]
+    VAL --> ASSUMP["Hidden Assumption Check"]
+    VAL --> TEST["Small-instance Testing"]
+    VAL --> SCORE["Scoring / Ranking"]
+
+    SCORE --> REVIEW["Human Review Queue"]
+    REVIEW --> ACCEPT["Human Accepted"]
+    REVIEW --> REJECT["Rejected / Needs Repair"]
+
+    ACCEPT --> LDB
+    REJECT --> FORM
+
+    ORCH --> LOG["Logs / Metrics / Reports"]
+    LEAN --> LOG
+    VAL --> LOG
+```
+
+## Module Map
+
+| Module | Directory | Main Responsibility |
+|---|---|---|
+| API | `app/api` | HTTP routes for formalization, candidates, review |
+| Core | `app/core` | Pipeline orchestration and task state |
+| LLM | `app/llm` | Provider abstraction, prompt execution, JSON parsing |
+| Prompts | `app/llm/prompts` | Versioned prompt templates |
+| Lean | `app/lean` | Candidate sanitization, Lean execution, error parsing |
+| Retrieval | `app/retrieval` | Trusted DB, vector search, LeanSearch, Loogle, Mathlib search |
+| Validation | `app/validation` | Hard gates, semantic checks, scoring |
+| DB | `app/db` | Models, sessions, migrations, repository helpers |
+| Workers | `app/workers` | Background pipeline and batch jobs |
+| Frontend | `frontend` | Submission and human review UI |
+| Benchmarks | `benchmarks` | Statement formalization benchmark data and metrics |
+| Docs | `docs` | Architecture and implementation documentation |
+
+## Boundary Rules
+
+The dependency direction should be:
+
+```text
+api -> core -> llm / retrieval / lean / validation / db
+workers -> core
+frontend -> api
+```
+
+Keep these boundaries:
+
+- `api` should not contain pipeline logic.
+- `core` should not contain provider-specific LLM SDK calls.
+- `llm` should not know database table details.
+- `lean` should not decide semantic equivalence.
+- `validation` should not promote records to trusted status.
+- `db` should not call LLMs, Lean, or external search.
+
+## Data Trust Model
+
+```mermaid
+flowchart LR
+    RAW["raw_synthetic_examples<br/>generated or backtranslated"] --> WEAK["verified_synthetic_examples<br/>auto-checked only"]
+    WEAK --> REVIEW["human review"]
+    REVIEW --> TRUSTED["trusted_examples<br/>human accepted"]
+
+    RAW -. weak experimental use only .-> EXP["experiments"]
+    WEAK -. weak retrieval only .-> RET["retrieval context"]
+    TRUSTED --> FEW["few-shot prompts"]
+    TRUSTED --> VEC["vector search"]
+    TRUSTED --> BENCH["benchmarks when curated"]
+```
+
+Only human acceptance can create trusted examples.
+
+## MVP Guarantees
+
+The MVP should guarantee:
+
+- Each generated candidate has a reproducible Lean check result.
+- Each candidate has a validation report.
+- Human reviewers see the original problem, canonical English, normalized
+  intent, Lean theorem, retrieved context, and validation warnings.
+- Accepted candidates are stored separately from unreviewed candidates.
+
+The MVP does not guarantee:
+
+- A full proof.
+- Complete semantic certainty.
+- Coverage of all mathematical domains.
+- Full support for highly ambiguous graph theory or combinatorics statements.
+

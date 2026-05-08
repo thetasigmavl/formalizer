@@ -1,0 +1,11 @@
+name = "ai4math_lean"
+version = "0.1.0"
+defaultTargets = ["Ai4Math"]
+
+[[lean_lib]]
+name = "Ai4Math"
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.29.1"

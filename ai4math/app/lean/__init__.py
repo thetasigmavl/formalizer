@@ -1,0 +1,1 @@
+"""Lean candidate checking utilities."""

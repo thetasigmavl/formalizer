@@ -1,0 +1,6 @@
+.lake/
+.ai4math_tmp/
+*.olean
+*.ilean
+*.c
+*.o

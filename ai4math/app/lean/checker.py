@@ -1,0 +1,234 @@
+"""Lean checker entry point for theorem candidates."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import tempfile
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Callable, Sequence
+
+from app.lean.parser import LeanCheckStatus, classify_lean_output
+from app.lean.sanitizer import SanitizationError, sanitize_lean_candidate
+
+
+PROJECT_DIR = Path(__file__).resolve().parent / "project"
+LEAN_PROJECT_DIR_ENV = "AI4MATH_LEAN_PROJECT_DIR"
+DEFAULT_TIMEOUT_SECONDS = 30.0
+
+CommandRunner = Callable[[Sequence[str], Path, float], subprocess.CompletedProcess[str]]
+
+
+@dataclass(frozen=True)
+class LeanCheckResult:
+    status: LeanCheckStatus
+    passed: bool
+    stdout: str
+    stderr: str
+    command: tuple[str, ...]
+    timeout_seconds: float
+    returncode: int | None
+    elapsed_seconds: float
+    project_dir: str
+    candidate_path: str | None
+    sanitized_code: str | None
+    message: str
+    rejected_by_sanitizer: bool = False
+    sanitizer_reason: str | None = None
+
+    @property
+    def classification(self) -> str:
+        return self.status.value
+
+    def to_dict(self) -> dict[str, object]:
+        data = asdict(self)
+        data["status"] = self.status.value
+        data["classification"] = self.status.value
+        return data
+
+
+class LeanChecker:
+    """Check a single Lean theorem candidate through `lake env lean`."""
+
+    def __init__(
+        self,
+        *,
+        project_dir: Path | str | None = None,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        runner: CommandRunner | None = None,
+    ) -> None:
+        self.project_dir = _resolve_project_dir(project_dir)
+        self.timeout_seconds = timeout_seconds
+        self.runner = runner or _run_subprocess
+
+    def check(self, lean_code: str) -> LeanCheckResult:
+        start = time.monotonic()
+
+        try:
+            sanitized = sanitize_lean_candidate(lean_code)
+        except SanitizationError as exc:
+            return LeanCheckResult(
+                status=LeanCheckStatus.OTHER_ERROR,
+                passed=False,
+                stdout="",
+                stderr=str(exc),
+                command=(),
+                timeout_seconds=self.timeout_seconds,
+                returncode=None,
+                elapsed_seconds=time.monotonic() - start,
+                project_dir=str(self.project_dir),
+                candidate_path=None,
+                sanitized_code=None,
+                message=f"Rejected by sanitizer: {exc}",
+                rejected_by_sanitizer=True,
+                sanitizer_reason=exc.reason,
+            )
+
+        tmp_root = self.project_dir / ".ai4math_tmp"
+        tmp_root.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix="candidate_", dir=tmp_root) as tmp_dir_name:
+            candidate_path = Path(tmp_dir_name) / "Candidate.lean"
+            candidate_path.write_text(sanitized.code, encoding="utf-8")
+            lean_path = candidate_path.relative_to(self.project_dir).as_posix()
+            command = ("lake", "env", "lean", lean_path)
+
+            try:
+                completed = self.runner(command, self.project_dir, self.timeout_seconds)
+            except subprocess.TimeoutExpired as exc:
+                elapsed = time.monotonic() - start
+                stdout = _coerce_output(exc.stdout)
+                stderr = _coerce_output(exc.stderr)
+                return LeanCheckResult(
+                    status=LeanCheckStatus.TIMEOUT,
+                    passed=False,
+                    stdout=stdout,
+                    stderr=stderr,
+                    command=command,
+                    timeout_seconds=self.timeout_seconds,
+                    returncode=None,
+                    elapsed_seconds=elapsed,
+                    project_dir=str(self.project_dir),
+                    candidate_path=lean_path,
+                    sanitized_code=sanitized.code,
+                    message="Lean check timed out",
+                )
+            except FileNotFoundError as exc:
+                elapsed = time.monotonic() - start
+                return LeanCheckResult(
+                    status=LeanCheckStatus.OTHER_ERROR,
+                    passed=False,
+                    stdout="",
+                    stderr=str(exc),
+                    command=command,
+                    timeout_seconds=self.timeout_seconds,
+                    returncode=None,
+                    elapsed_seconds=elapsed,
+                    project_dir=str(self.project_dir),
+                    candidate_path=lean_path,
+                    sanitized_code=sanitized.code,
+                    message="Could not execute lake; ensure Lean/Lake is installed and on PATH",
+                )
+
+            stdout = _coerce_output(completed.stdout)
+            stderr = _coerce_output(completed.stderr)
+            status = classify_lean_output(stdout, stderr, completed.returncode)
+            passed = status == LeanCheckStatus.PASS_WITH_SORRY
+
+            return LeanCheckResult(
+                status=status,
+                passed=passed,
+                stdout=stdout,
+                stderr=stderr,
+                command=command,
+                timeout_seconds=self.timeout_seconds,
+                returncode=completed.returncode,
+                elapsed_seconds=time.monotonic() - start,
+                project_dir=str(self.project_dir),
+                candidate_path=lean_path,
+                sanitized_code=sanitized.code,
+                message=status.value,
+            )
+
+
+def check_lean_candidate(
+    lean_code: str,
+    *,
+    project_dir: Path | str | None = None,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    runner: CommandRunner | None = None,
+) -> LeanCheckResult:
+    return LeanChecker(
+        project_dir=project_dir,
+        timeout_seconds=timeout_seconds,
+        runner=runner,
+    ).check(lean_code)
+
+
+def _resolve_project_dir(project_dir: Path | str | None = None) -> Path:
+    if project_dir is not None:
+        return Path(project_dir)
+
+    env_project_dir = os.environ.get(LEAN_PROJECT_DIR_ENV)
+    if env_project_dir:
+        return Path(env_project_dir).expanduser()
+
+    return PROJECT_DIR
+
+
+def _run_subprocess(
+    command: Sequence[str],
+    cwd: Path,
+    timeout_seconds: float,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        list(command),
+        cwd=str(cwd),
+        timeout=timeout_seconds,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _coerce_output(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    cli = argparse.ArgumentParser(description="Check a Lean theorem candidate with lake env lean.")
+    cli.add_argument("file", nargs="?", help="Lean candidate file. Reads stdin when omitted.")
+    cli.add_argument(
+        "--project-dir",
+        default=None,
+        help=f"Path to the Lean Lake project. Defaults to ${LEAN_PROJECT_DIR_ENV} or {PROJECT_DIR}.",
+    )
+    cli.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, help="Timeout in seconds.")
+    args = cli.parse_args(argv)
+
+    if args.file:
+        lean_code = Path(args.file).read_text(encoding="utf-8")
+    else:
+        import sys
+
+        lean_code = sys.stdin.read()
+
+    result = check_lean_candidate(
+        lean_code,
+        project_dir=args.project_dir,
+        timeout_seconds=args.timeout,
+    )
+    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    return 0 if result.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
