@@ -8,10 +8,39 @@ python3 -m pip install -r requirements.txt
 
 ## Run The API
 
-The Phase 3 API uses the mock LLM provider by default. It does not call a real
-OpenAI provider. Lean checking runs only when `/formalize` is called.
+The API uses the mock LLM provider by default. If you do not set
+`AI4MATH_LLM_PROVIDER=openai`, it will not call the OpenAI API and does not
+need `OPENAI_API_KEY`. Lean checking runs only when `/formalize` is called.
 
 ```bash
+python3 -m uvicorn app.main:app --reload
+```
+
+## Use The Real OpenAI Provider
+
+Install dependencies, then opt in explicitly with environment variables:
+
+```bash
+python3 -m pip install -r requirements.txt
+
+export AI4MATH_LLM_PROVIDER=openai
+export OPENAI_API_KEY="<your-openai-api-key>"
+export AI4MATH_OPENAI_MODEL="gpt-5.5"
+export AI4MATH_LLM_TEMPERATURE="0"
+export AI4MATH_LLM_TIMEOUT_SECONDS="60"
+
+python3 -m uvicorn app.main:app --reload
+```
+
+`AI4MATH_OPENAI_MODEL`, `AI4MATH_LLM_TEMPERATURE`, and
+`AI4MATH_LLM_TIMEOUT_SECONDS` are optional. The model defaults to `gpt-5.5`,
+temperature defaults to `0`, and timeout defaults to `60` seconds.
+
+To return to the deterministic mock provider:
+
+```bash
+unset AI4MATH_LLM_PROVIDER
+unset OPENAI_API_KEY
 python3 -m uvicorn app.main:app --reload
 ```
 

@@ -1,0 +1,119 @@
+"""OpenAI-backed implementation of the LLM provider interface."""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+
+OPENAI_JSON_INSTRUCTIONS = (
+    "You are the AI4Math Lean formalization assistant. "
+    "Return exactly one JSON object that matches the requested schema. "
+    "Do not include Markdown fences, prose, comments, or extra text."
+)
+
+
+class OpenAIProviderError(RuntimeError):
+    """Raised when the OpenAI provider cannot complete a request."""
+
+
+class OpenAIProvider:
+    provider_name = "openai"
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model_name: str = "gpt-5.5",
+        timeout_seconds: float = 60.0,
+        client: Any | None = None,
+    ) -> None:
+        if not api_key or not api_key.strip():
+            raise OpenAIProviderError("OPENAI_API_KEY is required for OpenAIProvider")
+        if not model_name or not model_name.strip():
+            raise OpenAIProviderError("AI4MATH_OPENAI_MODEL must be a non-empty string")
+        if timeout_seconds <= 0:
+            raise OpenAIProviderError("AI4MATH_LLM_TIMEOUT_SECONDS must be positive")
+
+        self.model_name = model_name.strip()
+        self.timeout_seconds = float(timeout_seconds)
+        self._api_key = api_key
+        self._client = client or self._build_client(api_key)
+
+    def complete(
+        self,
+        *,
+        prompt_name: str,
+        prompt: str,
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
+        try:
+            response = self._client.chat.completions.create(
+                model=self.model_name,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": OPENAI_JSON_INSTRUCTIONS,
+                    },
+                    {
+                        "role": "user",
+                        "content": prompt,
+                    },
+                ],
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format={"type": "json_object"},
+            )
+        except Exception as exc:
+            message = _redact_secret(str(exc), self._api_key)
+            raise OpenAIProviderError(
+                "OpenAI request failed for "
+                f"prompt {prompt_name!r}, model {self.model_name!r}: {message}"
+            ) from None
+
+        raw_text = _extract_response_text(response)
+        if not raw_text.strip():
+            raise OpenAIProviderError(
+                "OpenAI response did not contain text output for "
+                f"prompt {prompt_name!r}, model {self.model_name!r}"
+            )
+        return raw_text
+
+    def _build_client(self, api_key: str) -> Any:
+        try:
+            from openai import OpenAI
+        except ImportError as exc:
+            raise OpenAIProviderError(
+                "The openai SDK is not installed. Install requirements.txt before "
+                "using AI4MATH_LLM_PROVIDER=openai."
+            ) from exc
+
+        return OpenAI(api_key=api_key, timeout=self.timeout_seconds)
+
+
+def _extract_response_text(response: Any) -> str:
+    choices = _get(response, "choices")
+    if isinstance(choices, list) and choices:
+        message = _get(choices[0], "message")
+        content = _get(message, "content")
+        if isinstance(content, str):
+            return content
+
+    if isinstance(response, str):
+        return response
+
+    raise OpenAIProviderError(
+        "OpenAI response shape is missing choices[0].message.content"
+    )
+
+
+def _get(value: Any, name: str) -> Any:
+    if isinstance(value, Mapping):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
+def _redact_secret(message: str, secret: str) -> str:
+    if not secret:
+        return message
+    return message.replace(secret, "[redacted]")

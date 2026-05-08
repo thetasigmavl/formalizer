@@ -8,11 +8,11 @@ from dataclasses import asdict, dataclass, field, is_dataclass
 from threading import Lock
 from typing import Any, Callable, Mapping
 
+from app.core.llm_factory import create_llm_client
 from app.core.status import TaskStatus
 from app.lean.checker import LeanCheckResult, check_lean_candidate
 from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient, LLMResponseError
-from app.llm.mock_provider import MockLLMProvider
 from app.llm.schemas import (
     CanonicalizerRequest,
     FormalizerRequest,
@@ -163,7 +163,7 @@ class FormalizationPipeline:
         lean_checker: LeanCheckerCallable = check_lean_candidate,
     ) -> None:
         self.store = store or InMemoryTaskStore()
-        self.llm_client = llm_client or LLMClient(MockLLMProvider())
+        self.llm_client = llm_client or create_llm_client()
         self.lean_checker = lean_checker
 
     def run(self, request: FormalizationInput) -> FormalizationTask:
@@ -282,4 +282,3 @@ def _exception_lean_result(exc: Exception) -> JsonDict:
         "rejected_by_sanitizer": False,
         "sanitizer_reason": None,
     }
-
