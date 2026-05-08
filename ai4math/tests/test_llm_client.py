@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+import socket
+import unittest
+from unittest.mock import patch
+
+from app.llm.client import LLMClient, MalformedLLMResponseError
+from app.llm.mock_provider import MockLLMProvider
+from app.llm.schemas import (
+    CanonicalizerRequest,
+    FormalizerRequest,
+    NormalizerRequest,
+)
+
+
+class LLMClientTests(unittest.TestCase):
+    def test_mock_canonicalizer_returns_parseable_json(self) -> None:
+        provider = MockLLMProvider()
+        client = LLMClient(provider)
+
+        result = client.canonicalize(
+            CanonicalizerRequest(
+                problem="前 n 个奇数之和等于 n 的平方。",
+                language_hint="zh",
+            )
+        )
+
+        self.assertEqual(result.data.language, "zh")
+        self.assertIn("natural number n", result.data.canonical_english)
+        self.assertEqual(result.record.provider, "mock")
+        self.assertEqual(result.record.prompt_name, "canonicalizer")
+        self.assertEqual(provider.calls[0].prompt_name, "canonicalizer")
+
+    def test_mock_normalizer_returns_structured_intent(self) -> None:
+        provider = MockLLMProvider()
+        client = LLMClient(provider)
+
+        result = client.normalize(
+            NormalizerRequest(
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd numbers is n squared."
+                ),
+                domain_hint="number_theory",
+            )
+        )
+
+        self.assertEqual(result.data.variables[0].name, "n")
+        self.assertEqual(result.data.assumptions, [])
+        self.assertIn("n^2", result.data.claim)
+        self.assertIn("Use Finset.range n", result.data.formal_choices)
+
+    def test_mock_formalizer_returns_theorem_candidate(self) -> None:
+        provider = MockLLMProvider()
+        client = LLMClient(provider)
+        normalized = client.normalize(
+            NormalizerRequest(
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd numbers is n squared."
+                )
+            )
+        ).data
+
+        result = client.formalize(
+            FormalizerRequest(
+                original_problem="前 n 个奇数之和等于 n 的平方。",
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent=normalized,
+                retrieved_candidates=[],
+            )
+        )
+
+        self.assertGreaterEqual(len(result.data.candidates), 1)
+        candidate = result.data.candidates[0]
+        self.assertEqual(candidate.imports, ["Mathlib"])
+        self.assertIn("import Mathlib", candidate.lean_code)
+        self.assertIn("set_option autoImplicit false", candidate.lean_code)
+        self.assertIn("theorem ", candidate.lean_code)
+        self.assertIn("sorry", candidate.lean_code)
+
+    def test_malformed_json_fails_with_clear_error(self) -> None:
+        provider = MockLLMProvider(responses={"canonicalizer": "not json at all"})
+        client = LLMClient(provider)
+
+        with self.assertRaises(MalformedLLMResponseError) as context:
+            client.canonicalize(CanonicalizerRequest(problem="A theorem."))
+
+        message = str(context.exception)
+        self.assertIn("Malformed JSON", message)
+        self.assertIn("canonicalizer", message)
+        self.assertIn("mock", message)
+
+    def test_prompt_hash_and_version_are_recorded(self) -> None:
+        provider = MockLLMProvider()
+        client = LLMClient(provider)
+
+        result = client.canonicalize(CanonicalizerRequest(problem="A theorem."))
+
+        self.assertEqual(result.record.prompt_version, "v1")
+        self.assertEqual(len(result.record.prompt_hash), 64)
+        self.assertEqual(result.record.parsed_response["language"], "zh")
+        self.assertTrue(result.record.raw_response.startswith("{"))
+
+    def test_mock_provider_does_not_use_network_or_openai_api(self) -> None:
+        provider = MockLLMProvider()
+        client = LLMClient(provider)
+
+        with patch.object(socket, "create_connection", side_effect=AssertionError("network used")):
+            result = client.canonicalize(CanonicalizerRequest(problem="A theorem."))
+
+        self.assertEqual(result.record.provider, "mock")
+        self.assertEqual(len(provider.calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
