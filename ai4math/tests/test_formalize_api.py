@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import socket
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from app.core.pipeline import FormalizationPipeline, InMemoryTaskStore
+from app.core.status import TaskStatus
+from app.lean.checker import LeanCheckResult
+from app.lean.parser import LeanCheckStatus
+from app.llm.client import LLMClient
+from app.llm.mock_provider import MockLLMProvider
+from app.main import create_app
+
+
+def passing_lean_checker(lean_code: str) -> LeanCheckResult:
+    return LeanCheckResult(
+        status=LeanCheckStatus.PASS_WITH_SORRY,
+        passed=True,
+        stdout="",
+        stderr="warning: declaration uses 'sorry'",
+        command=("lake", "env", "lean", "Candidate.lean"),
+        timeout_seconds=30.0,
+        returncode=0,
+        elapsed_seconds=0.01,
+        project_dir="/fake/lean/project",
+        candidate_path="Candidate.lean",
+        sanitized_code=lean_code,
+        message=LeanCheckStatus.PASS_WITH_SORRY.value,
+    )
+
+
+def failing_lean_checker(lean_code: str) -> LeanCheckResult:
+    return LeanCheckResult(
+        status=LeanCheckStatus.TYPE_MISMATCH,
+        passed=False,
+        stdout="",
+        stderr="Candidate.lean:5:30: error: type mismatch",
+        command=("lake", "env", "lean", "Candidate.lean"),
+        timeout_seconds=30.0,
+        returncode=1,
+        elapsed_seconds=0.01,
+        project_dir="/fake/lean/project",
+        candidate_path="Candidate.lean",
+        sanitized_code=lean_code,
+        message=LeanCheckStatus.TYPE_MISMATCH.value,
+    )
+
+
+def build_test_client(
+    *,
+    provider: MockLLMProvider | None = None,
+    lean_checker=passing_lean_checker,
+) -> tuple[httpx.AsyncClient, MockLLMProvider]:
+    provider = provider or MockLLMProvider()
+    pipeline = FormalizationPipeline(
+        store=InMemoryTaskStore(),
+        llm_client=LLMClient(provider),
+        lean_checker=lean_checker,
+    )
+    app = create_app(pipeline=pipeline)
+    transport = httpx.ASGITransport(app=app)
+    return httpx.AsyncClient(transport=transport, base_url="http://testserver"), provider
+
+
+class FormalizeApiTests(unittest.TestCase):
+    def test_post_formalize_returns_task_id_and_best_candidate(self) -> None:
+        import asyncio
+
+        asyncio.run(self._test_post_formalize_returns_task_id_and_best_candidate())
+
+    async def _test_post_formalize_returns_task_id_and_best_candidate(self) -> None:
+        client, _provider = build_test_client()
+
+        async with client:
+            response = await client.post(
+                "/formalize",
+                json={
+                    "problem": "前 n 个奇数之和等于 n 的平方。",
+                    "language_hint": "zh",
+                    "domain_hint": "number_theory",
+                    "max_candidates": 1,
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["task_id"])
+        self.assertEqual(payload["status"], TaskStatus.HUMAN_REVIEW.value)
+        self.assertIn("natural number n", payload["canonical_english"])
+        self.assertEqual(payload["normalized_intent"]["domain"], "number_theory")
+        self.assertEqual(len(payload["candidates"]), 1)
+        self.assertIsNotNone(payload["best_candidate"])
+        self.assertIn("theorem ", payload["best_candidate"]["lean_code"])
+        self.assertTrue(payload["lean_check_result"]["passed"])
+
+    def test_get_formalize_returns_same_task(self) -> None:
+        import asyncio
+
+        asyncio.run(self._test_get_formalize_returns_same_task())
+
+    async def _test_get_formalize_returns_same_task(self) -> None:
+        client, _provider = build_test_client()
+
+        async with client:
+            created = (
+                await client.post(
+                    "/formalize",
+                    json={"problem": "The sum of the first n odd numbers is n squared."},
+                )
+            ).json()
+
+            response = await client.get(f"/formalize/{created['task_id']}")
+
+        self.assertEqual(response.status_code, 200)
+        fetched = response.json()
+        self.assertEqual(fetched["task_id"], created["task_id"])
+        self.assertEqual(fetched["best_candidate"], created["best_candidate"])
+
+    def test_mock_llm_is_used_without_network(self) -> None:
+        import asyncio
+
+        asyncio.run(self._test_mock_llm_is_used_without_network())
+
+    async def _test_mock_llm_is_used_without_network(self) -> None:
+        client, provider = build_test_client()
+
+        async with client:
+            with patch.object(socket, "create_connection", side_effect=AssertionError("network used")):
+                response = await client.post(
+                    "/formalize",
+                    json={"problem": "The sum of the first n odd numbers is n squared."},
+                )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([call.prompt_name for call in provider.calls], [
+            "canonicalizer",
+            "normalizer",
+            "formalizer",
+        ])
+
+    def test_bad_lean_candidate_is_rejected_with_error(self) -> None:
+        import asyncio
+
+        asyncio.run(self._test_bad_lean_candidate_is_rejected_with_error())
+
+    async def _test_bad_lean_candidate_is_rejected_with_error(self) -> None:
+        bad_lean = (
+            "import Mathlib\n\n"
+            "set_option autoImplicit false\n\n"
+            "theorem bad_candidate : (1 : Nat) = (1 : Int) := by\n"
+            "  sorry"
+        )
+        provider = MockLLMProvider(
+            responses={
+                "formalizer": {
+                    "candidates": [
+                        {
+                            "theorem_name": "bad_candidate",
+                            "lean_code": bad_lean,
+                            "imports": ["Mathlib"],
+                            "formalization_notes": [],
+                            "possible_issues": ["Intentional type mismatch for test."],
+                            "confidence": 0.5,
+                        }
+                    ]
+                }
+            }
+        )
+        client, _provider = build_test_client(
+            provider=provider,
+            lean_checker=failing_lean_checker,
+        )
+
+        async with client:
+            response = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
+        self.assertIsNone(payload["best_candidate"])
+        self.assertFalse(payload["lean_check_result"]["passed"])
+        self.assertEqual(payload["lean_check_result"]["classification"], "TYPE_MISMATCH")
+        self.assertIn("No generated Lean candidate passed", payload["errors"][0]["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()
