@@ -4,7 +4,7 @@ import socket
 import unittest
 from unittest.mock import patch
 
-from app.llm.client import LLMClient, MalformedLLMResponseError
+from app.llm.client import LLMClient, LLMProviderCallError, MalformedLLMResponseError
 from app.llm.mock_provider import MockLLMProvider
 from app.llm.schemas import (
     CanonicalizerRequest,
@@ -90,6 +90,32 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("Malformed JSON", message)
         self.assertIn("canonicalizer", message)
         self.assertIn("mock", message)
+
+    def test_provider_call_error_is_wrapped_with_context(self) -> None:
+        class FailingProvider:
+            provider_name = "failing"
+            model_name = "test-model"
+
+            def complete(
+                self,
+                *,
+                prompt_name: str,
+                prompt: str,
+                temperature: float,
+                max_tokens: int,
+            ) -> str:
+                raise RuntimeError("upstream request failed")
+
+        client = LLMClient(FailingProvider())
+
+        with self.assertRaises(LLMProviderCallError) as context:
+            client.canonicalize(CanonicalizerRequest(problem="A theorem."))
+
+        message = str(context.exception)
+        self.assertIn("Provider request failed", message)
+        self.assertIn("failing", message)
+        self.assertIn("test-model", message)
+        self.assertIn("canonicalizer", message)
 
     def test_prompt_hash_and_version_are_recorded(self) -> None:
         provider = MockLLMProvider()

@@ -57,6 +57,10 @@ class LLMResponseSchemaError(LLMResponseError):
     """Raised when valid JSON does not match the expected schema."""
 
 
+class LLMProviderCallError(RuntimeError):
+    """Raised when the provider cannot complete the model request."""
+
+
 @dataclass(frozen=True)
 class LLMCallResult(Generic[ResponseT]):
     data: ResponseT
@@ -183,12 +187,19 @@ class LLMClient:
         prompt_template = self.prompt_store.load(prompt_name)
         request_data = to_jsonable(request)
         prompt = render_prompt(prompt_template, request_data)
-        raw_response = self.provider.complete(
-            prompt_name=prompt_name,
-            prompt=prompt,
-            temperature=resolved_temperature,
-            max_tokens=resolved_max_tokens,
-        )
+        try:
+            raw_response = self.provider.complete(
+                prompt_name=prompt_name,
+                prompt=prompt,
+                temperature=resolved_temperature,
+                max_tokens=resolved_max_tokens,
+            )
+        except Exception as exc:
+            raise LLMProviderCallError(
+                "Provider request failed for "
+                f"provider {self._provider_name!r}, model {self._model_name!r}, "
+                f"prompt {prompt_name!r}: {exc}"
+            ) from exc
         parsed_response = self._parse_json(raw_response, prompt_name)
 
         try:
@@ -244,6 +255,7 @@ __all__: Sequence[str] = (
     "LLMCallResult",
     "LLMClient",
     "LLMProvider",
+    "LLMProviderCallError",
     "LLMResponseError",
     "LLMResponseSchemaError",
     "MalformedLLMResponseError",

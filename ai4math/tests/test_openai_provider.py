@@ -3,17 +3,20 @@ from __future__ import annotations
 import unittest
 
 from app.llm.client import LLMClient, MalformedLLMResponseError
-from app.llm.openai_provider import OpenAIProvider
+from app.llm.openai_provider import OpenAIProvider, OpenAIProviderError
 from app.llm.schemas import CanonicalizerRequest
 
 
 class FakeChatCompletionsClient:
-    def __init__(self, output_text: str) -> None:
+    def __init__(self, output_text: str, error: Exception | None = None) -> None:
         self.output_text = output_text
+        self.error = error
         self.calls: list[dict[str, object]] = []
 
     def create(self, **kwargs: object) -> object:
         self.calls.append(kwargs)
+        if self.error is not None:
+            raise self.error
         return {
             "choices": [
                 {
@@ -26,13 +29,13 @@ class FakeChatCompletionsClient:
 
 
 class FakeChatClient:
-    def __init__(self, output_text: str) -> None:
-        self.completions = FakeChatCompletionsClient(output_text)
+    def __init__(self, output_text: str, error: Exception | None = None) -> None:
+        self.completions = FakeChatCompletionsClient(output_text, error)
 
 
 class FakeOpenAIClient:
-    def __init__(self, output_text: str) -> None:
-        self.chat = FakeChatClient(output_text)
+    def __init__(self, output_text: str, error: Exception | None = None) -> None:
+        self.chat = FakeChatClient(output_text, error)
 
 
 class OpenAIProviderTests(unittest.TestCase):
@@ -79,6 +82,29 @@ class OpenAIProviderTests(unittest.TestCase):
         self.assertIn("Malformed JSON", message)
         self.assertIn("openai", message)
         self.assertIn("canonicalizer", message)
+
+    def test_openai_provider_strips_key_before_redacting_errors(self) -> None:
+        fake_client = FakeOpenAIClient(
+            "",
+            error=RuntimeError("invalid_api_key: test-key was rejected"),
+        )
+        provider = OpenAIProvider(
+            api_key=" test-key ",
+            model_name="test-model",
+            client=fake_client,
+        )
+
+        with self.assertRaises(OpenAIProviderError) as context:
+            provider.complete(
+                prompt_name="canonicalizer",
+                prompt="Return JSON.",
+                temperature=0.0,
+                max_tokens=10,
+            )
+
+        message = str(context.exception)
+        self.assertIn("[redacted]", message)
+        self.assertNotIn("test-key", message)
 
 
 if __name__ == "__main__":

@@ -34,10 +34,11 @@ class OpenAIProvider:
         if timeout_seconds <= 0:
             raise OpenAIProviderError("AI4MATH_LLM_TIMEOUT_SECONDS must be positive")
 
+        normalized_api_key = api_key.strip()
         self.model_name = model_name.strip()
         self.timeout_seconds = float(timeout_seconds)
-        self._api_key = api_key
-        self._client = client or self._build_client(api_key)
+        self._api_key = normalized_api_key
+        self._client = client or self._build_client(normalized_api_key)
 
     def complete(
         self,

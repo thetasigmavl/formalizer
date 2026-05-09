@@ -141,6 +141,50 @@ class FormalizeApiTests(unittest.TestCase):
             "formalizer",
         ])
 
+    def test_provider_failure_returns_rejected_task_not_500(self) -> None:
+        import asyncio
+
+        asyncio.run(self._test_provider_failure_returns_rejected_task_not_500())
+
+    async def _test_provider_failure_returns_rejected_task_not_500(self) -> None:
+        class FailingProvider:
+            provider_name = "openai"
+            model_name = "test-model"
+
+            def complete(
+                self,
+                *,
+                prompt_name: str,
+                prompt: str,
+                temperature: float,
+                max_tokens: int,
+            ) -> str:
+                raise RuntimeError("invalid_api_key")
+
+        pipeline = FormalizationPipeline(
+            store=InMemoryTaskStore(),
+            llm_client=LLMClient(FailingProvider()),
+            lean_checker=passing_lean_checker,
+        )
+        app = create_app(pipeline=pipeline)
+        transport = httpx.ASGITransport(app=app)
+
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+        ) as client:
+            response = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
+        self.assertEqual(payload["errors"][0]["stage"], "llm")
+        self.assertEqual(payload["errors"][0]["message"], "LLM provider request failed")
+        self.assertTrue(payload["errors"][0]["retryable"])
+
     def test_bad_lean_candidate_is_rejected_with_error(self) -> None:
         import asyncio
 

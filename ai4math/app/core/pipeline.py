@@ -12,7 +12,7 @@ from app.core.llm_factory import create_llm_client
 from app.core.status import TaskStatus
 from app.lean.checker import LeanCheckResult, check_lean_candidate
 from app.lean.parser import LeanCheckStatus
-from app.llm.client import LLMClient, LLMResponseError
+from app.llm.client import LLMClient, LLMProviderCallError, LLMResponseError
 from app.llm.schemas import (
     CanonicalizerRequest,
     FormalizerRequest,
@@ -204,8 +204,21 @@ class FormalizationPipeline:
                 for candidate in formalized.data.candidates[: request.max_candidates]
             ]
             task.set_status(TaskStatus.GENERATED)
+        except LLMProviderCallError as exc:
+            task.add_error(
+                stage="llm",
+                message="LLM provider request failed",
+                details={"error": str(exc)},
+                retryable=True,
+            )
+            task.set_status(TaskStatus.REJECTED)
+            return task
         except LLMResponseError as exc:
-            task.add_error(stage="llm", message="LLM response could not be parsed", details={"error": str(exc)})
+            task.add_error(
+                stage="llm",
+                message="LLM response could not be parsed",
+                details={"error": str(exc)},
+            )
             task.set_status(TaskStatus.REJECTED)
             return task
 
