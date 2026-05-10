@@ -94,12 +94,19 @@ class InMemoryFormalizationRepository:
         with self._lock:
             task, candidate = self._find_candidate(candidate_id)
             record = _validation_record(validation)
+            record["candidate_id"] = candidate_id
             candidate.setdefault("validation_runs", []).append(record)
             lean_check = record.get("report", {}).get("lean_check_result")
             if lean_check is not None:
                 candidate["lean_check_result"] = copy.deepcopy(lean_check)
+            candidate["validation_report"] = copy.deepcopy(record.get("report"))
+            candidate["validation_score"] = record.get("normalized_score")
+            candidate["validation_verdict"] = record.get("verdict")
             if task.get("best_candidate_id") == candidate_id:
                 task["lean_check_result"] = copy.deepcopy(candidate.get("lean_check_result"))
+                task["validation_report"] = copy.deepcopy(candidate.get("validation_report"))
+                task["validation_score"] = candidate.get("validation_score")
+                task["validation_verdict"] = candidate.get("validation_verdict")
             return str(record["validation_run_id"])
 
     def save_human_review(
@@ -286,12 +293,14 @@ class SqlAlchemyFormalizationRepository:
                 id=str(record["validation_run_id"]),
                 candidate_id=candidate_id,
                 lean_typecheck_passed=record.get("lean_typecheck_passed"),
+                hard_gates_passed=record.get("hard_gates_passed"),
                 hidden_assumption_passed=record.get("hidden_assumption_passed"),
                 roundtrip_passed=record.get("roundtrip_passed"),
                 critic_passed=record.get("critic_passed"),
                 small_test_passed=record.get("small_test_passed"),
                 retrieval_consistency_passed=record.get("retrieval_consistency_passed"),
                 score=record.get("score"),
+                normalized_score=record.get("normalized_score"),
                 verdict=record.get("verdict"),
                 report=dict(record.get("report") or {}),
             )
@@ -419,6 +428,9 @@ def _base_task_record(task: Mapping[str, Any]) -> JsonDict:
         "retrieved_candidates": copy.deepcopy(list(task.get("retrieved_candidates") or [])),
         "best_candidate_id": task.get("best_candidate_id"),
         "lean_check_result": copy.deepcopy(task.get("lean_check_result")),
+        "validation_report": copy.deepcopy(task.get("validation_report")),
+        "validation_score": task.get("validation_score"),
+        "validation_verdict": task.get("validation_verdict"),
         "errors": copy.deepcopy(list(task.get("errors") or [])),
         "llm_calls": copy.deepcopy(list(task.get("llm_calls") or [])),
     }
@@ -456,19 +468,25 @@ def _candidate_record(
         "generation_model": resolved_provenance.get("generation_model"),
         "generation_prompt_hash": resolved_provenance.get("generation_prompt_hash"),
         "generation_prompt_version": resolved_provenance.get("generation_prompt_version"),
+        "validation_report": copy.deepcopy(candidate.get("validation_report")),
+        "validation_score": candidate.get("validation_score"),
+        "validation_verdict": candidate.get("validation_verdict"),
     }
 
 
 def _validation_record(validation: Mapping[str, Any]) -> JsonDict:
     return {
         "validation_run_id": str(validation.get("validation_run_id") or _new_uuid()),
+        "candidate_id": validation.get("candidate_id"),
         "lean_typecheck_passed": validation.get("lean_typecheck_passed"),
+        "hard_gates_passed": validation.get("hard_gates_passed"),
         "hidden_assumption_passed": validation.get("hidden_assumption_passed"),
         "roundtrip_passed": validation.get("roundtrip_passed"),
         "critic_passed": validation.get("critic_passed"),
         "small_test_passed": validation.get("small_test_passed"),
         "retrieval_consistency_passed": validation.get("retrieval_consistency_passed"),
         "score": validation.get("score"),
+        "normalized_score": validation.get("normalized_score"),
         "verdict": validation.get("verdict"),
         "report": copy.deepcopy(dict(validation.get("report") or {})),
     }
@@ -487,6 +505,9 @@ def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
         if candidates
         else None
     )
+    validation_report = best_candidate.get("validation_report") if best_candidate else None
+    validation_score = best_candidate.get("validation_score") if best_candidate else None
+    validation_verdict = best_candidate.get("validation_verdict") if best_candidate else None
     return {
         "task_id": task.id,
         "status": task.status,
@@ -505,6 +526,9 @@ def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
         "candidates": candidates,
         "best_candidate_id": task.best_candidate_id,
         "lean_check_result": lean_check_result,
+        "validation_report": validation_report,
+        "validation_score": validation_score,
+        "validation_verdict": validation_verdict,
         "errors": copy.deepcopy(task.errors or []),
         "llm_calls": copy.deepcopy(task.llm_calls or []),
         "created_at": _datetime_to_timestamp(task.created_at),
@@ -535,6 +559,9 @@ def _candidate_model_to_record(candidate: LeanCandidateModel) -> JsonDict:
         if latest_run is not None
         else None
     )
+    validation_report = latest_run.get("report") if latest_run is not None else None
+    validation_score = latest_run.get("normalized_score") if latest_run is not None else None
+    validation_verdict = latest_run.get("verdict") if latest_run is not None else None
     return {
         "candidate_id": candidate.id,
         "theorem_name": candidate.theorem_name,
@@ -549,6 +576,9 @@ def _candidate_model_to_record(candidate: LeanCandidateModel) -> JsonDict:
         "generation_model": candidate.generation_model,
         "generation_prompt_hash": candidate.generation_prompt_hash,
         "generation_prompt_version": candidate.generation_prompt_version,
+        "validation_report": validation_report,
+        "validation_score": validation_score,
+        "validation_verdict": validation_verdict,
     }
 
 
@@ -557,12 +587,14 @@ def _validation_model_to_record(run: ValidationRunModel) -> JsonDict:
         "validation_run_id": run.id,
         "candidate_id": run.candidate_id,
         "lean_typecheck_passed": run.lean_typecheck_passed,
+        "hard_gates_passed": run.hard_gates_passed,
         "hidden_assumption_passed": run.hidden_assumption_passed,
         "roundtrip_passed": run.roundtrip_passed,
         "critic_passed": run.critic_passed,
         "small_test_passed": run.small_test_passed,
         "retrieval_consistency_passed": run.retrieval_consistency_passed,
         "score": run.score,
+        "normalized_score": run.normalized_score,
         "verdict": run.verdict,
         "report": copy.deepcopy(run.report or {}),
         "created_at": _datetime_to_timestamp(run.created_at),
@@ -579,4 +611,3 @@ def _new_uuid() -> str:
     import uuid
 
     return str(uuid.uuid4())
-

@@ -30,6 +30,18 @@ export AI4MATH_DATABASE_URL="sqlite:///./ai4math.db"
 Phase 4 initializes the local SQLite schema with SQLAlchemy `create_all`.
 Production PostgreSQL deployment should replace this with Alembic migrations.
 
+## Validation Behavior
+
+After Lean type-checking, the pipeline runs semantic validation: deterministic
+hard gates, hidden-assumption checks, mock/provider-backed backtranslation,
+mock/provider-backed critic review, and normalized scoring. Retrieval
+consistency and small-instance tests are recorded as `not_run` in Phase 5 and
+do not lower the score denominator.
+
+API responses include `validation_report`, `validation_score`, and
+`validation_verdict`. A validation verdict of `HIGH_CONFIDENCE` still means
+pending human review; it does not create trusted database records.
+
 ## Use The Real OpenAI Provider
 
 Install dependencies, then opt in explicitly with environment variables:

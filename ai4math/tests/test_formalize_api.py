@@ -95,6 +95,9 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertIsNotNone(payload["best_candidate"])
         self.assertIn("theorem ", payload["best_candidate"]["lean_code"])
         self.assertTrue(payload["lean_check_result"]["passed"])
+        self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
+        self.assertGreaterEqual(payload["validation_score"], 0.88)
+        self.assertIn("roundtrip", payload["validation_report"])
 
     def test_get_formalize_returns_same_task(self) -> None:
         import asyncio
@@ -135,11 +138,16 @@ class FormalizeApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual([call.prompt_name for call in provider.calls], [
-            "canonicalizer",
-            "normalizer",
-            "formalizer",
-        ])
+        self.assertEqual(
+            [call.prompt_name for call in provider.calls],
+            [
+                "canonicalizer",
+                "normalizer",
+                "formalizer",
+                "backtranslator",
+                "critic",
+            ],
+        )
 
     def test_provider_failure_returns_rejected_task_not_500(self) -> None:
         import asyncio
@@ -231,6 +239,7 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertFalse(payload["lean_check_result"]["passed"])
         self.assertEqual(payload["lean_check_result"]["classification"], "TYPE_MISMATCH")
         self.assertIn("No generated Lean candidate passed", payload["errors"][0]["message"])
+        self.assertEqual(payload["validation_verdict"], "REJECTED")
 
 
 if __name__ == "__main__":

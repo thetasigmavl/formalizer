@@ -209,8 +209,41 @@ ambiguous_original
 }
 ```
 
+## Phase 5 Normalized Scoring
+
+Phase 5 implements round-trip backtranslation, LLM critic judgment, and
+style/import quality. Retrieval consistency and small-instance tests are marked
+`not_run` until their phases are implemented and do not reduce the denominator.
+
+Implemented maximum points in Phase 5:
+
+```text
+round_trip:           30
+critic:               25
+style_import_quality: 10
+implemented_max:      65
+```
+
+Use:
+
+```text
+normalized_score = earned_points / implemented_max
+```
+
+Thresholds:
+
+```text
+normalized_score < 0.55       -> REJECTED
+0.55 - 0.75                   -> NEEDS_REPAIR
+0.75 - 0.88                   -> HUMAN_REVIEW
+>= 0.88                       -> HIGH_CONFIDENCE
+```
+
+If hard gates fail, the verdict is `REJECTED`. If the critic returns `FAIL`,
+the final verdict must not be `HIGH_CONFIDENCE`.
+
 ## Human Review Rule
 
 No validation verdict promotes a candidate to trusted status automatically.
-`HIGH_CONFIDENCE` only means the candidate should be easy for a human to review.
-
+A validation verdict of `HIGH_CONFIDENCE` only means the candidate should be
+easy for a human to review.

@@ -197,12 +197,14 @@ class ValidationRunModel(Base):
         index=True,
     )
     lean_typecheck_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    hard_gates_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     hidden_assumption_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     roundtrip_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     critic_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     small_test_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     retrieval_consistency_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    normalized_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     verdict: Mapped[str | None] = mapped_column(String(128), nullable=True)
     report: Mapped[dict[str, Any]] = mapped_column(SAJSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(

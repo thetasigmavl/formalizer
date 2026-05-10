@@ -24,6 +24,7 @@ from app.llm.schemas import (
     LeanCandidateDraft,
     NormalizerRequest,
 )
+from app.validation import SemanticValidationInput, SemanticValidator
 
 
 JsonDict = dict[str, Any]
@@ -82,6 +83,9 @@ class CandidateResult:
     generation_model: str | None = None
     generation_prompt_hash: str | None = None
     generation_prompt_version: str | None = None
+    validation_report: JsonDict | None = None
+    validation_score: float | None = None
+    validation_verdict: str | None = None
 
     @classmethod
     def from_draft(
@@ -125,11 +129,29 @@ class CandidateResult:
             generation_model=data.get("generation_model"),
             generation_prompt_hash=data.get("generation_prompt_hash"),
             generation_prompt_version=data.get("generation_prompt_version"),
+            validation_report=(
+                dict(data["validation_report"])
+                if data.get("validation_report") is not None
+                else _latest_validation_report(data.get("validation_runs") or [])
+            ),
+            validation_score=_optional_float(
+                data.get("validation_score")
+                if data.get("validation_score") is not None
+                else _latest_validation_value(data.get("validation_runs") or [], "normalized_score")
+            ),
+            validation_verdict=(
+                data.get("validation_verdict")
+                or _latest_validation_value(data.get("validation_runs") or [], "verdict")
+            ),
         )
 
     @property
     def passed_lean(self) -> bool:
         return bool(self.lean_check_result and self.lean_check_result.get("passed"))
+
+    @property
+    def passed_validation(self) -> bool:
+        return self.validation_verdict in {"NEEDS_REPAIR", "HUMAN_REVIEW", "HIGH_CONFIDENCE"}
 
     def to_dict(self) -> JsonDict:
         return asdict(self)
@@ -148,6 +170,9 @@ class FormalizationTask:
     candidates: list[CandidateResult] = field(default_factory=list)
     best_candidate: CandidateResult | None = None
     lean_check_result: JsonDict | None = None
+    validation_report: JsonDict | None = None
+    validation_score: float | None = None
+    validation_verdict: str | None = None
     llm_calls: list[JsonDict] = field(default_factory=list)
     errors: list[JsonDict] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
@@ -185,6 +210,32 @@ class FormalizationTask:
                 dict(data["lean_check_result"])
                 if data.get("lean_check_result") is not None
                 else None
+            ),
+            validation_report=(
+                dict(data["validation_report"])
+                if data.get("validation_report") is not None
+                else (
+                    best_candidate.validation_report
+                    if best_candidate is not None
+                    else None
+                )
+            ),
+            validation_score=_optional_float(
+                data.get("validation_score")
+                if data.get("validation_score") is not None
+                else (
+                    best_candidate.validation_score
+                    if best_candidate is not None
+                    else None
+                )
+            ),
+            validation_verdict=(
+                data.get("validation_verdict")
+                or (
+                    best_candidate.validation_verdict
+                    if best_candidate is not None
+                    else None
+                )
             ),
             llm_calls=[dict(item) for item in data.get("llm_calls") or []],
             errors=[dict(item) for item in data.get("errors") or []],
@@ -227,6 +278,9 @@ class FormalizationTask:
                 self.best_candidate.to_dict() if self.best_candidate is not None else None
             ),
             "lean_check_result": self.lean_check_result,
+            "validation_report": self.validation_report,
+            "validation_score": self.validation_score,
+            "validation_verdict": self.validation_verdict,
             "language_hint": self.language_hint,
             "domain_hint": self.domain_hint,
             "max_candidates": self.max_candidates,
@@ -255,6 +309,9 @@ class FormalizationTask:
                 self.best_candidate.candidate_id if self.best_candidate is not None else None
             ),
             "lean_check_result": self.lean_check_result,
+            "validation_report": self.validation_report,
+            "validation_score": self.validation_score,
+            "validation_verdict": self.validation_verdict,
             "errors": self.errors,
             "llm_calls": self.llm_calls,
         }
@@ -334,10 +391,12 @@ class FormalizationPipeline:
         repository: FormalizationRepository | None = None,
         llm_client: LLMClient | None = None,
         lean_checker: LeanCheckerCallable = check_lean_candidate,
+        validator: SemanticValidator | None = None,
     ) -> None:
         self._store: FormalizationRepository | None = repository or store
         self.llm_client = llm_client or create_llm_client()
         self.lean_checker = lean_checker
+        self.validator = validator or SemanticValidator(self.llm_client)
 
     @property
     def store(self) -> FormalizationRepository:
@@ -426,6 +485,7 @@ class FormalizationPipeline:
             return task
 
         self.check_lean_candidates(task)
+        self.validate_candidates(task)
         self.rank_candidates(task)
         return task
 
@@ -440,21 +500,63 @@ class FormalizationPipeline:
                 candidate.lean_check_result = _lean_result_to_dict(result)
             except Exception as exc:
                 candidate.lean_check_result = _exception_lean_result(exc)
-            validation_run = _lean_check_validation_run(candidate)
+
+        task.set_status(TaskStatus.LEAN_CHECKED)
+        self._persist_task(task)
+
+    def validate_candidates(self, task: FormalizationTask) -> None:
+        for candidate in task.candidates:
+            try:
+                validation = self.validator.validate(
+                    SemanticValidationInput(
+                        candidate_id=candidate.candidate_id,
+                        original_problem=task.original_problem,
+                        canonical_english=task.canonical_english or "",
+                        normalized_intent=task.normalized_intent or {},
+                        lean_code=candidate.lean_code,
+                        lean_check_result=candidate.lean_check_result,
+                    )
+                )
+                validation_run = validation.to_validation_run()
+            except Exception as exc:
+                validation_run = _exception_validation_run(candidate, exc)
+                task.add_error(
+                    stage="validation",
+                    message="Semantic validation failed unexpectedly",
+                    details={
+                        "candidate_id": candidate.candidate_id,
+                        "error": str(exc),
+                    },
+                )
+
             validation_run["validation_run_id"] = self.store.save_validation_run(
                 candidate.candidate_id,
                 validation_run,
             )
             candidate.validation_runs.append(validation_run)
+            candidate.validation_report = dict(validation_run.get("report") or {})
+            candidate.validation_score = _optional_float(validation_run.get("normalized_score"))
+            candidate.validation_verdict = validation_run.get("verdict")
 
-        task.set_status(TaskStatus.LEAN_CHECKED)
+        task.set_status(TaskStatus.VALIDATED)
         self._persist_task(task)
 
     def rank_candidates(self, task: FormalizationTask) -> None:
-        passed = [candidate for candidate in task.candidates if candidate.passed_lean]
-        if passed:
-            task.best_candidate = max(passed, key=lambda candidate: candidate.confidence)
+        reviewable = [
+            candidate for candidate in task.candidates if candidate.passed_validation
+        ]
+        if reviewable:
+            task.best_candidate = max(
+                reviewable,
+                key=lambda candidate: (
+                    candidate.validation_score if candidate.validation_score is not None else 0.0,
+                    candidate.confidence,
+                ),
+            )
             task.lean_check_result = task.best_candidate.lean_check_result
+            task.validation_report = task.best_candidate.validation_report
+            task.validation_score = task.best_candidate.validation_score
+            task.validation_verdict = task.best_candidate.validation_verdict
             task.set_status(TaskStatus.HUMAN_REVIEW)
             self._persist_task(task)
             return
@@ -463,9 +565,24 @@ class FormalizationPipeline:
         task.lean_check_result = (
             task.candidates[0].lean_check_result if task.candidates else None
         )
+        task.validation_report = (
+            task.candidates[0].validation_report if task.candidates else None
+        )
+        task.validation_score = (
+            task.candidates[0].validation_score if task.candidates else None
+        )
+        task.validation_verdict = (
+            task.candidates[0].validation_verdict if task.candidates else None
+        )
+        error_stage = "lean_check" if _any_lean_failed(task.candidates) else "validation"
+        error_message = (
+            "No generated Lean candidate passed the checker"
+            if error_stage == "lean_check"
+            else "No generated Lean candidate passed semantic validation"
+        )
         task.add_error(
-            stage="lean_check",
-            message="No generated Lean candidate passed the checker",
+            stage=error_stage,
+            message=error_message,
             details={"candidate_count": len(task.candidates)},
         )
         task.set_status(TaskStatus.REJECTED)
@@ -510,20 +627,24 @@ def _candidate_provenance(record: LLMCallRecord) -> JsonDict:
     }
 
 
-def _lean_check_validation_run(candidate: CandidateResult) -> JsonDict:
-    result = dict(candidate.lean_check_result or {})
+def _exception_validation_run(candidate: CandidateResult, exc: Exception) -> JsonDict:
     return {
-        "lean_typecheck_passed": bool(result.get("passed")),
-        "hidden_assumption_passed": None,
+        "lean_typecheck_passed": bool(
+            candidate.lean_check_result and candidate.lean_check_result.get("passed")
+        ),
+        "hard_gates_passed": False,
+        "hidden_assumption_passed": False,
         "roundtrip_passed": None,
         "critic_passed": None,
         "small_test_passed": None,
         "retrieval_consistency_passed": None,
-        "score": 1.0 if result.get("passed") else 0.0,
-        "verdict": "LEAN_CHECK_PASSED" if result.get("passed") else "LEAN_CHECK_FAILED",
+        "score": 0.0,
+        "normalized_score": 0.0,
+        "verdict": "REJECTED",
         "report": {
-            "phase": "lean_check",
-            "lean_check_result": result,
+            "phase": "semantic_validation",
+            "error": str(exc),
+            "lean_check_result": dict(candidate.lean_check_result or {}),
         },
     }
 
@@ -556,3 +677,27 @@ def _exception_lean_result(exc: Exception) -> JsonDict:
         "rejected_by_sanitizer": False,
         "sanitizer_reason": None,
     }
+
+
+def _latest_validation_value(validation_runs: list[Any], key: str) -> Any:
+    if not validation_runs:
+        return None
+    latest = validation_runs[-1]
+    if isinstance(latest, Mapping):
+        return latest.get(key)
+    return None
+
+
+def _latest_validation_report(validation_runs: list[Any]) -> JsonDict | None:
+    report = _latest_validation_value(validation_runs, "report")
+    return dict(report) if isinstance(report, Mapping) else None
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    return float(value)
+
+
+def _any_lean_failed(candidates: list[CandidateResult]) -> bool:
+    return any(not candidate.passed_lean for candidate in candidates)

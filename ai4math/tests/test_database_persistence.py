@@ -124,6 +124,12 @@ class DatabasePersistenceTests(unittest.TestCase):
                 self.assertTrue(candidate.generation_prompt_hash)
                 self.assertEqual(len(candidate.validation_runs), 1)
                 self.assertTrue(candidate.validation_runs[0].lean_typecheck_passed)
+                self.assertTrue(candidate.validation_runs[0].hard_gates_passed)
+                self.assertTrue(candidate.validation_runs[0].hidden_assumption_passed)
+                self.assertTrue(candidate.validation_runs[0].roundtrip_passed)
+                self.assertTrue(candidate.validation_runs[0].critic_passed)
+                self.assertGreaterEqual(candidate.validation_runs[0].normalized_score, 0.88)
+                self.assertEqual(candidate.validation_runs[0].verdict, "HIGH_CONFIDENCE")
                 self.assertTrue(
                     candidate.validation_runs[0].report["lean_check_result"]["passed"]
                 )
@@ -149,6 +155,7 @@ class DatabasePersistenceTests(unittest.TestCase):
                 created.best_candidate.candidate_id,
             )
             self.assertTrue(fetched.lean_check_result["passed"])
+            self.assertEqual(fetched.validation_verdict, "HIGH_CONFIDENCE")
 
     def test_pipeline_does_not_write_accepted_formalizations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -181,6 +188,7 @@ class DatabasePersistenceTests(unittest.TestCase):
                 TaskStatus.NORMALIZED.value,
                 TaskStatus.GENERATED.value,
                 TaskStatus.LEAN_CHECKED.value,
+                TaskStatus.VALIDATED.value,
                 TaskStatus.HUMAN_REVIEW.value,
             ],
         )
@@ -212,6 +220,8 @@ class DatabasePersistenceTests(unittest.TestCase):
                 validation_row = session.query(ValidationRunModel).one()
                 self.assertEqual(candidate_row.id, validation_row.candidate_id)
                 self.assertFalse(validation_row.lean_typecheck_passed)
+                self.assertFalse(validation_row.hard_gates_passed)
+                self.assertEqual(validation_row.verdict, "REJECTED")
                 self.assertEqual(
                     validation_row.report["lean_check_result"]["classification"],
                     "TYPE_MISMATCH",
