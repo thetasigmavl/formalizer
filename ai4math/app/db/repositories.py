@@ -1,0 +1,582 @@
+"""Repository helpers for formalization persistence."""
+
+from __future__ import annotations
+
+import copy
+from collections.abc import Mapping
+from threading import Lock
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload, sessionmaker
+
+from app.db.models import (
+    AcceptedFormalizationModel,
+    FormalizationTaskModel,
+    HumanReviewModel,
+    LeanCandidateModel,
+    NormalizedIntentModel,
+    RetrievedCandidateModel,
+    ValidationRunModel,
+    utc_now,
+)
+from app.db.session import create_database_engine, create_session_factory, init_db
+
+
+JsonDict = dict[str, Any]
+
+
+class RepositoryError(RuntimeError):
+    """Raised when persisted formalization data is missing or inconsistent."""
+
+
+class InMemoryFormalizationRepository:
+    """Thread-safe fake repository for tests and local unit isolation."""
+
+    def __init__(self) -> None:
+        self._tasks: dict[str, JsonDict] = {}
+        self._lock = Lock()
+
+    def create_task(self, task: Mapping[str, Any]) -> None:
+        task_id = str(task["task_id"])
+        record = _base_task_record(task)
+        with self._lock:
+            self._tasks[task_id] = record
+
+    def update_task(self, task_id: str, updates: Mapping[str, Any]) -> None:
+        with self._lock:
+            task = self._require_task(task_id)
+            for key, value in updates.items():
+                task[key] = copy.deepcopy(value)
+
+    def save_normalized_intent(self, task_id: str, intent: Mapping[str, Any]) -> None:
+        with self._lock:
+            task = self._require_task(task_id)
+            task["normalized_intent"] = _intent_record(intent)
+            task["domain"] = intent.get("domain") or task.get("domain")
+
+    def save_retrieved_candidate(
+        self,
+        task_id: str,
+        candidate: Mapping[str, Any],
+    ) -> str:
+        with self._lock:
+            task = self._require_task(task_id)
+            record = dict(candidate)
+            record.setdefault("candidate_id", record.get("id"))
+            record.setdefault("id", record.get("candidate_id"))
+            task.setdefault("retrieved_candidates", []).append(copy.deepcopy(record))
+            return str(record["id"])
+
+    def save_lean_candidate(
+        self,
+        task_id: str,
+        candidate: Mapping[str, Any],
+        provenance: Mapping[str, Any] | None = None,
+    ) -> str:
+        with self._lock:
+            task = self._require_task(task_id)
+            record = _candidate_record(candidate, provenance)
+            candidates = task.setdefault("candidates", [])
+            for index, existing in enumerate(candidates):
+                if existing["candidate_id"] == record["candidate_id"]:
+                    candidates[index] = record
+                    break
+            else:
+                candidates.append(record)
+            return str(record["candidate_id"])
+
+    def save_validation_run(
+        self,
+        candidate_id: str,
+        validation: Mapping[str, Any],
+    ) -> str:
+        with self._lock:
+            task, candidate = self._find_candidate(candidate_id)
+            record = _validation_record(validation)
+            candidate.setdefault("validation_runs", []).append(record)
+            lean_check = record.get("report", {}).get("lean_check_result")
+            if lean_check is not None:
+                candidate["lean_check_result"] = copy.deepcopy(lean_check)
+            if task.get("best_candidate_id") == candidate_id:
+                task["lean_check_result"] = copy.deepcopy(candidate.get("lean_check_result"))
+            return str(record["validation_run_id"])
+
+    def save_human_review(
+        self,
+        *,
+        task_id: str,
+        candidate_id: str | None,
+        reviewer: str | None,
+        decision: str,
+        notes: str | None = None,
+    ) -> str:
+        with self._lock:
+            task = self._require_task(task_id)
+            review_id = str(_new_uuid())
+            task.setdefault("human_reviews", []).append(
+                {
+                    "review_id": review_id,
+                    "task_id": task_id,
+                    "candidate_id": candidate_id,
+                    "reviewer": reviewer,
+                    "decision": decision,
+                    "notes": notes,
+                }
+            )
+            return review_id
+
+    def accept_candidate(
+        self,
+        *,
+        task_id: str,
+        candidate_id: str,
+        accepted_by: str,
+        notes: str | None = None,
+    ) -> str:
+        with self._lock:
+            task, _candidate = self._find_candidate(candidate_id)
+            if task["task_id"] != task_id:
+                raise RepositoryError(f"Candidate {candidate_id!r} does not belong to task {task_id!r}")
+            accepted_id = str(_new_uuid())
+            task.setdefault("accepted_formalizations", []).append(
+                {
+                    "accepted_formalization_id": accepted_id,
+                    "task_id": task_id,
+                    "candidate_id": candidate_id,
+                    "accepted_by": accepted_by,
+                    "notes": notes,
+                }
+            )
+            return accepted_id
+
+    def get_task(self, task_id: str) -> JsonDict | None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            return copy.deepcopy(task) if task is not None else None
+
+    def _require_task(self, task_id: str) -> JsonDict:
+        try:
+            return self._tasks[task_id]
+        except KeyError as exc:
+            raise RepositoryError(f"Formalization task {task_id!r} not found") from exc
+
+    def _find_candidate(self, candidate_id: str) -> tuple[JsonDict, JsonDict]:
+        for task in self._tasks.values():
+            for candidate in task.get("candidates", []):
+                if candidate.get("candidate_id") == candidate_id:
+                    return task, candidate
+        raise RepositoryError(f"Lean candidate {candidate_id!r} not found")
+
+
+class SqlAlchemyFormalizationRepository:
+    """SQLAlchemy-backed repository for persisted formalization records."""
+
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self.session_factory = session_factory
+
+    def create_task(self, task: Mapping[str, Any]) -> None:
+        with self.session_factory() as session:
+            model = FormalizationTaskModel(
+                id=str(task["task_id"]),
+                original_problem=str(task["original_problem"]),
+                original_language=task.get("original_language"),
+                language_hint=task.get("language_hint"),
+                domain_hint=task.get("domain_hint"),
+                max_candidates=int(task.get("max_candidates", 5)),
+                canonical_english=task.get("canonical_english"),
+                domain=task.get("domain"),
+                status=str(task["status"]),
+                best_candidate_id=task.get("best_candidate_id"),
+                errors=list(task.get("errors") or []),
+                llm_calls=list(task.get("llm_calls") or []),
+            )
+            session.add(model)
+            session.commit()
+
+    def update_task(self, task_id: str, updates: Mapping[str, Any]) -> None:
+        with self.session_factory() as session:
+            task = _require_task_model(session, task_id)
+            _apply_task_updates(task, updates)
+            session.commit()
+
+    def save_normalized_intent(self, task_id: str, intent: Mapping[str, Any]) -> None:
+        record = _intent_record(intent)
+        with self.session_factory() as session:
+            task = _require_task_model(session, task_id)
+            model = session.scalar(
+                select(NormalizedIntentModel).where(NormalizedIntentModel.task_id == task_id)
+            )
+            if model is None:
+                model = NormalizedIntentModel(task_id=task_id, claim=str(record["claim"]))
+                session.add(model)
+            model.domain = record.get("domain")
+            model.variables = list(record.get("variables") or [])
+            model.assumptions = list(record.get("assumptions") or [])
+            model.claim = str(record.get("claim") or "")
+            model.formal_choices = list(record.get("formal_choices") or [])
+            model.ambiguities = list(record.get("ambiguities") or [])
+            model.confidence = record.get("confidence")
+            model.raw_intent = dict(record.get("raw_intent") or {})
+            model.updated_at = utc_now()
+            task.domain = model.domain or task.domain
+            task.updated_at = utc_now()
+            session.commit()
+
+    def save_retrieved_candidate(
+        self,
+        task_id: str,
+        candidate: Mapping[str, Any],
+    ) -> str:
+        with self.session_factory() as session:
+            _require_task_model(session, task_id)
+            model = RetrievedCandidateModel(
+                id=str(candidate.get("id") or candidate.get("candidate_id") or _new_uuid()),
+                task_id=task_id,
+                source=str(candidate["source"]),
+                name=candidate.get("name"),
+                lean_type=candidate.get("lean_type"),
+                import_module=candidate.get("import_module"),
+                score=candidate.get("score"),
+                why_relevant=candidate.get("why_relevant"),
+                raw_result=dict(candidate.get("raw_result") or {}),
+            )
+            session.add(model)
+            session.commit()
+            return model.id
+
+    def save_lean_candidate(
+        self,
+        task_id: str,
+        candidate: Mapping[str, Any],
+        provenance: Mapping[str, Any] | None = None,
+    ) -> str:
+        record = _candidate_record(candidate, provenance)
+        candidate_id = str(record["candidate_id"])
+        with self.session_factory() as session:
+            _require_task_model(session, task_id)
+            model = session.get(LeanCandidateModel, candidate_id)
+            if model is None:
+                model = LeanCandidateModel(id=candidate_id, task_id=task_id)
+                session.add(model)
+            model.theorem_name = str(record["theorem_name"])
+            model.lean_code = str(record["lean_code"])
+            model.imports = list(record.get("imports") or [])
+            model.formalization_notes = list(record.get("formalization_notes") or [])
+            model.possible_issues = list(record.get("possible_issues") or [])
+            model.confidence = record.get("confidence")
+            model.generated_by = record.get("generated_by")
+            model.generation_model = record.get("generation_model")
+            model.generation_prompt_hash = record.get("generation_prompt_hash")
+            model.generation_prompt_version = record.get("generation_prompt_version")
+            session.commit()
+            return candidate_id
+
+    def save_validation_run(
+        self,
+        candidate_id: str,
+        validation: Mapping[str, Any],
+    ) -> str:
+        record = _validation_record(validation)
+        with self.session_factory() as session:
+            candidate = session.get(LeanCandidateModel, candidate_id)
+            if candidate is None:
+                raise RepositoryError(f"Lean candidate {candidate_id!r} not found")
+            model = ValidationRunModel(
+                id=str(record["validation_run_id"]),
+                candidate_id=candidate_id,
+                lean_typecheck_passed=record.get("lean_typecheck_passed"),
+                hidden_assumption_passed=record.get("hidden_assumption_passed"),
+                roundtrip_passed=record.get("roundtrip_passed"),
+                critic_passed=record.get("critic_passed"),
+                small_test_passed=record.get("small_test_passed"),
+                retrieval_consistency_passed=record.get("retrieval_consistency_passed"),
+                score=record.get("score"),
+                verdict=record.get("verdict"),
+                report=dict(record.get("report") or {}),
+            )
+            session.add(model)
+            session.commit()
+            return model.id
+
+    def save_human_review(
+        self,
+        *,
+        task_id: str,
+        candidate_id: str | None,
+        reviewer: str | None,
+        decision: str,
+        notes: str | None = None,
+    ) -> str:
+        with self.session_factory() as session:
+            _require_task_model(session, task_id)
+            if candidate_id is not None and session.get(LeanCandidateModel, candidate_id) is None:
+                raise RepositoryError(f"Lean candidate {candidate_id!r} not found")
+            model = HumanReviewModel(
+                task_id=task_id,
+                candidate_id=candidate_id,
+                reviewer=reviewer,
+                decision=decision,
+                notes=notes,
+            )
+            session.add(model)
+            session.commit()
+            return model.id
+
+    def accept_candidate(
+        self,
+        *,
+        task_id: str,
+        candidate_id: str,
+        accepted_by: str,
+        notes: str | None = None,
+    ) -> str:
+        with self.session_factory() as session:
+            _require_task_model(session, task_id)
+            candidate = session.get(LeanCandidateModel, candidate_id)
+            if candidate is None:
+                raise RepositoryError(f"Lean candidate {candidate_id!r} not found")
+            if candidate.task_id != task_id:
+                raise RepositoryError(f"Candidate {candidate_id!r} does not belong to task {task_id!r}")
+            review = HumanReviewModel(
+                task_id=task_id,
+                candidate_id=candidate_id,
+                reviewer=accepted_by,
+                decision="ACCEPTED",
+                notes=notes,
+            )
+            accepted = AcceptedFormalizationModel(
+                task_id=task_id,
+                candidate_id=candidate_id,
+                accepted_by=accepted_by,
+                notes=notes,
+            )
+            session.add(review)
+            session.add(accepted)
+            session.commit()
+            return accepted.id
+
+    def get_task(self, task_id: str) -> JsonDict | None:
+        with self.session_factory() as session:
+            task = session.scalar(
+                select(FormalizationTaskModel)
+                .where(FormalizationTaskModel.id == task_id)
+                .options(
+                    selectinload(FormalizationTaskModel.normalized_intent),
+                    selectinload(FormalizationTaskModel.candidates).selectinload(
+                        LeanCandidateModel.validation_runs
+                    ),
+                )
+            )
+            return _task_model_to_record(task) if task is not None else None
+
+
+def create_default_repository(database_url: str | None = None) -> SqlAlchemyFormalizationRepository:
+    engine = create_database_engine(database_url)
+    init_db(engine)
+    return SqlAlchemyFormalizationRepository(create_session_factory(engine))
+
+
+def _require_task_model(session: Session, task_id: str) -> FormalizationTaskModel:
+    task = session.get(FormalizationTaskModel, task_id)
+    if task is None:
+        raise RepositoryError(f"Formalization task {task_id!r} not found")
+    return task
+
+
+def _apply_task_updates(task: FormalizationTaskModel, updates: Mapping[str, Any]) -> None:
+    field_names = {
+        "original_language",
+        "language_hint",
+        "domain_hint",
+        "max_candidates",
+        "canonical_english",
+        "domain",
+        "status",
+        "best_candidate_id",
+        "errors",
+        "llm_calls",
+    }
+    for key in field_names:
+        if key in updates:
+            setattr(task, key, copy.deepcopy(updates[key]))
+    task.updated_at = utc_now()
+
+
+def _base_task_record(task: Mapping[str, Any]) -> JsonDict:
+    return {
+        "task_id": str(task["task_id"]),
+        "status": str(task["status"]),
+        "original_problem": str(task["original_problem"]),
+        "original_language": task.get("original_language"),
+        "language_hint": task.get("language_hint"),
+        "domain_hint": task.get("domain_hint"),
+        "max_candidates": int(task.get("max_candidates", 5)),
+        "canonical_english": task.get("canonical_english"),
+        "domain": task.get("domain"),
+        "normalized_intent": copy.deepcopy(task.get("normalized_intent")),
+        "candidates": copy.deepcopy(list(task.get("candidates") or [])),
+        "retrieved_candidates": copy.deepcopy(list(task.get("retrieved_candidates") or [])),
+        "best_candidate_id": task.get("best_candidate_id"),
+        "lean_check_result": copy.deepcopy(task.get("lean_check_result")),
+        "errors": copy.deepcopy(list(task.get("errors") or [])),
+        "llm_calls": copy.deepcopy(list(task.get("llm_calls") or [])),
+    }
+
+
+def _intent_record(intent: Mapping[str, Any]) -> JsonDict:
+    return {
+        "domain": intent.get("domain"),
+        "variables": copy.deepcopy(list(intent.get("variables") or [])),
+        "assumptions": copy.deepcopy(list(intent.get("assumptions") or [])),
+        "claim": str(intent.get("claim") or ""),
+        "formal_choices": copy.deepcopy(list(intent.get("formal_choices") or [])),
+        "ambiguities": copy.deepcopy(list(intent.get("ambiguities") or [])),
+        "confidence": intent.get("confidence"),
+        "raw_intent": copy.deepcopy(dict(intent)),
+    }
+
+
+def _candidate_record(
+    candidate: Mapping[str, Any],
+    provenance: Mapping[str, Any] | None = None,
+) -> JsonDict:
+    resolved_provenance = dict(provenance or {})
+    return {
+        "candidate_id": str(candidate["candidate_id"]),
+        "theorem_name": str(candidate["theorem_name"]),
+        "lean_code": str(candidate["lean_code"]),
+        "imports": copy.deepcopy(list(candidate.get("imports") or [])),
+        "formalization_notes": copy.deepcopy(list(candidate.get("formalization_notes") or [])),
+        "possible_issues": copy.deepcopy(list(candidate.get("possible_issues") or [])),
+        "confidence": candidate.get("confidence"),
+        "lean_check_result": copy.deepcopy(candidate.get("lean_check_result")),
+        "validation_runs": copy.deepcopy(list(candidate.get("validation_runs") or [])),
+        "generated_by": resolved_provenance.get("generated_by"),
+        "generation_model": resolved_provenance.get("generation_model"),
+        "generation_prompt_hash": resolved_provenance.get("generation_prompt_hash"),
+        "generation_prompt_version": resolved_provenance.get("generation_prompt_version"),
+    }
+
+
+def _validation_record(validation: Mapping[str, Any]) -> JsonDict:
+    return {
+        "validation_run_id": str(validation.get("validation_run_id") or _new_uuid()),
+        "lean_typecheck_passed": validation.get("lean_typecheck_passed"),
+        "hidden_assumption_passed": validation.get("hidden_assumption_passed"),
+        "roundtrip_passed": validation.get("roundtrip_passed"),
+        "critic_passed": validation.get("critic_passed"),
+        "small_test_passed": validation.get("small_test_passed"),
+        "retrieval_consistency_passed": validation.get("retrieval_consistency_passed"),
+        "score": validation.get("score"),
+        "verdict": validation.get("verdict"),
+        "report": copy.deepcopy(dict(validation.get("report") or {})),
+    }
+
+
+def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
+    candidates = [_candidate_model_to_record(candidate) for candidate in task.candidates]
+    best_candidate = next(
+        (candidate for candidate in candidates if candidate["candidate_id"] == task.best_candidate_id),
+        None,
+    )
+    lean_check_result = (
+        best_candidate.get("lean_check_result")
+        if best_candidate is not None
+        else candidates[0].get("lean_check_result")
+        if candidates
+        else None
+    )
+    return {
+        "task_id": task.id,
+        "status": task.status,
+        "original_problem": task.original_problem,
+        "original_language": task.original_language,
+        "language_hint": task.language_hint,
+        "domain_hint": task.domain_hint,
+        "max_candidates": task.max_candidates,
+        "canonical_english": task.canonical_english,
+        "domain": task.domain,
+        "normalized_intent": (
+            _normalized_intent_model_to_record(task.normalized_intent)
+            if task.normalized_intent is not None
+            else None
+        ),
+        "candidates": candidates,
+        "best_candidate_id": task.best_candidate_id,
+        "lean_check_result": lean_check_result,
+        "errors": copy.deepcopy(task.errors or []),
+        "llm_calls": copy.deepcopy(task.llm_calls or []),
+        "created_at": _datetime_to_timestamp(task.created_at),
+        "updated_at": _datetime_to_timestamp(task.updated_at),
+    }
+
+
+def _normalized_intent_model_to_record(intent: NormalizedIntentModel) -> JsonDict:
+    raw = dict(intent.raw_intent or {})
+    if raw:
+        return raw
+    return {
+        "domain": intent.domain,
+        "variables": copy.deepcopy(intent.variables or []),
+        "assumptions": copy.deepcopy(intent.assumptions or []),
+        "claim": intent.claim,
+        "formal_choices": copy.deepcopy(intent.formal_choices or []),
+        "ambiguities": copy.deepcopy(intent.ambiguities or []),
+        "confidence": intent.confidence,
+    }
+
+
+def _candidate_model_to_record(candidate: LeanCandidateModel) -> JsonDict:
+    validation_runs = [_validation_model_to_record(run) for run in candidate.validation_runs]
+    latest_run = validation_runs[-1] if validation_runs else None
+    lean_check_result = (
+        latest_run.get("report", {}).get("lean_check_result")
+        if latest_run is not None
+        else None
+    )
+    return {
+        "candidate_id": candidate.id,
+        "theorem_name": candidate.theorem_name,
+        "lean_code": candidate.lean_code,
+        "imports": copy.deepcopy(candidate.imports or []),
+        "formalization_notes": copy.deepcopy(candidate.formalization_notes or []),
+        "possible_issues": copy.deepcopy(candidate.possible_issues or []),
+        "confidence": candidate.confidence,
+        "lean_check_result": lean_check_result,
+        "validation_runs": validation_runs,
+        "generated_by": candidate.generated_by,
+        "generation_model": candidate.generation_model,
+        "generation_prompt_hash": candidate.generation_prompt_hash,
+        "generation_prompt_version": candidate.generation_prompt_version,
+    }
+
+
+def _validation_model_to_record(run: ValidationRunModel) -> JsonDict:
+    return {
+        "validation_run_id": run.id,
+        "candidate_id": run.candidate_id,
+        "lean_typecheck_passed": run.lean_typecheck_passed,
+        "hidden_assumption_passed": run.hidden_assumption_passed,
+        "roundtrip_passed": run.roundtrip_passed,
+        "critic_passed": run.critic_passed,
+        "small_test_passed": run.small_test_passed,
+        "retrieval_consistency_passed": run.retrieval_consistency_passed,
+        "score": run.score,
+        "verdict": run.verdict,
+        "report": copy.deepcopy(run.report or {}),
+        "created_at": _datetime_to_timestamp(run.created_at),
+    }
+
+
+def _datetime_to_timestamp(value: Any) -> float | None:
+    if value is None:
+        return None
+    return value.timestamp()
+
+
+def _new_uuid() -> str:
+    import uuid
+
+    return str(uuid.uuid4())
+

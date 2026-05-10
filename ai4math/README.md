@@ -11,10 +11,24 @@ python3 -m pip install -r requirements.txt
 The API uses the mock LLM provider by default. If you do not set
 `AI4MATH_LLM_PROVIDER=openai`, it will not call the OpenAI API and does not
 need `OPENAI_API_KEY`. Lean checking runs only when `/formalize` is called.
+Tasks and generated candidates are persisted in SQLite by default at
+`./ai4math.db`.
 
 ```bash
 python3 -m uvicorn app.main:app --reload
 ```
+
+To use a different local database file or a future PostgreSQL database, set
+`AI4MATH_DATABASE_URL`:
+
+```bash
+export AI4MATH_DATABASE_URL="sqlite:///./ai4math.db"
+# future production shape:
+# export AI4MATH_DATABASE_URL="postgresql+psycopg://user:password@localhost/ai4math"
+```
+
+Phase 4 initializes the local SQLite schema with SQLAlchemy `create_all`.
+Production PostgreSQL deployment should replace this with Alembic migrations.
 
 ## Use The Real OpenAI Provider
 
@@ -64,8 +78,12 @@ curl -s http://127.0.0.1:8000/formalize \
   }'
 ```
 
-Inspect the stored in-memory task:
+Inspect the stored task:
 
 ```bash
 curl -s http://127.0.0.1:8000/formalize/<task_id>
 ```
+
+The `GET /formalize/<task_id>` endpoint reads from the configured database, so
+tasks survive API object or pipeline re-creation when the same database URL is
+used.

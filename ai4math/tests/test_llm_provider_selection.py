@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +19,17 @@ class LLMProviderSelectionTests(unittest.TestCase):
 
         self.assertIsInstance(pipeline.llm_client.provider, MockLLMProvider)
         self.assertEqual(pipeline.llm_client.provider.provider_name, "mock")
+
+    def test_default_pipeline_construction_does_not_create_sqlite_file(self) -> None:
+        original_cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.chdir(tmp_dir)
+            try:
+                with patch.dict("os.environ", {}, clear=True):
+                    create_default_pipeline()
+                self.assertFalse(Path("ai4math.db").exists())
+            finally:
+                os.chdir(original_cwd)
 
     def test_openai_provider_requires_api_key(self) -> None:
         env = {"AI4MATH_LLM_PROVIDER": "openai"}

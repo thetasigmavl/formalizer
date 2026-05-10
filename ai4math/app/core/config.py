@@ -21,6 +21,7 @@ class AppSettings:
     openai_model: str = "gpt-5.5"
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 60.0
+    database_url: str = "sqlite:///./ai4math.db"
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
@@ -47,6 +48,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         default=60.0,
         minimum=0.001,
     )
+    database_url = _optional_str(env_map.get("AI4MATH_DATABASE_URL")) or "sqlite:///./ai4math.db"
 
     return AppSettings(
         llm_provider=llm_provider,
@@ -54,6 +56,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         openai_model=openai_model,
         llm_temperature=llm_temperature,
         llm_timeout_seconds=llm_timeout_seconds,
+        database_url=database_url,
     )
 
 
