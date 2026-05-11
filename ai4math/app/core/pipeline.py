@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field, is_dataclass
 from threading import Lock
 from typing import Any, Callable, Mapping, Protocol
 
+from app.core.config import load_settings
 from app.core.llm_factory import create_llm_client
 from app.core.status import TaskStatus
 from app.db.repositories import (
@@ -24,7 +25,7 @@ from app.llm.schemas import (
     LeanCandidateDraft,
     NormalizerRequest,
 )
-from app.retrieval import RetrievalRequest, RetrievalService
+from app.retrieval import RetrievalRequest, RetrievalService, RetrievalServiceSettings
 from app.validation import SemanticValidationInput, SemanticValidator
 
 
@@ -491,7 +492,10 @@ class FormalizationPipeline:
     @property
     def retrieval_service(self) -> RetrievalService:
         if self._retrieval_service is None:
-            self._retrieval_service = RetrievalService(self.store)
+            self._retrieval_service = RetrievalService(
+                self.store,
+                settings=_retrieval_service_settings(),
+            )
         return self._retrieval_service
 
     def run(self, request: FormalizationInput) -> FormalizationTask:
@@ -610,11 +614,22 @@ class FormalizationPipeline:
                     task.task_id,
                     candidate,
                 )
+            for warning in result.warnings:
+                task.add_error(
+                    stage="retrieval",
+                    message=warning.message,
+                    details={
+                        "source": warning.source,
+                        "category": warning.category,
+                        **dict(warning.details),
+                    },
+                    retryable=warning.retryable,
+                )
         except Exception as exc:
             task.retrieved_candidates = []
             task.add_error(
                 stage="retrieval",
-                message="Trusted-example retrieval failed; continuing without retrieved context",
+                message="Retrieval failed; continuing without retrieved context",
                 details={"error": str(exc)},
                 retryable=True,
             )
@@ -741,6 +756,17 @@ class FormalizationPipeline:
 
 def create_default_pipeline() -> FormalizationPipeline:
     return FormalizationPipeline()
+
+
+def _retrieval_service_settings() -> RetrievalServiceSettings:
+    settings = load_settings()
+    return RetrievalServiceSettings(
+        enable_external_retrieval=settings.enable_external_retrieval,
+        retrieval_timeout_seconds=settings.retrieval_timeout_seconds,
+        external_retrieval_top_k=settings.external_retrieval_top_k,
+        external_retrieval_max_top_k=settings.external_retrieval_max_top_k,
+        loogle_base_url=settings.loogle_base_url,
+    )
 
 
 def _record_to_dict(record: LLMCallRecord) -> JsonDict:

@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any, Protocol
 
-from app.retrieval.models import RetrievedCandidate, RetrievalRequest
+from app.retrieval.models import RetrievedCandidate, RetrievalRequest, TRUSTED_DB_SOURCE
 
 
 JsonDict = dict[str, Any]
@@ -83,7 +83,7 @@ class TrustedDBRetriever:
 
         lean_code = str(candidate.get("lean_code") or "")
         return RetrievedCandidate(
-            source="trusted_db",
+            source=TRUSTED_DB_SOURCE,
             name=str(theorem_name) if theorem_name is not None else None,
             lean_type=_lean_summary(lean_code),
             import_module=_import_module(candidate),

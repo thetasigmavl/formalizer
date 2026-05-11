@@ -10,6 +10,7 @@ from app.core.config import ConfigurationError, load_settings
 from app.core.llm_factory import create_llm_provider
 from app.core.pipeline import create_default_pipeline
 from app.llm.mock_provider import MockLLMProvider
+from app.retrieval.service import MAX_EXTERNAL_RETRIEVAL_TOP_K
 
 
 class LLMProviderSelectionTests(unittest.TestCase):
@@ -40,6 +41,66 @@ class LLMProviderSelectionTests(unittest.TestCase):
         message = str(context.exception)
         self.assertIn("AI4MATH_LLM_PROVIDER=openai", message)
         self.assertIn("OPENAI_API_KEY", message)
+
+    def test_external_retrieval_config_defaults_to_disabled(self) -> None:
+        settings = load_settings({})
+
+        self.assertFalse(settings.enable_external_retrieval)
+        self.assertEqual(settings.retrieval_timeout_seconds, 5.0)
+        self.assertEqual(settings.external_retrieval_top_k, 5)
+        self.assertEqual(settings.external_retrieval_max_top_k, 20)
+
+    def test_external_retrieval_config_caps_top_k(self) -> None:
+        settings = load_settings(
+            {
+                "AI4MATH_ENABLE_EXTERNAL_RETRIEVAL": "true",
+                "AI4MATH_RETRIEVAL_TIMEOUT_SECONDS": "2.5",
+                "AI4MATH_EXTERNAL_RETRIEVAL_TOP_K": "100",
+                "AI4MATH_EXTERNAL_RETRIEVAL_MAX_TOP_K": "25",
+                "AI4MATH_LOOGLE_BASE_URL": "https://loogle.example/json",
+            }
+        )
+
+        self.assertTrue(settings.enable_external_retrieval)
+        self.assertEqual(settings.retrieval_timeout_seconds, 2.5)
+        self.assertEqual(settings.external_retrieval_top_k, MAX_EXTERNAL_RETRIEVAL_TOP_K)
+        self.assertEqual(settings.external_retrieval_max_top_k, MAX_EXTERNAL_RETRIEVAL_TOP_K)
+        self.assertEqual(settings.loogle_base_url, "https://loogle.example/json")
+
+    def test_external_retrieval_config_bool_values(self) -> None:
+        for raw_value in ("true", "1", "yes", "on"):
+            with self.subTest(raw_value=raw_value):
+                settings = load_settings({"AI4MATH_ENABLE_EXTERNAL_RETRIEVAL": raw_value})
+                self.assertTrue(settings.enable_external_retrieval)
+
+        for raw_value in ("false", "0", "no", "off"):
+            with self.subTest(raw_value=raw_value):
+                settings = load_settings({"AI4MATH_ENABLE_EXTERNAL_RETRIEVAL": raw_value})
+                self.assertFalse(settings.enable_external_retrieval)
+
+    def test_external_retrieval_config_rejects_bad_boolean(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_ENABLE_EXTERNAL_RETRIEVAL"):
+            load_settings({"AI4MATH_ENABLE_EXTERNAL_RETRIEVAL": "sometimes"})
+
+    def test_external_retrieval_config_rejects_bad_timeout(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_RETRIEVAL_TIMEOUT_SECONDS"):
+            load_settings({"AI4MATH_RETRIEVAL_TIMEOUT_SECONDS": "0"})
+
+    def test_external_retrieval_config_rejects_negative_top_k(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_EXTERNAL_RETRIEVAL_TOP_K"):
+            load_settings({"AI4MATH_EXTERNAL_RETRIEVAL_TOP_K": "-1"})
+
+    def test_external_retrieval_config_rejects_bad_max_top_k(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_EXTERNAL_RETRIEVAL_MAX_TOP_K"):
+            load_settings({"AI4MATH_EXTERNAL_RETRIEVAL_MAX_TOP_K": "0"})
+
+    def test_default_pipeline_does_not_create_loogle_client(self) -> None:
+        with patch("app.retrieval.service.LoogleClient") as loogle_client:
+            with patch.dict("os.environ", {}, clear=True):
+                pipeline = create_default_pipeline()
+                _ = pipeline.retrieval_service
+
+        loogle_client.assert_not_called()
 
 
 if __name__ == "__main__":

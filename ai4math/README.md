@@ -80,9 +80,9 @@ transition error and do not create duplicate trusted records.
 ## Trusted Retrieval
 
 After normalization, the pipeline retrieves context only from human accepted
-`accepted_formalizations`. It does not use unaccepted `lean_candidates`,
-rejected candidates, synthetic examples, pgvector, LeanSearch, Loogle, or local
-Mathlib search in Phase 7.
+`accepted_formalizations` by default. It does not use unaccepted
+`lean_candidates`, rejected candidates, synthetic examples, pgvector, or local
+Mathlib search.
 
 The retriever uses deterministic lexical scoring over domain, canonical
 English, normalized claim, theorem name, formalization notes, and Lean theorem
@@ -90,6 +90,28 @@ text. Results are stored in `retrieved_candidates` with source `trusted_db`,
 score, relevance reason, and raw match metadata. The compressed retrieval
 context is passed to the formalizer through `retrieved_candidates`; if no
 trusted example matches, formalization continues with an empty context.
+
+Phase 8 adds optional Loogle external theorem search as supplementary
+retrieval evidence after trusted DB results. It is disabled by default, so the
+normal development and test path remains trusted DB only and performs no
+external search network calls. Enable it explicitly:
+
+```bash
+export AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=true
+export AI4MATH_RETRIEVAL_TIMEOUT_SECONDS=5
+export AI4MATH_EXTERNAL_RETRIEVAL_TOP_K=5
+export AI4MATH_EXTERNAL_RETRIEVAL_MAX_TOP_K=20
+# optional override for smoke tests or staging:
+export AI4MATH_LOOGLE_BASE_URL="https://loogle.lean-lang.org/json"
+```
+
+External results are normalized into the common `retrieved_candidates` schema
+with source `loogle`, name, Lean type, import module when known, score,
+relevance reason, and raw payload. Raw payloads are persisted for
+reproducibility but are not passed to the formalizer prompt. External timeout
+or service errors are recorded as retrieval warnings on the task and the
+pipeline continues with local trusted context. The live Loogle smoke test is
+deferred; unit tests use fake clients only.
 
 ## Use The Real OpenAI Provider
 

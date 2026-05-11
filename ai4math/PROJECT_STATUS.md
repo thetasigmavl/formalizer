@@ -14,18 +14,26 @@
 - Phase 7: trusted-example retrieval MVP. The pipeline retrieves only from
   human accepted formalizations, stores `retrieved_candidates`, and passes
   compressed `trusted_db` context to the formalizer.
+- Phase 8: optional Loogle external retrieval integration. External retrieval
+  is disabled by default, runs after trusted DB retrieval when enabled,
+  normalizes results into `retrieved_candidates`, persists raw payloads, and
+  passes only compressed context to the formalizer. Timeout/error failures are
+  recorded as retrieval warnings and do not stop the pipeline.
 
 ## Current
 
-- Use the mock LLM provider by default for Phase 7 tests.
+- Use the mock LLM provider by default for Phase 8 tests.
 - Do not continue OpenAI API key investigation in this phase.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
   `sqlite:///./ai4math.db`.
+- Unit tests use fake external retrieval clients only and do not access the
+  real Loogle service.
 
 ## Deferred
 
 - pgvector and embedding retrieval.
-- LeanSearch / Loogle.
+- LeanSearch.
+- Live Loogle external search smoke test.
 - Local Mathlib search.
 - Frontend.
 - Proof generation.

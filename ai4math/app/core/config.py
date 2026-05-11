@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from typing import Mapping
 
+from app.retrieval.service import MAX_EXTERNAL_RETRIEVAL_TOP_K
+
 
 SUPPORTED_LLM_PROVIDERS = {"mock", "openai"}
 
@@ -22,6 +24,11 @@ class AppSettings:
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 60.0
     database_url: str = "sqlite:///./ai4math.db"
+    enable_external_retrieval: bool = False
+    retrieval_timeout_seconds: float = 5.0
+    external_retrieval_top_k: int = 5
+    external_retrieval_max_top_k: int = 20
+    loogle_base_url: str = "https://loogle.lean-lang.org/json"
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
@@ -49,6 +56,41 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         minimum=0.001,
     )
     database_url = _optional_str(env_map.get("AI4MATH_DATABASE_URL")) or "sqlite:///./ai4math.db"
+    enable_external_retrieval = _bool_env(
+        env_map,
+        "AI4MATH_ENABLE_EXTERNAL_RETRIEVAL",
+        default=False,
+    )
+    retrieval_timeout_seconds = _float_env(
+        env_map,
+        "AI4MATH_RETRIEVAL_TIMEOUT_SECONDS",
+        default=5.0,
+        minimum=0.001,
+    )
+    external_retrieval_max_top_k = _int_env(
+        env_map,
+        "AI4MATH_EXTERNAL_RETRIEVAL_MAX_TOP_K",
+        default=20,
+        minimum=1,
+    )
+    external_retrieval_max_top_k = min(
+        external_retrieval_max_top_k,
+        MAX_EXTERNAL_RETRIEVAL_TOP_K,
+    )
+    external_retrieval_top_k = _int_env(
+        env_map,
+        "AI4MATH_EXTERNAL_RETRIEVAL_TOP_K",
+        default=5,
+        minimum=0,
+    )
+    external_retrieval_top_k = min(
+        external_retrieval_top_k,
+        external_retrieval_max_top_k,
+    )
+    loogle_base_url = (
+        _optional_str(env_map.get("AI4MATH_LOOGLE_BASE_URL"))
+        or "https://loogle.lean-lang.org/json"
+    )
 
     return AppSettings(
         llm_provider=llm_provider,
@@ -57,6 +99,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         llm_temperature=llm_temperature,
         llm_timeout_seconds=llm_timeout_seconds,
         database_url=database_url,
+        enable_external_retrieval=enable_external_retrieval,
+        retrieval_timeout_seconds=retrieval_timeout_seconds,
+        external_retrieval_top_k=external_retrieval_top_k,
+        external_retrieval_max_top_k=external_retrieval_max_top_k,
+        loogle_base_url=loogle_base_url,
     )
 
 
@@ -86,3 +133,44 @@ def _float_env(
     if value < minimum:
         raise ConfigurationError(f"{name} must be at least {minimum}, got {value}")
     return value
+
+
+def _int_env(
+    env: Mapping[str, str],
+    name: str,
+    *,
+    default: int,
+    minimum: int,
+) -> int:
+    raw_value = env.get(name)
+    if raw_value is None or not raw_value.strip():
+        return default
+
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise ConfigurationError(f"{name} must be an integer, got {raw_value!r}") from exc
+
+    if value < minimum:
+        raise ConfigurationError(f"{name} must be at least {minimum}, got {value}")
+    return value
+
+
+def _bool_env(
+    env: Mapping[str, str],
+    name: str,
+    *,
+    default: bool,
+) -> bool:
+    raw_value = env.get(name)
+    if raw_value is None or not raw_value.strip():
+        return default
+
+    normalized = raw_value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigurationError(
+        f"{name} must be a boolean value like true/false, got {raw_value!r}"
+    )
