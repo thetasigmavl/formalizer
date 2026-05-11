@@ -142,6 +142,12 @@ directory is ignored by git. Reports contain the timestamp, dataset path,
 runner config, aggregate metrics, and per-case results. See
 `benchmarks/README.md` for the JSONL input schema and metric list.
 
+## Offline Demo Runbook
+
+For a reproducible MVP demo that does not use real OpenAI, real Loogle, a
+frontend, proof generation, or a real Lean cache, follow
+`docs/offline-demo-runbook.md`.
+
 ## Use The Real OpenAI Provider
 
 Install dependencies, then opt in explicitly with environment variables:

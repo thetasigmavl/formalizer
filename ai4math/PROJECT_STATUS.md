@@ -35,6 +35,7 @@
 - Benchmark smoke datasets are checked in under `benchmarks/datasets/`.
   Generated benchmark reports belong under `benchmarks/reports/` and are
   ignored by git.
+- Offline MVP demo instructions live in `docs/offline-demo-runbook.md`.
 
 ## Deferred
 
