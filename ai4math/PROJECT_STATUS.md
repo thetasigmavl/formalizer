@@ -19,15 +19,22 @@
   normalizes results into `retrieved_candidates`, persists raw payloads, and
   passes only compressed context to the formalizer. Timeout/error failures are
   recorded as retrieval warnings and do not stop the pipeline.
+- Phase 9: benchmark runner MVP. Local JSONL datasets can be run through the
+  formalization pipeline with mock LLM, fake Lean checker, in-memory
+  persistence, and disabled external retrieval by default. Reports include
+  reproducible runner config, aggregate metrics, and per-case results.
 
 ## Current
 
-- Use the mock LLM provider by default for Phase 8 tests.
+- Use the mock LLM provider by default for Phase 9 benchmark tests.
 - Do not continue OpenAI API key investigation in this phase.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
   `sqlite:///./ai4math.db`.
 - Unit tests use fake external retrieval clients only and do not access the
   real Loogle service.
+- Benchmark smoke datasets are checked in under `benchmarks/datasets/`.
+  Generated benchmark reports belong under `benchmarks/reports/` and are
+  ignored by git.
 
 ## Deferred
 

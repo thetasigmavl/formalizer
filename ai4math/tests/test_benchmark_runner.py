@@ -1,0 +1,439 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from app.llm.openai_provider import OpenAIProvider
+from app.retrieval.loogle import LoogleClient
+from benchmarks.runner import (
+    BenchmarkDatasetError,
+    RunnerConfig,
+    compute_metrics,
+    create_pipeline_for_config,
+    default_json_report_path,
+    load_jsonl_dataset,
+    run_benchmark,
+    main as runner_main,
+    write_json_report,
+)
+
+
+class BenchmarkRunnerTests(unittest.TestCase):
+    def test_jsonl_dataset_loader_works(self) -> None:
+        cases = load_jsonl_dataset("benchmarks/datasets/number_theory_smoke.jsonl")
+
+        self.assertEqual(len(cases), 2)
+        self.assertEqual(cases[0].id, "nt_sum_first_n_odd_numbers_en")
+        self.assertEqual(cases[0].domain, "number_theory")
+        self.assertEqual(cases[0].expected_lean_contains, ["Finset.range", "n ^ 2"])
+
+    def test_invalid_jsonl_gives_clear_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dataset_path = Path(tmp_dir) / "bad.jsonl"
+            dataset_path.write_text('{"id": "ok"}\n{"broken"\n', encoding="utf-8")
+
+            with self.assertRaises(BenchmarkDatasetError) as context:
+                load_jsonl_dataset(dataset_path)
+
+        self.assertIn("Line 1", str(context.exception))
+        self.assertIn("domain must be a non-empty string", str(context.exception))
+
+    def test_malformed_jsonl_gives_line_and_column(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dataset_path = Path(tmp_dir) / "bad.jsonl"
+            dataset_path.write_text('{"id":"ok","domain":"number_theory","language":"en","problem":"p"}\n{"broken"\n', encoding="utf-8")
+
+            with self.assertRaises(BenchmarkDatasetError) as context:
+                load_jsonl_dataset(dataset_path)
+
+        self.assertIn("Line 2", str(context.exception))
+        self.assertIn("invalid JSON", str(context.exception))
+        self.assertIn("column", str(context.exception))
+
+    def test_empty_dataset_returns_zero_case_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dataset_path = Path(tmp_dir) / "empty.jsonl"
+            dataset_path.write_text("\n\n", encoding="utf-8")
+
+            report = run_benchmark(RunnerConfig(dataset_path=str(dataset_path), mock=True))
+
+        metrics = report["metrics"]
+        self.assertEqual(metrics["total_cases"], 0)
+        self.assertEqual(metrics["completed_cases"], 0)
+        self.assertEqual(metrics["failed_cases"], 0)
+        self.assertIsNone(metrics["lean_pass_rate"])
+        self.assertIsNone(metrics["average_validation_score"])
+        self.assertIsNone(metrics["expected_contains_pass_rate"])
+        self.assertEqual(report["per_case_results"], [])
+
+    def test_runner_processes_multiple_cases_with_mock_pipeline(self) -> None:
+        report = run_benchmark(
+            RunnerConfig(
+                dataset_path="benchmarks/datasets/number_theory_smoke.jsonl",
+                mock=True,
+            )
+        )
+
+        metrics = report["metrics"]
+        self.assertEqual(metrics["total_cases"], 2)
+        self.assertEqual(metrics["completed_cases"], 2)
+        self.assertEqual(metrics["failed_cases"], 0)
+        self.assertEqual(metrics["lean_pass_count"], 2)
+        self.assertEqual(metrics["high_confidence_count"], 2)
+        self.assertEqual(metrics["expected_contains_pass_count"], 2)
+        self.assertEqual(len(report["per_case_results"]), 2)
+        self.assertTrue(all(case["task_id"] for case in report["per_case_results"]))
+
+    def test_domain_filter_and_limit_are_applied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dataset_path = Path(tmp_dir) / "mixed.jsonl"
+            dataset_path.write_text(
+                "\n".join(
+                    json.dumps(item)
+                    for item in [
+                        {
+                            "id": "nt_1",
+                            "domain": "number_theory",
+                            "language": "en",
+                            "problem": "The sum of the first n odd numbers is n squared.",
+                        },
+                        {
+                            "id": "gt_1",
+                            "domain": "group_theory",
+                            "language": "en",
+                            "problem": "In any group, the identity element multiplied by an element equals that element.",
+                        },
+                        {
+                            "id": "gt_2",
+                            "domain": "group_theory",
+                            "language": "zh",
+                            "problem": "在任意群中，单位元乘以任意元素等于该元素。",
+                        },
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            report = run_benchmark(
+                RunnerConfig(
+                    dataset_path=str(dataset_path),
+                    domain="group_theory",
+                    limit=1,
+                    mock=True,
+                )
+            )
+
+        self.assertEqual(report["metrics"]["total_cases"], 1)
+        self.assertEqual(report["per_case_results"][0]["id"], "gt_1")
+        self.assertEqual(report["runner_config"]["domain"], "group_theory")
+        self.assertEqual(report["runner_config"]["limit"], 1)
+
+    def test_metrics_are_computed_correctly(self) -> None:
+        metrics = compute_metrics(
+            [
+                {
+                    "lean_check_passed": True,
+                    "validation_verdict": "HIGH_CONFIDENCE",
+                    "validation_score": 0.9,
+                    "expected_contains_applicable": True,
+                    "expected_contains_passed": True,
+                    "errors": [],
+                },
+                {
+                    "lean_check_passed": False,
+                    "validation_verdict": "REJECTED",
+                    "validation_score": 0.0,
+                    "expected_contains_applicable": True,
+                    "expected_contains_passed": False,
+                    "errors": [{"stage": "lean_check", "details": {"category": "TYPE_MISMATCH"}}],
+                },
+                {
+                    "lean_check_passed": True,
+                    "validation_verdict": "HUMAN_REVIEW",
+                    "validation_score": 0.8,
+                    "expected_contains_applicable": False,
+                    "expected_contains_passed": None,
+                    "runner_error": "boom",
+                    "errors": [],
+                },
+            ]
+        )
+
+        self.assertEqual(metrics["total_cases"], 3)
+        self.assertEqual(metrics["completed_cases"], 2)
+        self.assertEqual(metrics["failed_cases"], 1)
+        self.assertEqual(metrics["lean_pass_count"], 2)
+        self.assertAlmostEqual(metrics["lean_pass_rate"], 2 / 3)
+        self.assertEqual(metrics["human_review_count"], 2)
+        self.assertEqual(metrics["high_confidence_count"], 1)
+        self.assertEqual(metrics["rejected_count"], 1)
+        self.assertAlmostEqual(metrics["average_validation_score"], (0.9 + 0.0 + 0.8) / 3)
+        self.assertEqual(metrics["expected_contains_pass_count"], 1)
+        self.assertEqual(metrics["expected_contains_case_count"], 2)
+        self.assertEqual(metrics["expected_contains_pass_rate"], 0.5)
+        self.assertEqual(metrics["error_category_counts"]["TYPE_MISMATCH"], 1)
+        self.assertEqual(metrics["error_category_counts"]["runner_error"], 1)
+
+    def test_error_category_counts_use_stage_or_unknown_when_category_missing(self) -> None:
+        metrics = compute_metrics(
+            [
+                {"errors": [{"stage": "retrieval", "details": {}}]},
+                {"errors": [{"details": {}}]},
+            ]
+        )
+
+        self.assertEqual(metrics["error_category_counts"]["retrieval"], 1)
+        self.assertEqual(metrics["error_category_counts"]["unknown"], 1)
+
+    def test_expected_lean_contains_warning_and_pass_work(self) -> None:
+        number_report = run_benchmark(
+            RunnerConfig(
+                dataset_path="benchmarks/datasets/number_theory_smoke.jsonl",
+                limit=1,
+                mock=True,
+            )
+        )
+        number_case = number_report["per_case_results"][0]
+        self.assertTrue(number_case["expected_contains_passed"])
+        self.assertEqual(number_case["warnings"], [])
+
+        group_report = run_benchmark(
+            RunnerConfig(
+                dataset_path="benchmarks/datasets/group_theory_smoke.jsonl",
+                limit=1,
+                mock=True,
+            )
+        )
+        group_case = group_report["per_case_results"][0]
+        self.assertTrue(group_case["expected_contains_passed"])
+        self.assertEqual(group_case["warnings"], [])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dataset_path = Path(tmp_dir) / "missing_contains.jsonl"
+            dataset_path.write_text(
+                json.dumps(
+                    {
+                        "id": "nt_missing_fragment",
+                        "domain": "number_theory",
+                        "language": "en",
+                        "problem": "The sum of the first n odd numbers is n squared.",
+                        "expected_lean_contains": ["definitely_missing_fragment"],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            missing_report = run_benchmark(
+                RunnerConfig(dataset_path=str(dataset_path), mock=True)
+            )
+
+        missing_case = missing_report["per_case_results"][0]
+        self.assertFalse(missing_case["expected_contains_passed"])
+        self.assertEqual(
+            missing_case["expected_contains_missing"],
+            ["definitely_missing_fragment"],
+        )
+        self.assertIn("Expected Lean fragment not found", missing_case["warnings"][0])
+        self.assertEqual(missing_report["metrics"]["expected_contains_pass_rate"], 0.0)
+
+    def test_single_case_failure_is_recorded_and_does_not_abort(self) -> None:
+        class ExplodingPipeline:
+            def __init__(self) -> None:
+                self.inner = create_pipeline_for_config(
+                    RunnerConfig(
+                        dataset_path="benchmarks/datasets/number_theory_smoke.jsonl",
+                        mock=True,
+                    )
+                )
+                self.calls = 0
+
+            def run(self, request):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("case failed")
+                return self.inner.run(request)
+
+        pipeline = ExplodingPipeline()
+        report = run_benchmark(
+            RunnerConfig(
+                dataset_path="benchmarks/datasets/number_theory_smoke.jsonl",
+                mock=True,
+            ),
+            pipeline_factory=lambda _config: pipeline,
+        )
+
+        self.assertEqual(report["metrics"]["total_cases"], 2)
+        self.assertEqual(report["metrics"]["completed_cases"], 1)
+        self.assertEqual(report["metrics"]["failed_cases"], 1)
+        self.assertEqual(report["per_case_results"][0]["status"], "RUNNER_ERROR")
+        self.assertIn("case failed", report["per_case_results"][0]["runner_error"])
+        self.assertEqual(report["per_case_results"][1]["status"], "HUMAN_REVIEW")
+
+    def test_report_json_contains_metrics_and_per_case_results(self) -> None:
+        report = run_benchmark(
+            RunnerConfig(
+                dataset_path="benchmarks/datasets/number_theory_smoke.jsonl",
+                limit=1,
+                mock=True,
+            )
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_path = Path(tmp_dir) / "report.json"
+            write_json_report(report, output_path)
+            loaded = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertIn("timestamp", loaded)
+        self.assertIn("dataset_path", loaded)
+        self.assertIn("runner_config", loaded)
+        self.assertIn("metrics", loaded)
+        self.assertIn("per_case_results", loaded)
+        self.assertEqual(len(loaded["per_case_results"]), 1)
+
+    def test_report_output_directory_is_created(self) -> None:
+        report = run_benchmark(
+            RunnerConfig(
+                dataset_path="benchmarks/datasets/number_theory_smoke.jsonl",
+                limit=1,
+                mock=True,
+            )
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_path = Path(tmp_dir) / "nested" / "reports" / "report.json"
+            write_json_report(report, output_path)
+            self.assertTrue(output_path.exists())
+
+    def test_report_does_not_include_api_key_or_environment(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "OPENAI_API_KEY": "sk-secret-for-test",
+                "AI4MATH_LOOGLE_BASE_URL": "https://secret.example/json",
+            },
+        ):
+            report = run_benchmark(
+                RunnerConfig(
+                    dataset_path="benchmarks/datasets/number_theory_smoke.jsonl",
+                    limit=1,
+                    mock=True,
+                )
+            )
+
+        encoded = json.dumps(report, ensure_ascii=False)
+        self.assertNotIn("sk-secret-for-test", encoded)
+        self.assertNotIn("OPENAI_API_KEY", encoded)
+        self.assertNotIn("AI4MATH_LOOGLE_BASE_URL", encoded)
+        self.assertNotIn("secret.example", encoded)
+
+    def test_default_report_path_uses_reports_directory(self) -> None:
+        self.assertEqual(
+            default_json_report_path("benchmarks/datasets/number_theory_smoke.jsonl"),
+            Path("benchmarks/reports/number_theory_smoke.json"),
+        )
+
+    def test_cli_default_output_path_runs_and_can_be_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dataset_path = Path(tmp_dir) / "cli_smoke.jsonl"
+            dataset_path.write_text(
+                json.dumps(
+                    {
+                        "id": "nt_cli",
+                        "domain": "number_theory",
+                        "language": "en",
+                        "problem": "The sum of the first n odd numbers is n squared.",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            output_path = Path("benchmarks/reports/cli_smoke.json")
+            if output_path.exists():
+                output_path.unlink()
+
+            try:
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    exit_code = runner_main(["--dataset", str(dataset_path)])
+                self.assertEqual(exit_code, 0)
+                self.assertIn("Wrote benchmark JSON report", stdout.getvalue())
+                self.assertTrue(output_path.exists())
+                payload = json.loads(output_path.read_text(encoding="utf-8"))
+                self.assertEqual(payload["metrics"]["total_cases"], 1)
+            finally:
+                if output_path.exists():
+                    output_path.unlink()
+
+    def test_cli_dataset_error_returns_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dataset_path = Path(tmp_dir) / "bad.jsonl"
+            dataset_path.write_text('{"broken"\n', encoding="utf-8")
+            output_path = Path(tmp_dir) / "report.json"
+
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                exit_code = runner_main(
+                    ["--dataset", str(dataset_path), "--output", str(output_path)]
+                )
+
+        self.assertEqual(exit_code, 2)
+        self.assertIn("benchmark dataset error", stderr.getvalue())
+        self.assertFalse(output_path.exists())
+
+    def test_cli_invalid_config_argument_exits_nonzero(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as context:
+                runner_main(
+                    [
+                        "--dataset",
+                        "benchmarks/datasets/number_theory_smoke.jsonl",
+                        "--limit",
+                        "-1",
+                    ]
+                )
+
+        self.assertEqual(context.exception.code, 2)
+        self.assertIn("value must be non-negative", stderr.getvalue())
+
+    def test_generated_reports_are_ignored_by_git(self) -> None:
+        result = subprocess.run(
+            ["git", "check-ignore", "benchmarks/reports/example.json"],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("benchmarks/reports/example.json", result.stdout)
+
+    def test_mock_runner_does_not_call_openai_loogle_or_real_lean(self) -> None:
+        with patch.object(OpenAIProvider, "complete", side_effect=AssertionError("OpenAI used")):
+            with patch.object(LoogleClient, "search", side_effect=AssertionError("Loogle used")):
+                with patch("subprocess.run", side_effect=AssertionError("real Lean used")):
+                    report = run_benchmark(
+                        RunnerConfig(
+                            dataset_path="benchmarks/datasets/group_theory_smoke.jsonl",
+                            mock=True,
+                        )
+                    )
+
+        self.assertEqual(report["metrics"]["total_cases"], 2)
+        self.assertEqual(report["metrics"]["lean_pass_count"], 2)
+        self.assertEqual(report["runner_config"]["llm_provider"], "mock")
+        self.assertEqual(report["runner_config"]["lean_checker"], "fake")
+        self.assertEqual(report["runner_config"]["external_retrieval"], "disabled")
+
+
+if __name__ == "__main__":
+    unittest.main()

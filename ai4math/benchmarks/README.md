@@ -1,0 +1,88 @@
+# Benchmarks
+
+The Phase 9 benchmark runner measures statement formalization quality, not
+proof generation. It reads local JSONL datasets, runs the existing
+`FormalizationPipeline`, and writes reproducible reports with aggregate metrics
+and per-case results.
+
+## Input Schema
+
+Each JSONL line is one benchmark case:
+
+```json
+{
+  "id": "nt_sum_first_n_odd_numbers_en",
+  "domain": "number_theory",
+  "language": "en",
+  "problem": "The sum of the first n odd numbers is n squared.",
+  "expected_concepts": ["Nat", "Finset.range", "odd numbers"],
+  "expected_lean_contains": ["Finset.range", "n ^ 2"],
+  "notes": "Use Finset.range n for zero-based indexing."
+}
+```
+
+Required fields are `id`, `domain`, `language`, and `problem`.
+`expected_concepts`, `expected_lean_contains`, and `notes` are optional.
+`expected_lean_contains` is checked as a benchmark warning signal; it is not a
+semantic correctness proof.
+
+## Checked-In Smoke Datasets
+
+- `benchmarks/datasets/number_theory_smoke.jsonl`
+- `benchmarks/datasets/group_theory_smoke.jsonl`
+
+These are small offline fixtures for runner and metrics testing. They are not
+the full curated benchmark set.
+
+## Running
+
+Default runs are hermetic: mock LLM provider, fake Lean checker, in-memory
+repository, and disabled external retrieval. They do not require an OpenAI key,
+Loogle/network access, or a Lean cache.
+
+```bash
+.venv/bin/python -m benchmarks.runner \
+  --dataset benchmarks/datasets/number_theory_smoke.jsonl
+```
+
+Optional filters:
+
+```bash
+.venv/bin/python -m benchmarks.runner \
+  --dataset benchmarks/datasets/group_theory_smoke.jsonl \
+  --domain group_theory \
+  --limit 1 \
+  --output benchmarks/reports/group_theory_smoke.json \
+  --markdown-output benchmarks/reports/group_theory_smoke.md
+```
+
+`--real` opts into the configured application pipeline and may use real
+providers or Lean depending on environment settings. Do not use `--real` for
+offline CI.
+
+When `--output` is omitted, the JSON report defaults to
+`benchmarks/reports/<dataset-stem>.json`.
+
+## Report
+
+JSON reports include:
+
+- `timestamp`
+- `dataset_path`
+- `runner_config`
+- `metrics`
+- `per_case_results`
+
+Metrics include total/completed/failed cases, Lean pass count/rate, validation
+verdict counts, human-review/high-confidence/rejected counts, average
+validation score, expected-fragment pass count/rate, and error category counts.
+`completed_cases` means the pipeline returned a task record for the case;
+`failed_cases` means the runner caught an unexpected per-case exception.
+Rejected formalizations are counted through `validation_verdict_counts` and
+`rejected_count`. `lean_pass_rate` uses `total_cases` as the denominator and is
+`null` for empty datasets. `average_validation_score` averages cases that have
+a numeric validation score and ignores cases without one. Cases without
+`expected_lean_contains` are excluded from the expected-fragment denominator.
+
+Generated files under `benchmarks/reports/` are ignored by git. Keep fixture
+datasets checked in; do not commit generated reports.

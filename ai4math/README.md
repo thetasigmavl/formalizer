@@ -113,6 +113,35 @@ or service errors are recorded as retrieval warnings on the task and the
 pipeline continues with local trusted context. The live Loogle smoke test is
 deferred; unit tests use fake clients only.
 
+## Benchmark Runner
+
+Phase 9 adds an offline benchmark runner for local JSONL datasets. It calls
+the existing `FormalizationPipeline` per case and writes reproducible metrics
+reports. By default it uses the mock LLM provider, a fake Lean checker,
+in-memory persistence, and disabled external retrieval, so it does not need an
+OpenAI key, Loogle/network access, or a real Lean cache.
+
+```bash
+.venv/bin/python -m benchmarks.runner \
+  --dataset benchmarks/datasets/number_theory_smoke.jsonl
+```
+
+Optional filters:
+
+```bash
+.venv/bin/python -m benchmarks.runner \
+  --dataset benchmarks/datasets/group_theory_smoke.jsonl \
+  --domain group_theory \
+  --limit 1 \
+  --output benchmarks/reports/group_theory_smoke.json
+```
+
+Checked-in smoke datasets live in `benchmarks/datasets/`. Generated reports
+default to `benchmarks/reports/<dataset-stem>.json`, and that reports
+directory is ignored by git. Reports contain the timestamp, dataset path,
+runner config, aggregate metrics, and per-case results. See
+`benchmarks/README.md` for the JSONL input schema and metric list.
+
 ## Use The Real OpenAI Provider
 
 Install dependencies, then opt in explicitly with environment variables:
