@@ -9,10 +9,12 @@
 - Phase 4: database persistence.
 - Phase 5: semantic validation infrastructure with hard gates, hidden-assumption
   checks, round-trip backtranslation, critic validation, and normalized scoring.
+- Phase 6: human review accept/reject API. Human accept is the only path that
+  writes `accepted_formalizations`, the trusted layer.
 
 ## Current
 
-- Use the mock LLM provider by default for Phase 5 tests.
+- Use the mock LLM provider by default for Phase 6 tests.
 - Do not continue OpenAI API key investigation in this phase.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
   `sqlite:///./ai4math.db`.
@@ -22,6 +24,5 @@
 - Retrieval.
 - Frontend.
 - Proof generation.
-- Human review API.
 - Alembic/PostgreSQL hardening.
 - Live OpenAI smoke test.

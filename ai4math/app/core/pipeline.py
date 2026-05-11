@@ -57,6 +57,33 @@ class FormalizationRepository(Protocol):
         validation: Mapping[str, Any],
     ) -> str: ...
 
+    def get_candidate(self, candidate_id: str) -> Mapping[str, Any] | None: ...
+
+    def get_accepted_formalization_by_candidate_id(
+        self,
+        candidate_id: str,
+    ) -> Mapping[str, Any] | None: ...
+
+    def accept_candidate(
+        self,
+        *,
+        task_id: str,
+        candidate_id: str,
+        accepted_by: str,
+        notes: str | None = None,
+        task_status: str | None = None,
+    ) -> Mapping[str, Any]: ...
+
+    def reject_candidate(
+        self,
+        *,
+        task_id: str,
+        candidate_id: str,
+        rejected_by: str,
+        reason: str,
+        task_status: str | None = None,
+    ) -> Mapping[str, Any]: ...
+
     def get_task(self, task_id: str) -> Mapping[str, Any] | None: ...
 
 
@@ -379,6 +406,49 @@ class InMemoryTaskStore:
         validation: Mapping[str, Any],
     ) -> str:
         return self.repository.save_validation_run(candidate_id, validation)
+
+    def get_candidate(self, candidate_id: str) -> Mapping[str, Any] | None:
+        return self.repository.get_candidate(candidate_id)
+
+    def get_accepted_formalization_by_candidate_id(
+        self,
+        candidate_id: str,
+    ) -> Mapping[str, Any] | None:
+        return self.repository.get_accepted_formalization_by_candidate_id(candidate_id)
+
+    def accept_candidate(
+        self,
+        *,
+        task_id: str,
+        candidate_id: str,
+        accepted_by: str,
+        notes: str | None = None,
+        task_status: str | None = None,
+    ) -> Mapping[str, Any]:
+        return self.repository.accept_candidate(
+            task_id=task_id,
+            candidate_id=candidate_id,
+            accepted_by=accepted_by,
+            notes=notes,
+            task_status=task_status,
+        )
+
+    def reject_candidate(
+        self,
+        *,
+        task_id: str,
+        candidate_id: str,
+        rejected_by: str,
+        reason: str,
+        task_status: str | None = None,
+    ) -> Mapping[str, Any]:
+        return self.repository.reject_candidate(
+            task_id=task_id,
+            candidate_id=candidate_id,
+            rejected_by=rejected_by,
+            reason=reason,
+            task_status=task_status,
+        )
 
 
 class FormalizationPipeline:

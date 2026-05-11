@@ -8,6 +8,7 @@ from threading import Lock
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from app.db.models import (
@@ -28,6 +29,10 @@ JsonDict = dict[str, Any]
 
 class RepositoryError(RuntimeError):
     """Raised when persisted formalization data is missing or inconsistent."""
+
+
+class DuplicateAcceptedFormalizationError(RepositoryError):
+    """Raised when a candidate already has a trusted accepted record."""
 
 
 class InMemoryFormalizationRepository:
@@ -109,6 +114,28 @@ class InMemoryFormalizationRepository:
                 task["validation_verdict"] = candidate.get("validation_verdict")
             return str(record["validation_run_id"])
 
+    def get_candidate(self, candidate_id: str) -> JsonDict | None:
+        with self._lock:
+            try:
+                task, candidate = self._find_candidate(candidate_id)
+            except RepositoryError:
+                return None
+            record = copy.deepcopy(candidate)
+            record["task_id"] = task["task_id"]
+            record["task_status"] = task["status"]
+            return record
+
+    def get_accepted_formalization_by_candidate_id(
+        self,
+        candidate_id: str,
+    ) -> JsonDict | None:
+        with self._lock:
+            for task in self._tasks.values():
+                for accepted in task.get("accepted_formalizations", []):
+                    if accepted.get("candidate_id") == candidate_id:
+                        return copy.deepcopy(accepted)
+            return None
+
     def save_human_review(
         self,
         *,
@@ -140,12 +167,28 @@ class InMemoryFormalizationRepository:
         candidate_id: str,
         accepted_by: str,
         notes: str | None = None,
-    ) -> str:
+        task_status: str | None = None,
+    ) -> JsonDict:
         with self._lock:
             task, _candidate = self._find_candidate(candidate_id)
             if task["task_id"] != task_id:
                 raise RepositoryError(f"Candidate {candidate_id!r} does not belong to task {task_id!r}")
+            if self._accepted_formalization_exists_locked(candidate_id):
+                raise DuplicateAcceptedFormalizationError(
+                    f"Candidate {candidate_id!r} has already been accepted"
+                )
+            review_id = str(_new_uuid())
             accepted_id = str(_new_uuid())
+            task.setdefault("human_reviews", []).append(
+                {
+                    "review_id": review_id,
+                    "task_id": task_id,
+                    "candidate_id": candidate_id,
+                    "reviewer": accepted_by,
+                    "decision": "ACCEPTED",
+                    "notes": notes,
+                }
+            )
             task.setdefault("accepted_formalizations", []).append(
                 {
                     "accepted_formalization_id": accepted_id,
@@ -155,7 +198,46 @@ class InMemoryFormalizationRepository:
                     "notes": notes,
                 }
             )
-            return accepted_id
+            if task_status is not None:
+                task["status"] = task_status
+            return {
+                "review_id": review_id,
+                "accepted_formalization_id": accepted_id,
+                "task_id": task_id,
+                "candidate_id": candidate_id,
+            }
+
+    def reject_candidate(
+        self,
+        *,
+        task_id: str,
+        candidate_id: str,
+        rejected_by: str,
+        reason: str,
+        task_status: str | None = None,
+    ) -> JsonDict:
+        with self._lock:
+            task, _candidate = self._find_candidate(candidate_id)
+            if task["task_id"] != task_id:
+                raise RepositoryError(f"Candidate {candidate_id!r} does not belong to task {task_id!r}")
+            review_id = str(_new_uuid())
+            task.setdefault("human_reviews", []).append(
+                {
+                    "review_id": review_id,
+                    "task_id": task_id,
+                    "candidate_id": candidate_id,
+                    "reviewer": rejected_by,
+                    "decision": "REJECTED",
+                    "notes": reason,
+                }
+            )
+            if task_status is not None:
+                task["status"] = task_status
+            return {
+                "review_id": review_id,
+                "task_id": task_id,
+                "candidate_id": candidate_id,
+            }
 
     def get_task(self, task_id: str) -> JsonDict | None:
         with self._lock:
@@ -174,6 +256,13 @@ class InMemoryFormalizationRepository:
                 if candidate.get("candidate_id") == candidate_id:
                     return task, candidate
         raise RepositoryError(f"Lean candidate {candidate_id!r} not found")
+
+    def _accepted_formalization_exists_locked(self, candidate_id: str) -> bool:
+        for task in self._tasks.values():
+            for accepted in task.get("accepted_formalizations", []):
+                if accepted.get("candidate_id") == candidate_id:
+                    return True
+        return False
 
 
 class SqlAlchemyFormalizationRepository:
@@ -308,6 +397,39 @@ class SqlAlchemyFormalizationRepository:
             session.commit()
             return model.id
 
+    def get_candidate(self, candidate_id: str) -> JsonDict | None:
+        with self.session_factory() as session:
+            candidate = session.scalar(
+                select(LeanCandidateModel)
+                .where(LeanCandidateModel.id == candidate_id)
+                .options(
+                    selectinload(LeanCandidateModel.validation_runs),
+                    selectinload(LeanCandidateModel.task),
+                )
+            )
+            if candidate is None:
+                return None
+            record = _candidate_model_to_record(candidate)
+            record["task_id"] = candidate.task_id
+            record["task_status"] = candidate.task.status if candidate.task is not None else None
+            return record
+
+    def get_accepted_formalization_by_candidate_id(
+        self,
+        candidate_id: str,
+    ) -> JsonDict | None:
+        with self.session_factory() as session:
+            accepted = session.scalar(
+                select(AcceptedFormalizationModel).where(
+                    AcceptedFormalizationModel.candidate_id == candidate_id
+                )
+            )
+            return (
+                _accepted_formalization_model_to_record(accepted)
+                if accepted is not None
+                else None
+            )
+
     def save_human_review(
         self,
         *,
@@ -339,14 +461,24 @@ class SqlAlchemyFormalizationRepository:
         candidate_id: str,
         accepted_by: str,
         notes: str | None = None,
-    ) -> str:
+        task_status: str | None = None,
+    ) -> JsonDict:
         with self.session_factory() as session:
-            _require_task_model(session, task_id)
+            task = _require_task_model(session, task_id)
             candidate = session.get(LeanCandidateModel, candidate_id)
             if candidate is None:
                 raise RepositoryError(f"Lean candidate {candidate_id!r} not found")
             if candidate.task_id != task_id:
                 raise RepositoryError(f"Candidate {candidate_id!r} does not belong to task {task_id!r}")
+            existing = session.scalar(
+                select(AcceptedFormalizationModel).where(
+                    AcceptedFormalizationModel.candidate_id == candidate_id
+                )
+            )
+            if existing is not None:
+                raise DuplicateAcceptedFormalizationError(
+                    f"Candidate {candidate_id!r} has already been accepted"
+                )
             review = HumanReviewModel(
                 task_id=task_id,
                 candidate_id=candidate_id,
@@ -362,8 +494,56 @@ class SqlAlchemyFormalizationRepository:
             )
             session.add(review)
             session.add(accepted)
+            if task_status is not None:
+                task.status = task_status
+                task.updated_at = utc_now()
+            try:
+                session.commit()
+            except IntegrityError as exc:
+                session.rollback()
+                raise DuplicateAcceptedFormalizationError(
+                    f"Candidate {candidate_id!r} has already been accepted"
+                ) from exc
+            return {
+                "review_id": review.id,
+                "accepted_formalization_id": accepted.id,
+                "task_id": task_id,
+                "candidate_id": candidate_id,
+            }
+
+    def reject_candidate(
+        self,
+        *,
+        task_id: str,
+        candidate_id: str,
+        rejected_by: str,
+        reason: str,
+        task_status: str | None = None,
+    ) -> JsonDict:
+        with self.session_factory() as session:
+            task = _require_task_model(session, task_id)
+            candidate = session.get(LeanCandidateModel, candidate_id)
+            if candidate is None:
+                raise RepositoryError(f"Lean candidate {candidate_id!r} not found")
+            if candidate.task_id != task_id:
+                raise RepositoryError(f"Candidate {candidate_id!r} does not belong to task {task_id!r}")
+            review = HumanReviewModel(
+                task_id=task_id,
+                candidate_id=candidate_id,
+                reviewer=rejected_by,
+                decision="REJECTED",
+                notes=reason,
+            )
+            session.add(review)
+            if task_status is not None:
+                task.status = task_status
+                task.updated_at = utc_now()
             session.commit()
-            return accepted.id
+            return {
+                "review_id": review.id,
+                "task_id": task_id,
+                "candidate_id": candidate_id,
+            }
 
     def get_task(self, task_id: str) -> JsonDict | None:
         with self.session_factory() as session:
@@ -598,6 +778,19 @@ def _validation_model_to_record(run: ValidationRunModel) -> JsonDict:
         "verdict": run.verdict,
         "report": copy.deepcopy(run.report or {}),
         "created_at": _datetime_to_timestamp(run.created_at),
+    }
+
+
+def _accepted_formalization_model_to_record(
+    accepted: AcceptedFormalizationModel,
+) -> JsonDict:
+    return {
+        "accepted_formalization_id": accepted.id,
+        "task_id": accepted.task_id,
+        "candidate_id": accepted.candidate_id,
+        "accepted_by": accepted.accepted_by,
+        "notes": accepted.notes,
+        "accepted_at": _datetime_to_timestamp(accepted.accepted_at),
     }
 
 

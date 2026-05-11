@@ -42,6 +42,41 @@ API responses include `validation_report`, `validation_score`, and
 `validation_verdict`. A validation verdict of `HIGH_CONFIDENCE` still means
 pending human review; it does not create trusted database records.
 
+## Human Review API
+
+Human review is the only path that writes the trusted
+`accepted_formalizations` layer. The pipeline can generate, Lean-check, and
+validate candidates, but it never promotes them to trusted records by itself.
+
+Accept a validated candidate:
+
+```bash
+curl -s http://127.0.0.1:8000/review/<candidate_id>/accept \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "accepted_by": "reviewer-id",
+    "notes": "Matches the intended zero-based interpretation."
+  }'
+```
+
+Reject an existing candidate:
+
+```bash
+curl -s http://127.0.0.1:8000/review/<candidate_id>/reject \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "rejected_by": "reviewer-id",
+    "reason": "Uses the wrong indexing convention."
+  }'
+```
+
+Review responses include `candidate_id`, `task_id`, `decision`,
+`task_status`, `review_id`, `accepted_formalization_id` for accepted
+candidates, notes or rejection reason, and the latest validation verdict and
+score when available. Accepting requires an existing validation run and refuses
+the latest validation verdict `REJECTED`. Duplicate accept attempts return a
+transition error and do not create duplicate trusted records.
+
 ## Use The Real OpenAI Provider
 
 Install dependencies, then opt in explicitly with environment variables:
