@@ -1,0 +1,224 @@
+# Server-Side OpenAI Key Runbook
+
+This runbook documents how AI4Math should use OpenAI from the backend. It does
+not change Codex credentials, does not require end users to bring their own
+keys, and should not be used by automation to make a live OpenAI request.
+
+## Key Model
+
+- The Linux Codex key and the AI4Math backend project key are two independent
+  keys.
+- The backend project key is a server-side secret.
+- End users do not need and should not provide an OpenAI key.
+- The backend uses `AI4MATH_LLM_PROVIDER=openai` and `OPENAI_API_KEY` to call
+  OpenAI through `app/llm`.
+- Local live MVP smoke demos and future production user traffic use the same
+  server-side key model: the request enters the AI4Math backend, and the
+  backend reads its environment to call OpenAI.
+
+## Local Template
+
+The checked-in template is `.env.local.example` and intentionally contains no
+real secret:
+
+```dotenv
+AI4MATH_LLM_PROVIDER=openai
+AI4MATH_OPENAI_MODEL=gpt-5.5
+AI4MATH_LLM_TEMPERATURE=0
+AI4MATH_LLM_TIMEOUT_SECONDS=60
+AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false
+OPENAI_API_KEY=replace-with-server-side-project-key
+```
+
+Create the local secret file manually:
+
+```bash
+cp .env.local.example .env.local
+chmod 600 .env.local
+```
+
+Then edit `.env.local` locally and replace the placeholder with the backend
+project key. `.env.local` must never be committed. Codex should not read,
+print, summarize, or copy `.env.local`. Ordinary end users do not need this
+file; only environments running the backend need the server-side secret.
+
+## Loading Env Locally
+
+Linux/WSL commands:
+
+```bash
+cd /mnt/d/ai4mathproject/ai4math
+source .venv/bin/activate
+set -a
+source .env.local
+set +a
+```
+
+Safe key check. This prints only the first 8 characters and length, not the
+full key:
+
+```bash
+python - <<'PY'
+import os
+k = os.environ.get("OPENAI_API_KEY")
+print("OPENAI_API_KEY=<unset>" if not k else f"OPENAI_API_KEY prefix8={k[:8]} length={len(k)}")
+print("AI4MATH_LLM_PROVIDER=" + os.environ.get("AI4MATH_LLM_PROVIDER", "<unset>"))
+print("AI4MATH_OPENAI_MODEL=" + os.environ.get("AI4MATH_OPENAI_MODEL", "<unset>"))
+PY
+```
+
+## Minimal SDK Live Smoke Test
+
+This is a manual live smoke test for a developer to run only when explicitly
+checking the backend project key. Do not run it from automation.
+
+```bash
+python - <<'PY'
+import os
+from openai import OpenAI
+
+key = os.environ["OPENAI_API_KEY"]
+client = OpenAI(api_key=key, timeout=20)
+models = client.models.list()
+first = next(iter(models.data), None)
+print("models.list=OK")
+print("first_model=" + (first.id if first else "<none>"))
+PY
+```
+
+Do not save or print the full key. If an error output appears to contain the
+full key, treat it as leaked and revoke/rotate immediately. This smoke test
+only validates the key and OpenAI SDK; it does not validate the full
+`/formalize` pipeline.
+
+## Running Backend With Server-Side Key
+
+Start Uvicorn after loading `.env.local` so the backend process inherits the
+environment:
+
+```bash
+python -m uvicorn app.main:app --reload
+```
+
+If Uvicorn was started with an old key or old env, stop it with `Ctrl+C` and
+restart it after loading the new environment. API clients and end users do not
+send an OpenAI key; the backend uses the server-side environment.
+
+## `/formalize` Live Smoke Test
+
+Keep external retrieval disabled:
+
+```bash
+export AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false
+```
+
+Then call the backend:
+
+```bash
+curl -s http://127.0.0.1:8000/formalize \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "problem": "The sum of the first n odd numbers is n squared.",
+    "language_hint": "en",
+    "domain_hint": "number_theory",
+    "max_candidates": 1
+  }'
+```
+
+Expected shape: `task_id`, `status`, and either candidate/validation details or
+a provider error recorded on the task. If a provider error is returned, check
+the key, model access, quota, and whether Uvicorn inherited the intended
+environment. Do not enable Loogle for this smoke test.
+
+## Product/User Behavior
+
+- End users call `/formalize` without providing an OpenAI key.
+- API responses must never include `OPENAI_API_KEY`.
+- Logs, errors, database rows, and reports must never include the full key.
+- If a key leaks, revoke/rotate it immediately.
+- Future production work needs authentication and rate limiting to prevent
+  unlimited consumption of the server-side key. That is deferred and not
+  implemented here.
+
+## Production Deployment Notes
+
+Do not use a repo-local `.env.local` for production. Prefer deployment-managed
+secrets:
+
+```text
+systemd EnvironmentFile=/etc/ai4math/ai4math.env
+Docker --env-file /path/to/ai4math.env
+Kubernetes Secret or cloud secret manager injected as environment variables
+```
+
+These secret files must not enter the Git repository.
+
+## Cleanup
+
+Stop Uvicorn:
+
+```text
+Ctrl+C
+```
+
+Clean temporary shell state:
+
+```bash
+unset OPENAI_API_KEY
+unset AI4MATH_LLM_PROVIDER
+```
+
+`.env.local` may remain on the developer machine as the backend secret file,
+but it must not be committed.
+
+## Troubleshooting
+
+### `OPENAI_API_KEY` Unset
+
+Reload `.env.local` in the same shell that starts Uvicorn:
+
+```bash
+set -a
+source .env.local
+set +a
+```
+
+### `401 invalid_api_key`
+
+Check that the backend project key was copied correctly. Do not paste the full
+key into logs or chat. If the key may have leaked, revoke/rotate it.
+
+### Model Not Found Or Access Denied
+
+Confirm `AI4MATH_OPENAI_MODEL` is available to the backend project. Use a model
+the project can access.
+
+### Quota Or Rate Limit
+
+Check the backend project billing, quota, and rate limits. Add application auth
+and rate limiting before exposing the server-side key to broad user traffic.
+
+### Uvicorn Still Uses Old Key
+
+Stop Uvicorn with `Ctrl+C`, reload `.env.local`, run the safe key check, and
+restart Uvicorn.
+
+### Key Was Committed Or Printed
+
+Revoke/rotate the key immediately. Remove the secret from Git history or logs
+using an appropriate secret-removal process.
+
+### Codex Key Confused With Backend Key
+
+Use separate shell environments. The Codex key is for this coding assistant
+environment; the AI4Math backend key is the server-side project secret read by
+the backend process. Restart the backend after correcting the environment.
+
+## Scope Confirmation
+
+- This does not change the Codex API key.
+- This does not require end users to bring their own key.
+- This does not enable Loogle.
+- This does not implement a frontend.
+- This does not implement proof generation.
+- This does not run live OpenAI automatically.

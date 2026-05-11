@@ -36,6 +36,9 @@
   Generated benchmark reports belong under `benchmarks/reports/` and are
   ignored by git.
 - Offline MVP demo instructions live in `docs/offline-demo-runbook.md`.
+- Server-side OpenAI key setup is documented in
+  `docs/server-side-openai-key.md`; `.env.local.example` is a non-secret
+  template only.
 
 ## Deferred
 
@@ -47,3 +50,4 @@
 - Proof generation.
 - Alembic/PostgreSQL hardening.
 - Live OpenAI smoke test.
+- Production auth/rate limiting for server-side key protection.

@@ -148,6 +148,13 @@ For a reproducible MVP demo that does not use real OpenAI, real Loogle, a
 frontend, proof generation, or a real Lean cache, follow
 `docs/offline-demo-runbook.md`.
 
+## Server-Side OpenAI Key
+
+AI4Math uses a backend/server-side OpenAI project key model. End users call the
+AI4Math API without providing their own OpenAI key. For local setup and live
+smoke-test guidance, use `.env.local.example` and
+`docs/server-side-openai-key.md`. Do not commit `.env.local` or real keys.
+
 ## Use The Real OpenAI Provider
 
 Install dependencies, then opt in explicitly with environment variables:
