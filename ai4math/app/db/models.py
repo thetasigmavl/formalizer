@@ -83,6 +83,12 @@ class FormalizationTaskModel(Base):
         cascade="all, delete-orphan",
         foreign_keys="HumanReviewModel.task_id",
     )
+    retrieved_candidates: Mapped[list["RetrievedCandidateModel"]] = relationship(
+        back_populates="task",
+        cascade="all, delete-orphan",
+        foreign_keys="RetrievedCandidateModel.task_id",
+        order_by="RetrievedCandidateModel.created_at",
+    )
 
 
 class NormalizedIntentModel(Base):
@@ -145,7 +151,10 @@ class RetrievedCandidateModel(Base):
         nullable=False,
     )
 
-    task: Mapped[FormalizationTaskModel] = relationship(foreign_keys=[task_id])
+    task: Mapped[FormalizationTaskModel] = relationship(
+        back_populates="retrieved_candidates",
+        foreign_keys=[task_id],
+    )
 
 
 class LeanCandidateModel(Base):

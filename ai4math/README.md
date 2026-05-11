@@ -77,6 +77,20 @@ score when available. Accepting requires an existing validation run and refuses
 the latest validation verdict `REJECTED`. Duplicate accept attempts return a
 transition error and do not create duplicate trusted records.
 
+## Trusted Retrieval
+
+After normalization, the pipeline retrieves context only from human accepted
+`accepted_formalizations`. It does not use unaccepted `lean_candidates`,
+rejected candidates, synthetic examples, pgvector, LeanSearch, Loogle, or local
+Mathlib search in Phase 7.
+
+The retriever uses deterministic lexical scoring over domain, canonical
+English, normalized claim, theorem name, formalization notes, and Lean theorem
+text. Results are stored in `retrieved_candidates` with source `trusted_db`,
+score, relevance reason, and raw match metadata. The compressed retrieval
+context is passed to the formalizer through `retrieved_candidates`; if no
+trusted example matches, formalization continues with an empty context.
+
 ## Use The Real OpenAI Provider
 
 Install dependencies, then opt in explicitly with environment variables:

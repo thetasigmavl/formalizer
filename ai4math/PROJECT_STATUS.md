@@ -11,17 +11,22 @@
   checks, round-trip backtranslation, critic validation, and normalized scoring.
 - Phase 6: human review accept/reject API. Human accept is the only path that
   writes `accepted_formalizations`, the trusted layer.
+- Phase 7: trusted-example retrieval MVP. The pipeline retrieves only from
+  human accepted formalizations, stores `retrieved_candidates`, and passes
+  compressed `trusted_db` context to the formalizer.
 
 ## Current
 
-- Use the mock LLM provider by default for Phase 6 tests.
+- Use the mock LLM provider by default for Phase 7 tests.
 - Do not continue OpenAI API key investigation in this phase.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
   `sqlite:///./ai4math.db`.
 
 ## Deferred
 
-- Retrieval.
+- pgvector and embedding retrieval.
+- LeanSearch / Loogle.
+- Local Mathlib search.
 - Frontend.
 - Proof generation.
 - Alembic/PostgreSQL hardening.

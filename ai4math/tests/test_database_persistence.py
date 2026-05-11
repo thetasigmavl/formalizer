@@ -186,6 +186,7 @@ class DatabasePersistenceTests(unittest.TestCase):
             [
                 TaskStatus.CANONICALIZED.value,
                 TaskStatus.NORMALIZED.value,
+                TaskStatus.RETRIEVED.value,
                 TaskStatus.GENERATED.value,
                 TaskStatus.LEAN_CHECKED.value,
                 TaskStatus.VALIDATED.value,

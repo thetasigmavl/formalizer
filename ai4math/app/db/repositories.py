@@ -69,7 +69,7 @@ class InMemoryFormalizationRepository:
             task = self._require_task(task_id)
             record = dict(candidate)
             record.setdefault("candidate_id", record.get("id"))
-            record.setdefault("id", record.get("candidate_id"))
+            record.setdefault("id", record.get("candidate_id") or _new_uuid())
             task.setdefault("retrieved_candidates", []).append(copy.deepcopy(record))
             return str(record["id"])
 
@@ -135,6 +135,29 @@ class InMemoryFormalizationRepository:
                     if accepted.get("candidate_id") == candidate_id:
                         return copy.deepcopy(accepted)
             return None
+
+    def list_accepted_formalizations(self) -> list[JsonDict]:
+        with self._lock:
+            accepted_records: list[JsonDict] = []
+            for task in self._tasks.values():
+                normalized_intent = copy.deepcopy(task.get("normalized_intent") or {})
+                for accepted in task.get("accepted_formalizations", []):
+                    candidate = next(
+                        (
+                            item
+                            for item in task.get("candidates", [])
+                            if item.get("candidate_id") == accepted.get("candidate_id")
+                        ),
+                        None,
+                    )
+                    if candidate is None:
+                        continue
+                    accepted_record = copy.deepcopy(accepted)
+                    accepted_record["task"] = _trusted_task_record(task)
+                    accepted_record["candidate"] = copy.deepcopy(candidate)
+                    accepted_record["normalized_intent"] = normalized_intent
+                    accepted_records.append(accepted_record)
+            return accepted_records
 
     def save_human_review(
         self,
@@ -430,6 +453,24 @@ class SqlAlchemyFormalizationRepository:
                 else None
             )
 
+    def list_accepted_formalizations(self) -> list[JsonDict]:
+        with self.session_factory() as session:
+            accepted_rows = session.scalars(
+                select(AcceptedFormalizationModel)
+                .options(
+                    selectinload(AcceptedFormalizationModel.task).selectinload(
+                        FormalizationTaskModel.normalized_intent
+                    ),
+                    selectinload(AcceptedFormalizationModel.candidate),
+                )
+                .order_by(AcceptedFormalizationModel.accepted_at)
+            ).all()
+            return [
+                _accepted_formalization_model_to_record_with_context(accepted)
+                for accepted in accepted_rows
+                if accepted.candidate is not None and accepted.task is not None
+            ]
+
     def save_human_review(
         self,
         *,
@@ -552,6 +593,7 @@ class SqlAlchemyFormalizationRepository:
                 .where(FormalizationTaskModel.id == task_id)
                 .options(
                     selectinload(FormalizationTaskModel.normalized_intent),
+                    selectinload(FormalizationTaskModel.retrieved_candidates),
                     selectinload(FormalizationTaskModel.candidates).selectinload(
                         LeanCandidateModel.validation_runs
                     ),
@@ -703,6 +745,10 @@ def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
             if task.normalized_intent is not None
             else None
         ),
+        "retrieved_candidates": [
+            _retrieved_candidate_model_to_record(candidate)
+            for candidate in task.retrieved_candidates
+        ],
         "candidates": candidates,
         "best_candidate_id": task.best_candidate_id,
         "lean_check_result": lean_check_result,
@@ -762,6 +808,22 @@ def _candidate_model_to_record(candidate: LeanCandidateModel) -> JsonDict:
     }
 
 
+def _retrieved_candidate_model_to_record(candidate: RetrievedCandidateModel) -> JsonDict:
+    return {
+        "id": candidate.id,
+        "retrieved_candidate_id": candidate.id,
+        "task_id": candidate.task_id,
+        "source": candidate.source,
+        "name": candidate.name,
+        "lean_type": candidate.lean_type,
+        "import_module": candidate.import_module,
+        "score": candidate.score,
+        "why_relevant": candidate.why_relevant,
+        "raw_result": copy.deepcopy(candidate.raw_result or {}),
+        "created_at": _datetime_to_timestamp(candidate.created_at),
+    }
+
+
 def _validation_model_to_record(run: ValidationRunModel) -> JsonDict:
     return {
         "validation_run_id": run.id,
@@ -791,6 +853,46 @@ def _accepted_formalization_model_to_record(
         "accepted_by": accepted.accepted_by,
         "notes": accepted.notes,
         "accepted_at": _datetime_to_timestamp(accepted.accepted_at),
+    }
+
+
+def _accepted_formalization_model_to_record_with_context(
+    accepted: AcceptedFormalizationModel,
+) -> JsonDict:
+    record = _accepted_formalization_model_to_record(accepted)
+    record["task"] = _trusted_task_model_to_record(accepted.task)
+    record["candidate"] = _candidate_model_to_record(accepted.candidate)
+    record["normalized_intent"] = (
+        _normalized_intent_model_to_record(accepted.task.normalized_intent)
+        if accepted.task.normalized_intent is not None
+        else {}
+    )
+    return record
+
+
+def _trusted_task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
+    return {
+        "task_id": task.id,
+        "original_problem": task.original_problem,
+        "original_language": task.original_language,
+        "language_hint": task.language_hint,
+        "domain_hint": task.domain_hint,
+        "canonical_english": task.canonical_english,
+        "domain": task.domain,
+        "status": task.status,
+    }
+
+
+def _trusted_task_record(task: Mapping[str, Any]) -> JsonDict:
+    return {
+        "task_id": task.get("task_id"),
+        "original_problem": task.get("original_problem"),
+        "original_language": task.get("original_language"),
+        "language_hint": task.get("language_hint"),
+        "domain_hint": task.get("domain_hint"),
+        "canonical_english": task.get("canonical_english"),
+        "domain": task.get("domain"),
+        "status": task.get("status"),
     }
 
 

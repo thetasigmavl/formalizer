@@ -24,6 +24,7 @@ from app.llm.schemas import (
     LeanCandidateDraft,
     NormalizerRequest,
 )
+from app.retrieval import RetrievalRequest, RetrievalService
 from app.validation import SemanticValidationInput, SemanticValidator
 
 
@@ -56,6 +57,8 @@ class FormalizationRepository(Protocol):
         candidate_id: str,
         validation: Mapping[str, Any],
     ) -> str: ...
+
+    def list_accepted_formalizations(self) -> list[Mapping[str, Any]]: ...
 
     def get_candidate(self, candidate_id: str) -> Mapping[str, Any] | None: ...
 
@@ -195,6 +198,7 @@ class FormalizationTask:
     canonical_english: str | None = None
     normalized_intent: JsonDict | None = None
     candidates: list[CandidateResult] = field(default_factory=list)
+    retrieved_candidates: list[JsonDict] = field(default_factory=list)
     best_candidate: CandidateResult | None = None
     lean_check_result: JsonDict | None = None
     validation_report: JsonDict | None = None
@@ -231,6 +235,9 @@ class FormalizationTask:
                 if data.get("normalized_intent") is not None
                 else None
             ),
+            retrieved_candidates=[
+                dict(item) for item in data.get("retrieved_candidates") or []
+            ],
             candidates=candidates,
             best_candidate=best_candidate,
             lean_check_result=(
@@ -300,6 +307,7 @@ class FormalizationTask:
             "original_problem": self.original_problem,
             "canonical_english": self.canonical_english,
             "normalized_intent": self.normalized_intent,
+            "retrieved_candidates": self.retrieved_candidates,
             "candidates": [candidate.to_dict() for candidate in self.candidates],
             "best_candidate": (
                 self.best_candidate.to_dict() if self.best_candidate is not None else None
@@ -331,6 +339,7 @@ class FormalizationTask:
                 else self.domain_hint
             ),
             "normalized_intent": self.normalized_intent,
+            "retrieved_candidates": self.retrieved_candidates,
             "candidates": [candidate.to_dict() for candidate in self.candidates],
             "best_candidate_id": (
                 self.best_candidate.candidate_id if self.best_candidate is not None else None
@@ -407,6 +416,9 @@ class InMemoryTaskStore:
     ) -> str:
         return self.repository.save_validation_run(candidate_id, validation)
 
+    def list_accepted_formalizations(self) -> list[Mapping[str, Any]]:
+        return self.repository.list_accepted_formalizations()
+
     def get_candidate(self, candidate_id: str) -> Mapping[str, Any] | None:
         return self.repository.get_candidate(candidate_id)
 
@@ -462,17 +474,25 @@ class FormalizationPipeline:
         llm_client: LLMClient | None = None,
         lean_checker: LeanCheckerCallable = check_lean_candidate,
         validator: SemanticValidator | None = None,
+        retrieval_service: RetrievalService | None = None,
     ) -> None:
         self._store: FormalizationRepository | None = repository or store
         self.llm_client = llm_client or create_llm_client()
         self.lean_checker = lean_checker
         self.validator = validator or SemanticValidator(self.llm_client)
+        self._retrieval_service = retrieval_service
 
     @property
     def store(self) -> FormalizationRepository:
         if self._store is None:
             self._store = create_default_repository()
         return self._store
+
+    @property
+    def retrieval_service(self) -> RetrievalService:
+        if self._retrieval_service is None:
+            self._retrieval_service = RetrievalService(self.store)
+        return self._retrieval_service
 
     def run(self, request: FormalizationInput) -> FormalizationTask:
         task = FormalizationTask(
@@ -509,12 +529,16 @@ class FormalizationPipeline:
             self.store.save_normalized_intent(task.task_id, task.normalized_intent)
             self._persist_task(task)
 
+            self.retrieve_context(task)
+
             formalized = self.llm_client.formalize(
                 FormalizerRequest(
                     original_problem=request.problem,
                     canonical_english=task.canonical_english,
                     normalized_intent=normalized.data,
-                    retrieved_candidates=[],
+                    retrieved_candidates=_compress_retrieved_candidates(
+                        task.retrieved_candidates
+                    ),
                 )
             )
             task.llm_calls.append(_record_to_dict(formalized.record))
@@ -562,6 +586,41 @@ class FormalizationPipeline:
     def get_task(self, task_id: str) -> FormalizationTask | None:
         record = self.store.get_task(task_id)
         return FormalizationTask.from_dict(record) if record is not None else None
+
+    def retrieve_context(self, task: FormalizationTask) -> None:
+        try:
+            result = self.retrieval_service.retrieve(
+                RetrievalRequest(
+                    canonical_english=task.canonical_english or "",
+                    domain=(
+                        str(task.normalized_intent.get("domain"))
+                        if isinstance(task.normalized_intent, Mapping)
+                        and task.normalized_intent.get("domain") is not None
+                        else task.domain_hint
+                    ),
+                    normalized_intent=task.normalized_intent or {},
+                    top_k=5,
+                )
+            )
+            task.retrieved_candidates = [
+                candidate.to_dict() for candidate in result.candidates
+            ]
+            for candidate in task.retrieved_candidates:
+                candidate["retrieved_candidate_id"] = self.store.save_retrieved_candidate(
+                    task.task_id,
+                    candidate,
+                )
+        except Exception as exc:
+            task.retrieved_candidates = []
+            task.add_error(
+                stage="retrieval",
+                message="Trusted-example retrieval failed; continuing without retrieved context",
+                details={"error": str(exc)},
+                retryable=True,
+            )
+
+        task.set_status(TaskStatus.RETRIEVED)
+        self._persist_task(task)
 
     def check_lean_candidates(self, task: FormalizationTask) -> None:
         for candidate in task.candidates:
@@ -686,6 +745,22 @@ def create_default_pipeline() -> FormalizationPipeline:
 
 def _record_to_dict(record: LLMCallRecord) -> JsonDict:
     return record.to_dict()
+
+
+def _compress_retrieved_candidates(candidates: list[Mapping[str, Any]]) -> list[JsonDict]:
+    compressed: list[JsonDict] = []
+    for candidate in candidates:
+        compressed.append(
+            {
+                "source": candidate.get("source"),
+                "name": candidate.get("name"),
+                "lean_type": candidate.get("lean_type"),
+                "import_module": candidate.get("import_module"),
+                "score": candidate.get("score"),
+                "why_relevant": candidate.get("why_relevant"),
+            }
+        )
+    return compressed
 
 
 def _candidate_provenance(record: LLMCallRecord) -> JsonDict:
