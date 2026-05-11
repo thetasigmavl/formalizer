@@ -45,3 +45,12 @@ async def get_formalization(task_id: str, request: Request) -> dict[str, Any]:
     if task is None:
         raise HTTPException(status_code=404, detail="Formalization task not found")
     return task.to_dict()
+
+
+@router.get("/candidates/{candidate_id}")
+async def get_candidate(candidate_id: str, request: Request) -> dict[str, Any]:
+    pipeline = get_pipeline(request)
+    candidate = pipeline.store.get_candidate(candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Lean candidate not found")
+    return dict(candidate)

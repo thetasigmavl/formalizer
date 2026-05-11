@@ -122,6 +122,47 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(fetched["task_id"], created["task_id"])
         self.assertEqual(fetched["best_candidate"], created["best_candidate"])
 
+    def test_get_candidate_returns_candidate_with_validation(self) -> None:
+        import asyncio
+
+        asyncio.run(self._test_get_candidate_returns_candidate_with_validation())
+
+    async def _test_get_candidate_returns_candidate_with_validation(self) -> None:
+        client, _provider = build_test_client()
+
+        async with client:
+            created = (
+                await client.post(
+                    "/formalize",
+                    json={"problem": "The sum of the first n odd numbers is n squared."},
+                )
+            ).json()
+            candidate_id = created["best_candidate"]["candidate_id"]
+
+            response = await client.get(f"/candidates/{candidate_id}")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["candidate_id"], candidate_id)
+        self.assertEqual(payload["task_id"], created["task_id"])
+        self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
+        self.assertTrue(payload["validation_runs"])
+        self.assertIn("lean_code", payload)
+
+    def test_get_candidate_missing_returns_404(self) -> None:
+        import asyncio
+
+        asyncio.run(self._test_get_candidate_missing_returns_404())
+
+    async def _test_get_candidate_missing_returns_404(self) -> None:
+        client, _provider = build_test_client()
+
+        async with client:
+            response = await client.get("/candidates/missing-candidate")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["detail"], "Lean candidate not found")
+
     def test_mock_llm_is_used_without_network(self) -> None:
         import asyncio
 

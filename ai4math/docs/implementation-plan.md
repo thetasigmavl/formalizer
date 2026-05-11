@@ -19,11 +19,11 @@ Do not start with proof generation or fine-tuning.
 flowchart LR
     A["1. Lean Checker"] --> B["2. LLM Client + Prompts"]
     B --> C["3. FastAPI /formalize"]
-    C --> D["4. PostgreSQL Models + Migrations"]
+    C --> D["4. SQLite/SQLAlchemy Persistence MVP"]
     D --> E["5. Validator<br/>round-trip + critic"]
     E --> F["6. Human Review API"]
     F --> G["7. Trusted DB Retrieval"]
-    G --> H["8. LeanSearch / Loogle"]
+    G --> H["8. Optional Loogle Retrieval"]
     H --> I["9. Benchmark Runner"]
     I --> J["10. Backtranslation Data Engine"]
 ```
@@ -85,7 +85,8 @@ Acceptance:
 
 ## Phase 4: Database
 
-Implement migrations and repository helpers for:
+Implemented as SQLite/SQLAlchemy persistence for the local MVP. PostgreSQL and
+Alembic hardening remain deferred. Repository helpers cover:
 
 - formalization tasks
 - normalized intents
@@ -134,20 +135,32 @@ Acceptance:
 
 ## Phase 7: Retrieval
 
-Implement:
+Implemented trusted local retrieval over human accepted formalizations. Deferred
+retrieval work remains listed below:
 
-- trusted example search
 - vector search with pgvector
-- LeanSearch or Loogle integration
+- LeanSearch beyond optional Loogle
 - local Mathlib search if useful
 
 Acceptance:
 
 - retrieved context appears in formalizer input
-- raw retrieval payloads are stored
+- trusted and external raw retrieval payloads are stored
 - external search failure does not crash the whole pipeline
 
-## Phase 8: Benchmarks
+## Phase 8: Optional Loogle Retrieval
+
+Implemented optional Loogle external retrieval after trusted DB retrieval.
+External retrieval is disabled by default and failures are recorded as warnings
+without stopping the pipeline. Live Loogle smoke testing remains deferred.
+
+## Phase 9: Benchmark Runner
+
+Implemented the benchmark runner MVP with local JSONL smoke datasets and
+offline defaults: mock LLM, fake Lean checker, in-memory persistence, and
+external retrieval disabled.
+
+Future benchmark expansion target:
 
 Build first benchmark set:
 
@@ -174,7 +187,7 @@ Average repair attempts <= 2
 No hidden-assumption acceptance in reviewed samples
 ```
 
-## Phase 9: Backtranslation Data Engine
+## Phase 10: Backtranslation Data Engine
 
 After the trusted path is stable, add:
 
@@ -217,4 +230,3 @@ Round-trip: pass
 Critic: pass
 Verdict: HIGH_CONFIDENCE, pending human review
 ```
-
