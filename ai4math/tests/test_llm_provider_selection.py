@@ -10,6 +10,7 @@ from app.core.config import ConfigurationError, load_settings
 from app.core.llm_factory import create_llm_provider
 from app.core.pipeline import create_default_pipeline
 from app.llm.mock_provider import MockLLMProvider
+from app.llm.openai_provider import OpenAIProvider
 from app.retrieval.service import MAX_EXTERNAL_RETRIEVAL_TOP_K
 
 
@@ -41,6 +42,61 @@ class LLMProviderSelectionTests(unittest.TestCase):
         message = str(context.exception)
         self.assertIn("AI4MATH_LLM_PROVIDER=openai", message)
         self.assertIn("OPENAI_API_KEY", message)
+
+    def test_openai_config_reads_optional_provider_endpoint_settings(self) -> None:
+        settings = load_settings(
+            {
+                "AI4MATH_LLM_PROVIDER": "openai",
+                "OPENAI_API_KEY": "unit-test-token",
+                "AI4MATH_OPENAI_MODEL": "gateway-model",
+                "AI4MATH_OPENAI_BASE_URL": "https://gateway.example/v1",
+                "AI4MATH_OPENAI_ORG_ID": "org-test",
+                "AI4MATH_OPENAI_PROJECT_ID": "proj-test",
+            }
+        )
+
+        self.assertEqual(settings.openai_model, "gateway-model")
+        self.assertEqual(settings.openai_base_url, "https://gateway.example/v1")
+        self.assertEqual(settings.openai_org_id, "org-test")
+        self.assertEqual(settings.openai_project_id, "proj-test")
+
+    def test_openai_config_defaults_to_no_provider_endpoint(self) -> None:
+        settings = load_settings(
+            {
+                "AI4MATH_LLM_PROVIDER": "openai",
+                "OPENAI_API_KEY": "unit-test-token",
+            }
+        )
+
+        self.assertIsNone(settings.openai_base_url)
+        self.assertIsNone(settings.openai_org_id)
+        self.assertIsNone(settings.openai_project_id)
+
+    def test_openai_config_rejects_invalid_base_url(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_OPENAI_BASE_URL"):
+            load_settings({"AI4MATH_OPENAI_BASE_URL": "gateway.example/v1"})
+
+    def test_create_openai_provider_passes_optional_endpoint_settings(self) -> None:
+        settings = load_settings(
+            {
+                "AI4MATH_LLM_PROVIDER": "openai",
+                "OPENAI_API_KEY": "unit-test-token",
+                "AI4MATH_OPENAI_MODEL": "gateway-model",
+                "AI4MATH_OPENAI_BASE_URL": "https://gateway.example/v1",
+                "AI4MATH_OPENAI_ORG_ID": "org-test",
+                "AI4MATH_OPENAI_PROJECT_ID": "proj-test",
+            }
+        )
+
+        with patch.object(OpenAIProvider, "_build_client", return_value=object()):
+            provider = create_llm_provider(settings)
+
+        self.assertIsInstance(provider, OpenAIProvider)
+        self.assertEqual(provider.model_name, "gateway-model")
+        self.assertEqual(provider.base_url, "https://gateway.example/v1")
+        self.assertEqual(provider.organization, "org-test")
+        self.assertEqual(provider.project, "proj-test")
+        self.assertTrue(provider.base_url_configured)
 
     def test_external_retrieval_config_defaults_to_disabled(self) -> None:
         settings = load_settings({})

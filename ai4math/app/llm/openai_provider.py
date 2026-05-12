@@ -24,6 +24,9 @@ class OpenAIProvider:
         *,
         api_key: str,
         model_name: str = "gpt-5.5",
+        base_url: str | None = None,
+        organization: str | None = None,
+        project: str | None = None,
         timeout_seconds: float = 60.0,
         client: Any | None = None,
     ) -> None:
@@ -36,6 +39,9 @@ class OpenAIProvider:
 
         normalized_api_key = api_key.strip()
         self.model_name = model_name.strip()
+        self.base_url = _optional_str(base_url)
+        self.organization = _optional_str(organization)
+        self.project = _optional_str(project)
         self.timeout_seconds = float(timeout_seconds)
         self._api_key = normalized_api_key
         self._client = client or self._build_client(normalized_api_key)
@@ -66,10 +72,15 @@ class OpenAIProvider:
                 response_format={"type": "json_object"},
             )
         except Exception as exc:
-            message = _redact_secret(str(exc), self._api_key)
+            message = _redact_provider_error(
+                str(exc),
+                api_key=self._api_key,
+                base_url=self.base_url,
+            )
             raise OpenAIProviderError(
                 "OpenAI request failed for "
-                f"prompt {prompt_name!r}, model {self.model_name!r}: {message}"
+                f"prompt {prompt_name!r}, model {self.model_name!r}, "
+                f"base_url_configured={self.base_url_configured}: {message}"
             ) from None
 
         raw_text = _extract_response_text(response)
@@ -89,7 +100,25 @@ class OpenAIProvider:
                 "using AI4MATH_LLM_PROVIDER=openai."
             ) from exc
 
-        return OpenAI(api_key=api_key, timeout=self.timeout_seconds)
+        return OpenAI(
+            api_key=api_key,
+            base_url=self.base_url,
+            organization=self.organization,
+            project=self.project,
+            timeout=self.timeout_seconds,
+        )
+
+    @property
+    def base_url_configured(self) -> bool:
+        return self.base_url is not None
+
+    @property
+    def provider_config(self) -> dict[str, object]:
+        return {
+            "provider": self.provider_name,
+            "model": self.model_name,
+            "base_url_configured": self.base_url_configured,
+        }
 
 
 def _extract_response_text(response: Any) -> str:
@@ -114,7 +143,26 @@ def _get(value: Any, name: str) -> Any:
     return getattr(value, name, None)
 
 
-def _redact_secret(message: str, secret: str) -> str:
-    if not secret:
+def _optional_str(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip()
+    return normalized or None
+
+
+def _redact_provider_error(
+    message: str,
+    *,
+    api_key: str,
+    base_url: str | None,
+) -> str:
+    redacted = _redact_value(message, api_key, "[redacted]")
+    if base_url:
+        redacted = _redact_value(redacted, base_url, "[redacted_base_url]")
+    return redacted
+
+
+def _redact_value(message: str, value: str, replacement: str) -> str:
+    if not value:
         return message
-    return message.replace(secret, "[redacted]")
+    return message.replace(value, replacement)

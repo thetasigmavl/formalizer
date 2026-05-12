@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, field, is_dataclass
 from typing import Any, Mapping
 
 
@@ -294,6 +294,7 @@ class LLMCallRecord:
     max_tokens: int
     raw_response: str
     parsed_response: JsonDict
+    provider_config: JsonDict = field(default_factory=dict)
 
     def to_dict(self) -> JsonDict:
         return asdict(self)

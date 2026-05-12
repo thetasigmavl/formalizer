@@ -23,6 +23,9 @@
   formalization pipeline with mock LLM, fake Lean checker, in-memory
   persistence, and disabled external retrieval by default. Reports include
   reproducible runner config, aggregate metrics, and per-case results.
+- Production server-side LLM provider configuration hardening: backend OpenAI
+  provider config supports optional OpenAI-compatible `base_url`, organization,
+  and project settings without requiring end-user keys.
 
 ## Current
 
@@ -39,6 +42,9 @@
 - Server-side OpenAI key setup is documented in
   `docs/server-side-openai-key.md`; `.env.local.example` is a non-secret
   template only.
+- Pending production server-side LLM work: live provider smoke validation in a
+  controlled environment, production auth/rate limiting, and deployment-managed
+  secret provisioning.
 
 ## Deferred
 

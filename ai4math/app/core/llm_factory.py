@@ -31,6 +31,9 @@ def create_llm_provider(settings: AppSettings | None = None) -> MockLLMProvider 
         return OpenAIProvider(
             api_key=resolved_settings.openai_api_key,
             model_name=resolved_settings.openai_model,
+            base_url=resolved_settings.openai_base_url,
+            organization=resolved_settings.openai_org_id,
+            project=resolved_settings.openai_project_id,
             timeout_seconds=resolved_settings.llm_timeout_seconds,
         )
 

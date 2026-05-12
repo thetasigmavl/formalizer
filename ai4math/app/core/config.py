@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from typing import Mapping
+from urllib.parse import urlparse
 
 from app.retrieval.service import MAX_EXTERNAL_RETRIEVAL_TOP_K
 
@@ -21,6 +22,9 @@ class AppSettings:
     llm_provider: str = "mock"
     openai_api_key: str | None = None
     openai_model: str = "gpt-5.5"
+    openai_base_url: str | None = None
+    openai_org_id: str | None = None
+    openai_project_id: str | None = None
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 60.0
     database_url: str = "sqlite:///./ai4math.db"
@@ -43,6 +47,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
 
     openai_api_key = _optional_str(env_map.get("OPENAI_API_KEY"))
     openai_model = _optional_str(env_map.get("AI4MATH_OPENAI_MODEL")) or "gpt-5.5"
+    openai_base_url = _optional_url(env_map.get("AI4MATH_OPENAI_BASE_URL"))
+    openai_org_id = _optional_str(env_map.get("AI4MATH_OPENAI_ORG_ID"))
+    openai_project_id = _optional_str(env_map.get("AI4MATH_OPENAI_PROJECT_ID"))
     llm_temperature = _float_env(
         env_map,
         "AI4MATH_LLM_TEMPERATURE",
@@ -96,6 +103,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         llm_provider=llm_provider,
         openai_api_key=openai_api_key,
         openai_model=openai_model,
+        openai_base_url=openai_base_url,
+        openai_org_id=openai_org_id,
+        openai_project_id=openai_project_id,
         llm_temperature=llm_temperature,
         llm_timeout_seconds=llm_timeout_seconds,
         database_url=database_url,
@@ -112,6 +122,19 @@ def _optional_str(value: str | None) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def _optional_url(value: str | None) -> str | None:
+    normalized = _optional_str(value)
+    if normalized is None:
+        return None
+
+    parsed = urlparse(normalized)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ConfigurationError(
+            "AI4MATH_OPENAI_BASE_URL must be an absolute http(s) URL"
+        )
+    return normalized
 
 
 def _float_env(

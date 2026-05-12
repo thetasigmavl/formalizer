@@ -219,6 +219,7 @@ class LLMClient:
             max_tokens=resolved_max_tokens,
             raw_response=raw_response,
             parsed_response=parsed_response,
+            provider_config=self._provider_config,
         )
         return LLMCallResult(data=response, record=record)
 
@@ -249,6 +250,13 @@ class LLMClient:
     @property
     def _model_name(self) -> str:
         return str(getattr(self.provider, "model_name", "unknown"))
+
+    @property
+    def _provider_config(self) -> dict[str, Any]:
+        value = getattr(self.provider, "provider_config", None)
+        if not isinstance(value, dict):
+            return {}
+        return {str(key): item for key, item in value.items()}
 
 
 __all__: Sequence[str] = (

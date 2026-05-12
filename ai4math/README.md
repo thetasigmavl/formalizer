@@ -165,15 +165,26 @@ python3 -m pip install -r requirements.txt
 export AI4MATH_LLM_PROVIDER=openai
 export OPENAI_API_KEY="<your-openai-api-key>"
 export AI4MATH_OPENAI_MODEL="gpt-5.5"
+# Required when the server-side key belongs to an OpenAI-compatible gateway:
+# export AI4MATH_OPENAI_BASE_URL="https://gateway.example/v1"
+# Optional official OpenAI scoping:
+# export AI4MATH_OPENAI_ORG_ID="org_..."
+# export AI4MATH_OPENAI_PROJECT_ID="proj_..."
 export AI4MATH_LLM_TEMPERATURE="0"
 export AI4MATH_LLM_TIMEOUT_SECONDS="60"
 
 python3 -m uvicorn app.main:app --reload
 ```
 
-`AI4MATH_OPENAI_MODEL`, `AI4MATH_LLM_TEMPERATURE`, and
-`AI4MATH_LLM_TIMEOUT_SECONDS` are optional. The model defaults to `gpt-5.5`,
-temperature defaults to `0`, and timeout defaults to `60` seconds.
+`AI4MATH_OPENAI_MODEL`, `AI4MATH_OPENAI_BASE_URL`,
+`AI4MATH_OPENAI_ORG_ID`, `AI4MATH_OPENAI_PROJECT_ID`,
+`AI4MATH_LLM_TEMPERATURE`, and `AI4MATH_LLM_TIMEOUT_SECONDS` are optional for
+the official OpenAI endpoint. The model defaults to `gpt-5.5`, temperature
+defaults to `0`, and timeout defaults to `60` seconds. If the key comes from an
+OpenAI-compatible gateway or hosted provider, set both `OPENAI_API_KEY` and
+`AI4MATH_OPENAI_BASE_URL` to the gateway's OpenAI-compatible endpoint. End
+users do not provide OpenAI keys; the hosted backend reads the server-side
+environment.
 
 To return to the deterministic mock provider:
 
