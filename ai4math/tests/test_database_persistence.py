@@ -7,6 +7,7 @@ from typing import Any, Mapping
 
 import httpx
 
+from app.core.config import AppSettings
 from app.core.pipeline import FormalizationInput, FormalizationPipeline
 from app.core.status import TaskStatus
 from app.db.models import (
@@ -90,7 +91,7 @@ class DatabasePersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             repository, session_factory = self.make_repository(tmp_dir)
             pipeline = self.make_pipeline(repository)
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(

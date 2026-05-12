@@ -34,6 +34,11 @@
 - Lean checker timeout is configurable with `AI4MATH_LEAN_TIMEOUT_SECONDS`.
   The default remains 30 seconds; live Mathlib smoke checks should use 120 or
   180 seconds on slower WSL or cold-cache setups.
+- Productization Phase A: API access control, rate limiting, and deployment
+  safety. The backend can require product API keys through
+  `X-AI4Math-API-Key`, protects formalization/candidate/review endpoints, keeps
+  `/health` public, and includes optional single-process in-memory rate
+  limiting. End users still do not provide OpenAI keys.
 
 ## Current
 
@@ -50,8 +55,9 @@
 - Server-side OpenAI key setup is documented in
   `docs/server-side-openai-key.md`; `.env.local.example` is a non-secret
   template only.
-- Pending production server-side LLM work: repeat live provider smoke after
-  increasing the Lean checker timeout, production auth/rate limiting, and
+- Product deployment safety is documented in
+  `docs/product-deployment-safety.md`. Pending production server-side LLM work:
+  repeat live provider smoke after increasing the Lean checker timeout and add
   deployment-managed secret provisioning.
 
 ## Deferred
@@ -64,4 +70,5 @@
 - Proof generation.
 - Alembic/PostgreSQL hardening.
 - Official OpenAI endpoint smoke test.
-- Production auth/rate limiting for server-side key protection.
+- OAuth/full user accounts, billing, and distributed Redis/gateway rate
+  limiting.

@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from app.core.config import AppSettings
 from app.core.pipeline import FormalizationInput, FormalizationPipeline
 from app.core.status import TaskStatus
 from app.db.models import (
@@ -89,7 +90,7 @@ class ReviewApiTests(unittest.TestCase):
                 FormalizationInput(problem="The sum of the first n odd numbers is n squared.")
             )
             candidate_id = task.best_candidate.candidate_id
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(
@@ -142,7 +143,7 @@ class ReviewApiTests(unittest.TestCase):
                 FormalizationInput(problem="The sum of the first n odd numbers is n squared.")
             )
             candidate_id = task.best_candidate.candidate_id
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(
@@ -188,7 +189,7 @@ class ReviewApiTests(unittest.TestCase):
                 FormalizationInput(problem="The sum of the first n odd numbers is n squared.")
             )
             candidate_id = task.best_candidate.candidate_id
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(
@@ -220,7 +221,7 @@ class ReviewApiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             repository, _session_factory = self.make_repository(tmp_dir)
             pipeline = self.make_pipeline(repository)
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(
@@ -247,7 +248,7 @@ class ReviewApiTests(unittest.TestCase):
                 FormalizationInput(problem="The sum of the first n odd numbers is n squared.")
             )
             candidate_id = task.best_candidate.candidate_id
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(
@@ -279,7 +280,7 @@ class ReviewApiTests(unittest.TestCase):
                 FormalizationInput(problem="The sum of the first n odd numbers is n squared.")
             )
             candidate_id = task.best_candidate.candidate_id
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(
@@ -308,7 +309,7 @@ class ReviewApiTests(unittest.TestCase):
             repository, session_factory = self.make_repository(tmp_dir)
             task_id, candidate_id = self.create_candidate_without_validation(repository)
             pipeline = self.make_pipeline(repository)
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(
@@ -339,7 +340,7 @@ class ReviewApiTests(unittest.TestCase):
             task_id, candidate_id = self.create_candidate_without_validation(repository)
             self.save_validation_run(repository, candidate_id, verdict="REJECTED")
             pipeline = self.make_pipeline(repository)
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(
@@ -375,7 +376,7 @@ class ReviewApiTests(unittest.TestCase):
                 normalized_score=0.6,
             )
             pipeline = self.make_pipeline(repository)
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(
@@ -408,7 +409,7 @@ class ReviewApiTests(unittest.TestCase):
                 FormalizationInput(problem="The sum of the first n odd numbers is n squared.")
             )
             candidate_id = task.best_candidate.candidate_id
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(

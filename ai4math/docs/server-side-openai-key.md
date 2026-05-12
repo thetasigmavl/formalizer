@@ -36,6 +36,12 @@ AI4MATH_LLM_TIMEOUT_SECONDS=60
 # Live Mathlib smoke checks may need 120 or 180 on slower WSL/filesystem setups.
 AI4MATH_LEAN_TIMEOUT_SECONDS=120
 AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false
+# Product API access control is disabled by default for local development.
+AI4MATH_REQUIRE_API_KEY=false
+AI4MATH_API_KEYS=
+AI4MATH_RATE_LIMIT_ENABLED=false
+AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE=30
+AI4MATH_RATE_LIMIT_BURST=30
 OPENAI_API_KEY=replace-with-server-side-project-key
 ```
 
@@ -209,12 +215,22 @@ smoke test.
 ## Product/User Behavior
 
 - End users call `/formalize` without providing an OpenAI key.
+- Before real user exposure, enable `AI4MATH_REQUIRE_API_KEY=true` and provide
+  comma-separated product API keys in `AI4MATH_API_KEYS`.
+- Protected requests then use `X-AI4Math-API-Key`; these product keys are not
+  OpenAI keys and should not be stored in responses, logs, database rows, or
+  reports.
+- `AI4MATH_RATE_LIMIT_ENABLED=true` enables MVP in-memory rate limiting by
+  product API key, or by client host/IP when product API auth is disabled.
 - API responses must never include `OPENAI_API_KEY`.
 - Logs, errors, database rows, and reports must never include the full key.
 - If a key leaks, revoke/rotate it immediately.
-- Future production work needs authentication and rate limiting to prevent
-  unlimited consumption of the server-side key. That is deferred and not
-  implemented here.
+- The in-memory rate limiter is single-process. Multi-worker or multi-instance
+  production should enforce limits through a gateway, reverse proxy, or
+  Redis-backed service.
+
+See `docs/product-deployment-safety.md` for endpoint coverage and deployment
+safety details.
 
 ## Production Deployment Notes
 

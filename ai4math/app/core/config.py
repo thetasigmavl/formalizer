@@ -34,6 +34,20 @@ class AppSettings:
     external_retrieval_top_k: int = 5
     external_retrieval_max_top_k: int = 20
     loogle_base_url: str = "https://loogle.lean-lang.org/json"
+    require_api_key: bool = False
+    product_api_keys: tuple[str, ...] = ()
+    rate_limit_enabled: bool = False
+    rate_limit_requests_per_minute: int = 30
+    rate_limit_burst: int = 30
+
+    def __post_init__(self) -> None:
+        normalized_keys = _normalize_api_keys(self.product_api_keys)
+        object.__setattr__(self, "product_api_keys", normalized_keys)
+        if self.require_api_key and not normalized_keys:
+            raise ConfigurationError(
+                "AI4MATH_REQUIRE_API_KEY=true requires AI4MATH_API_KEYS to include "
+                "at least one product API key"
+            )
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
@@ -105,6 +119,34 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         _optional_str(env_map.get("AI4MATH_LOOGLE_BASE_URL"))
         or "https://loogle.lean-lang.org/json"
     )
+    require_api_key = _bool_env(
+        env_map,
+        "AI4MATH_REQUIRE_API_KEY",
+        default=False,
+    )
+    product_api_keys = _api_keys_env(env_map.get("AI4MATH_API_KEYS"))
+    if require_api_key and not product_api_keys:
+        raise ConfigurationError(
+            "AI4MATH_REQUIRE_API_KEY=true requires AI4MATH_API_KEYS to include "
+            "at least one product API key"
+        )
+    rate_limit_enabled = _bool_env(
+        env_map,
+        "AI4MATH_RATE_LIMIT_ENABLED",
+        default=False,
+    )
+    rate_limit_requests_per_minute = _int_env(
+        env_map,
+        "AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE",
+        default=30,
+        minimum=1,
+    )
+    rate_limit_burst = _int_env(
+        env_map,
+        "AI4MATH_RATE_LIMIT_BURST",
+        default=30,
+        minimum=1,
+    )
 
     return AppSettings(
         llm_provider=llm_provider,
@@ -122,6 +164,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         external_retrieval_top_k=external_retrieval_top_k,
         external_retrieval_max_top_k=external_retrieval_max_top_k,
         loogle_base_url=loogle_base_url,
+        require_api_key=require_api_key,
+        product_api_keys=product_api_keys,
+        rate_limit_enabled=rate_limit_enabled,
+        rate_limit_requests_per_minute=rate_limit_requests_per_minute,
+        rate_limit_burst=rate_limit_burst,
     )
 
 
@@ -143,6 +190,20 @@ def _optional_url(value: str | None) -> str | None:
             "AI4MATH_OPENAI_BASE_URL must be an absolute http(s) URL"
         )
     return normalized
+
+
+def _api_keys_env(value: str | None) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    return _normalize_api_keys(value.split(","))
+
+
+def _normalize_api_keys(values: object) -> tuple[str, ...]:
+    if isinstance(values, str):
+        raw_values = values.split(",")
+    else:
+        raw_values = values  # type: ignore[assignment]
+    return tuple(str(key).strip() for key in raw_values if str(key).strip())
 
 
 def _float_env(

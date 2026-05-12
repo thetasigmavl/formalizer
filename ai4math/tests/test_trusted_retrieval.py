@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 
+from app.core.config import AppSettings
 from app.core.pipeline import FormalizationInput, FormalizationPipeline
 from app.core.status import TaskStatus
 from app.db.models import (
@@ -265,7 +266,7 @@ class TrustedRetrievalTests(unittest.TestCase):
             repository, _session_factory = self.make_repository(tmp_dir)
             self.create_trusted_example(repository)
             pipeline, _provider = self.make_pipeline(repository)
-            app = create_app(pipeline=pipeline)
+            app = create_app(pipeline=pipeline, settings=AppSettings())
             transport = httpx.ASGITransport(app=app)
 
             async with httpx.AsyncClient(

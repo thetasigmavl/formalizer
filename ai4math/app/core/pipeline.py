@@ -496,6 +496,7 @@ class FormalizationPipeline:
             )
         else:
             self.lean_checker = lean_checker
+        self.settings = resolved_settings or AppSettings()
         self.validator = validator or SemanticValidator(self.llm_client)
         self._retrieval_service = retrieval_service
 
@@ -510,7 +511,7 @@ class FormalizationPipeline:
         if self._retrieval_service is None:
             self._retrieval_service = RetrievalService(
                 self.store,
-                settings=_retrieval_service_settings(),
+                settings=_retrieval_service_settings(self.settings),
             )
         return self._retrieval_service
 
@@ -770,13 +771,13 @@ class FormalizationPipeline:
         )
 
 
-def create_default_pipeline() -> FormalizationPipeline:
-    settings = load_settings()
+def create_default_pipeline(settings: AppSettings | None = None) -> FormalizationPipeline:
+    settings = settings or load_settings()
     return FormalizationPipeline(settings=settings)
 
 
-def _retrieval_service_settings() -> RetrievalServiceSettings:
-    settings = load_settings()
+def _retrieval_service_settings(settings: AppSettings | None = None) -> RetrievalServiceSettings:
+    settings = settings or load_settings()
     return RetrievalServiceSettings(
         enable_external_retrieval=settings.enable_external_retrieval,
         retrieval_timeout_seconds=settings.retrieval_timeout_seconds,

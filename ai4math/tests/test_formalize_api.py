@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import httpx
 
+from app.core.config import AppSettings
 from app.core.pipeline import FormalizationPipeline, InMemoryTaskStore
 from app.core.status import TaskStatus
 from app.lean.checker import LeanCheckResult
@@ -53,6 +54,7 @@ def build_test_client(
     *,
     provider: MockLLMProvider | None = None,
     lean_checker=passing_lean_checker,
+    settings: AppSettings | None = None,
 ) -> tuple[httpx.AsyncClient, MockLLMProvider]:
     provider = provider or MockLLMProvider()
     pipeline = FormalizationPipeline(
@@ -60,7 +62,7 @@ def build_test_client(
         llm_client=LLMClient(provider),
         lean_checker=lean_checker,
     )
-    app = create_app(pipeline=pipeline)
+    app = create_app(pipeline=pipeline, settings=settings or AppSettings())
     transport = httpx.ASGITransport(app=app)
     return httpx.AsyncClient(transport=transport, base_url="http://testserver"), provider
 
@@ -215,7 +217,7 @@ class FormalizeApiTests(unittest.TestCase):
             llm_client=LLMClient(FailingProvider()),
             lean_checker=passing_lean_checker,
         )
-        app = create_app(pipeline=pipeline)
+        app = create_app(pipeline=pipeline, settings=AppSettings())
         transport = httpx.ASGITransport(app=app)
 
         async with httpx.AsyncClient(

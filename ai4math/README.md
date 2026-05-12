@@ -157,6 +157,49 @@ AI4Math API without providing their own OpenAI key. For local setup and live
 smoke-test guidance, use `.env.local.example` and
 `docs/server-side-openai-key.md`. Do not commit `.env.local` or real keys.
 
+## Product API Access Control
+
+For local development and tests, product API key enforcement is disabled by
+default. Before exposing the backend to real users, enable AI4Math product API
+keys so callers do not need an OpenAI key but still need authorization to spend
+your backend's server-side LLM budget:
+
+```bash
+export AI4MATH_REQUIRE_API_KEY=true
+export AI4MATH_API_KEYS="replace-with-product-api-key"
+export AI4MATH_RATE_LIMIT_ENABLED=true
+export AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE=30
+export AI4MATH_RATE_LIMIT_BURST=30
+```
+
+When `AI4MATH_REQUIRE_API_KEY=true`, `AI4MATH_API_KEYS` must contain at least
+one comma-separated product API key or startup configuration fails. These keys
+are for end users calling the AI4Math backend; they are separate from
+`OPENAI_API_KEY`, which remains only in the backend environment.
+
+Protected API calls must include:
+
+```bash
+curl -s http://127.0.0.1:8000/formalize \
+  -H 'Content-Type: application/json' \
+  -H 'X-AI4Math-API-Key: replace-with-product-api-key' \
+  -d '{
+    "problem": "The sum of the first n odd numbers is n squared.",
+    "language_hint": "en",
+    "domain_hint": "number_theory",
+    "max_candidates": 1
+  }'
+```
+
+The MVP rate limiter is in-memory and single-process. It limits by product API
+key when auth is enabled, otherwise by client host/IP. Multi-process or
+multi-instance production deployments should enforce limits at a gateway,
+reverse proxy, or Redis-backed service. `GET /health` is public and returns
+only `{"status":"ok"}`.
+
+See `docs/product-deployment-safety.md` for the protected endpoint list and
+deployment safety notes.
+
 ## Use The Real OpenAI Provider
 
 Install dependencies, then opt in explicitly with environment variables:
