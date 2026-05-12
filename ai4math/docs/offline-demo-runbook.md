@@ -79,7 +79,14 @@ It does not prove real OpenAI or real Loogle integration works.
 Important Lean note: the default API pipeline still invokes the Lean checker
 for `/formalize`. If this machine does not have the Lean project cache ready,
 use the offline ASGI smoke command below instead of a live Uvicorn demo, or
-configure `AI4MATH_LEAN_PROJECT_DIR` for a real Lean demo.
+configure `AI4MATH_LEAN_PROJECT_DIR` for a real Lean demo. The checker timeout
+defaults to 30 seconds; a real `import Mathlib` check can exceed that on first
+load or cold cache. For a live Lean or live provider smoke test, use
+`AI4MATH_LEAN_TIMEOUT_SECONDS=120` or `180`. On WSL, a project under `/mnt/d`
+can be slower than one on the Linux filesystem; if checks remain consistently
+slow, keep the Lean project/cache under a Linux path such as `$HOME/...` and
+point `AI4MATH_LEAN_PROJECT_DIR` there. This runbook does not migrate any Lean
+directories.
 
 Hermetic full-flow smoke without a server or real Lean cache:
 

@@ -27,6 +27,7 @@ class AppSettings:
     openai_project_id: str | None = None
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 60.0
+    lean_timeout_seconds: float = 30.0
     database_url: str = "sqlite:///./ai4math.db"
     enable_external_retrieval: bool = False
     retrieval_timeout_seconds: float = 5.0
@@ -60,6 +61,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         env_map,
         "AI4MATH_LLM_TIMEOUT_SECONDS",
         default=60.0,
+        minimum=0.001,
+    )
+    lean_timeout_seconds = _float_env(
+        env_map,
+        "AI4MATH_LEAN_TIMEOUT_SECONDS",
+        default=30.0,
         minimum=0.001,
     )
     database_url = _optional_str(env_map.get("AI4MATH_DATABASE_URL")) or "sqlite:///./ai4math.db"
@@ -108,6 +115,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         openai_project_id=openai_project_id,
         llm_temperature=llm_temperature,
         llm_timeout_seconds=llm_timeout_seconds,
+        lean_timeout_seconds=lean_timeout_seconds,
         database_url=database_url,
         enable_external_retrieval=enable_external_retrieval,
         retrieval_timeout_seconds=retrieval_timeout_seconds,

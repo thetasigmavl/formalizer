@@ -26,6 +26,14 @@
 - Production server-side LLM provider configuration hardening: backend OpenAI
   provider config supports optional OpenAI-compatible `base_url`, organization,
   and project settings without requiring end-user keys.
+- Live OpenAI-compatible provider smoke reached the backend successfully in a
+  user-controlled run: the server-side key, compatible `base_url`, model,
+  canonicalizer, normalizer, and formalizer all returned JSON. The remaining
+  smoke blocker observed in that run was local Lean checker timeout on
+  `import Mathlib`, not provider configuration.
+- Lean checker timeout is configurable with `AI4MATH_LEAN_TIMEOUT_SECONDS`.
+  The default remains 30 seconds; live Mathlib smoke checks should use 120 or
+  180 seconds on slower WSL or cold-cache setups.
 
 ## Current
 
@@ -42,9 +50,9 @@
 - Server-side OpenAI key setup is documented in
   `docs/server-side-openai-key.md`; `.env.local.example` is a non-secret
   template only.
-- Pending production server-side LLM work: live provider smoke validation in a
-  controlled environment, production auth/rate limiting, and deployment-managed
-  secret provisioning.
+- Pending production server-side LLM work: repeat live provider smoke after
+  increasing the Lean checker timeout, production auth/rate limiting, and
+  deployment-managed secret provisioning.
 
 ## Deferred
 
@@ -55,5 +63,5 @@
 - Frontend.
 - Proof generation.
 - Alembic/PostgreSQL hardening.
-- Live OpenAI smoke test.
+- Official OpenAI endpoint smoke test.
 - Production auth/rate limiting for server-side key protection.

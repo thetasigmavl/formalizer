@@ -234,6 +234,26 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(payload["errors"][0]["message"], "LLM provider request failed")
         self.assertTrue(payload["errors"][0]["retryable"])
 
+    def test_max_candidates_above_hard_cap_returns_422(self) -> None:
+        import asyncio
+
+        asyncio.run(self._test_max_candidates_above_hard_cap_returns_422())
+
+    async def _test_max_candidates_above_hard_cap_returns_422(self) -> None:
+        client, provider = build_test_client()
+
+        async with client:
+            response = await client.post(
+                "/formalize",
+                json={
+                    "problem": "The sum of the first n odd numbers is n squared.",
+                    "max_candidates": 11,
+                },
+            )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(provider.calls, [])
+
     def test_bad_lean_candidate_is_rejected_with_error(self) -> None:
         import asyncio
 

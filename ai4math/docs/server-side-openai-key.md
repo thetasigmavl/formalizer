@@ -14,7 +14,8 @@ keys, and should not be used by automation to make a live OpenAI request.
   OpenAI through `app/llm`.
 - If the server-side key belongs to an OpenAI-compatible gateway or provider,
   the backend must also set `AI4MATH_OPENAI_BASE_URL` to that provider's
-  OpenAI-compatible endpoint.
+  OpenAI-compatible endpoint and `AI4MATH_OPENAI_MODEL` to a model name that
+  provider accepts.
 - Local live MVP smoke demos and future production user traffic use the same
   server-side key model: the request enters the AI4Math backend, and the
   backend reads its environment to call OpenAI.
@@ -32,6 +33,8 @@ AI4MATH_OPENAI_ORG_ID=
 AI4MATH_OPENAI_PROJECT_ID=
 AI4MATH_LLM_TEMPERATURE=0
 AI4MATH_LLM_TIMEOUT_SECONDS=60
+# Live Mathlib smoke checks may need 120 or 180 on slower WSL/filesystem setups.
+AI4MATH_LEAN_TIMEOUT_SECONDS=120
 AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false
 OPENAI_API_KEY=replace-with-server-side-project-key
 ```
@@ -169,6 +172,7 @@ Keep external retrieval disabled:
 
 ```bash
 export AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false
+export AI4MATH_LEAN_TIMEOUT_SECONDS=120
 ```
 
 Then call the backend:
@@ -189,6 +193,18 @@ a provider error recorded on the task. If a provider error is returned, check
 the key, model access, quota, whether `AI4MATH_OPENAI_BASE_URL` is required for
 the key, and whether Uvicorn inherited the intended environment. Do not enable
 Loogle for this smoke test.
+
+If canonicalization, normalization, and formalization all return provider JSON
+but the final response is rejected with `lean_check_result.status = TIMEOUT`,
+the live provider path is connected and the remaining blocker is local Lean
+checking. `import Mathlib` can take longer than the default 30 seconds on a
+first check or cold cache. For live smoke tests, set
+`AI4MATH_LEAN_TIMEOUT_SECONDS=120` or `180`; TIMEOUT remains a failed Lean hard
+gate and must not be treated as a pass. On WSL, a project under `/mnt/d` can be
+slower than one under the Linux filesystem. If Lean remains consistently slow,
+prefer a prepared Lean project/cache under a Linux path such as `$HOME/...` and
+point `AI4MATH_LEAN_PROJECT_DIR` there. Do not migrate directories as part of a
+smoke test.
 
 ## Product/User Behavior
 
@@ -253,8 +269,9 @@ chat. If the key may have leaked, revoke/rotate it.
 
 ### Model Not Found Or Access Denied
 
-Confirm `AI4MATH_OPENAI_MODEL` is available to the backend project. Use a model
-the project can access.
+Confirm `AI4MATH_OPENAI_MODEL` is available to the backend project or
+OpenAI-compatible provider. For gateway-backed keys, set both the provider's
+OpenAI-compatible `AI4MATH_OPENAI_BASE_URL` and its accepted model name.
 
 ### Quota Or Rate Limit
 

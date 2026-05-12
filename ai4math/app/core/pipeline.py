@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field, is_dataclass
 from threading import Lock
 from typing import Any, Callable, Mapping, Protocol
 
-from app.core.config import load_settings
+from app.core.config import AppSettings, load_settings
 from app.core.llm_factory import create_llm_client
 from app.core.status import TaskStatus
 from app.db.repositories import (
@@ -473,13 +473,29 @@ class FormalizationPipeline:
         store: FormalizationRepository | None = None,
         repository: FormalizationRepository | None = None,
         llm_client: LLMClient | None = None,
-        lean_checker: LeanCheckerCallable = check_lean_candidate,
+        lean_checker: LeanCheckerCallable | None = None,
         validator: SemanticValidator | None = None,
         retrieval_service: RetrievalService | None = None,
+        settings: AppSettings | None = None,
     ) -> None:
+        resolved_settings: AppSettings | None = settings
         self._store: FormalizationRepository | None = repository or store
-        self.llm_client = llm_client or create_llm_client()
-        self.lean_checker = lean_checker
+        if llm_client is None:
+            if resolved_settings is None:
+                resolved_settings = load_settings()
+            self.llm_client = create_llm_client(resolved_settings)
+        else:
+            self.llm_client = llm_client
+        if lean_checker is None:
+            if resolved_settings is None:
+                resolved_settings = load_settings()
+            lean_timeout_seconds = resolved_settings.lean_timeout_seconds
+            self.lean_checker = lambda lean_code: check_lean_candidate(
+                lean_code,
+                timeout_seconds=lean_timeout_seconds,
+            )
+        else:
+            self.lean_checker = lean_checker
         self.validator = validator or SemanticValidator(self.llm_client)
         self._retrieval_service = retrieval_service
 
@@ -755,7 +771,8 @@ class FormalizationPipeline:
 
 
 def create_default_pipeline() -> FormalizationPipeline:
-    return FormalizationPipeline()
+    settings = load_settings()
+    return FormalizationPipeline(settings=settings)
 
 
 def _retrieval_service_settings() -> RetrievalServiceSettings:

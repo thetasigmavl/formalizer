@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from app.core.config import ConfigurationError, load_settings
 from app.core.llm_factory import create_llm_provider
-from app.core.pipeline import create_default_pipeline
+from app.core.pipeline import FormalizationInput, create_default_pipeline
+from app.lean.parser import LeanCheckStatus
 from app.llm.mock_provider import MockLLMProvider
 from app.llm.openai_provider import OpenAIProvider
 from app.retrieval.service import MAX_EXTERNAL_RETRIEVAL_TOP_K
@@ -102,9 +103,67 @@ class LLMProviderSelectionTests(unittest.TestCase):
         settings = load_settings({})
 
         self.assertFalse(settings.enable_external_retrieval)
+        self.assertEqual(settings.lean_timeout_seconds, 30.0)
         self.assertEqual(settings.retrieval_timeout_seconds, 5.0)
         self.assertEqual(settings.external_retrieval_top_k, 5)
         self.assertEqual(settings.external_retrieval_max_top_k, 20)
+
+    def test_lean_timeout_config_reads_environment(self) -> None:
+        settings = load_settings({"AI4MATH_LEAN_TIMEOUT_SECONDS": "180"})
+
+        self.assertEqual(settings.lean_timeout_seconds, 180.0)
+
+    def test_lean_timeout_config_rejects_non_positive_values(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_TIMEOUT_SECONDS"):
+            load_settings({"AI4MATH_LEAN_TIMEOUT_SECONDS": "0"})
+
+    def test_default_pipeline_passes_configured_timeout_to_lean_checker(self) -> None:
+        calls: list[float] = []
+
+        def fake_check_lean_candidate(
+            lean_code: str,
+            *,
+            timeout_seconds: float,
+        ) -> dict[str, object]:
+            calls.append(timeout_seconds)
+            return {
+                "status": LeanCheckStatus.PASS_WITH_SORRY.value,
+                "classification": LeanCheckStatus.PASS_WITH_SORRY.value,
+                "passed": True,
+                "stdout": "",
+                "stderr": "warning: declaration uses 'sorry'",
+                "command": ("lake", "env", "lean", "Candidate.lean"),
+                "timeout_seconds": timeout_seconds,
+                "returncode": 0,
+                "elapsed_seconds": 0.01,
+                "project_dir": "/fake/lean/project",
+                "candidate_path": "Candidate.lean",
+                "sanitized_code": lean_code,
+                "message": LeanCheckStatus.PASS_WITH_SORRY.value,
+            }
+
+        with patch.dict(
+            "os.environ",
+            {
+                "AI4MATH_LLM_PROVIDER": "mock",
+                "AI4MATH_LEAN_TIMEOUT_SECONDS": "180",
+                "AI4MATH_DATABASE_URL": "sqlite:///:memory:",
+            },
+            clear=True,
+        ):
+            with patch(
+                "app.core.pipeline.check_lean_candidate",
+                side_effect=fake_check_lean_candidate,
+            ):
+                pipeline = create_default_pipeline()
+                pipeline.run(
+                    FormalizationInput(
+                        problem="The sum of the first n odd numbers is n squared.",
+                        max_candidates=1,
+                    )
+                )
+
+        self.assertEqual(calls, [180.0])
 
     def test_external_retrieval_config_caps_top_k(self) -> None:
         settings = load_settings(

@@ -12,7 +12,9 @@ The API uses the mock LLM provider by default. If you do not set
 `AI4MATH_LLM_PROVIDER=openai`, it will not call the OpenAI API and does not
 need `OPENAI_API_KEY`. Lean checking runs only when `/formalize` is called.
 Tasks and generated candidates are persisted in SQLite by default at
-`./ai4math.db`.
+`./ai4math.db`. Lean checking defaults to a 30 second timeout to keep local
+tests responsive; live Mathlib smoke checks can raise this with
+`AI4MATH_LEAN_TIMEOUT_SECONDS`.
 
 ```bash
 python3 -m uvicorn app.main:app --reload
@@ -172,6 +174,7 @@ export AI4MATH_OPENAI_MODEL="gpt-5.5"
 # export AI4MATH_OPENAI_PROJECT_ID="proj_..."
 export AI4MATH_LLM_TEMPERATURE="0"
 export AI4MATH_LLM_TIMEOUT_SECONDS="60"
+export AI4MATH_LEAN_TIMEOUT_SECONDS="120"
 
 python3 -m uvicorn app.main:app --reload
 ```
@@ -198,8 +201,17 @@ For real Lean checking, point the checker at a prepared Lake project:
 
 ```bash
 export AI4MATH_LEAN_PROJECT_DIR="$HOME/ai4math-lean-checker-project"
+export AI4MATH_LEAN_TIMEOUT_SECONDS="120"
 python3 -m uvicorn app.main:app --reload
 ```
+
+`AI4MATH_LEAN_TIMEOUT_SECONDS` must be a positive number and defaults to `30`.
+For live provider smoke tests that import Mathlib, use `120` or `180`.
+The first `import Mathlib` check may exceed 30 seconds while Lean/Mathlib
+loads or warms caches. On WSL, projects under `/mnt/d` can be noticeably
+slower than the Linux filesystem; if checks remain slow, keep the Lean
+project/cache under a Linux path such as `$HOME/...`. This only changes the
+checker project location and does not change the MVP proof scope.
 
 ## Call `/formalize`
 
