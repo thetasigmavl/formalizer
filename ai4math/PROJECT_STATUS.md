@@ -34,6 +34,12 @@
 - Lean checker timeout is configurable with `AI4MATH_LEAN_TIMEOUT_SECONDS`.
   The default remains 30 seconds; live Mathlib smoke checks should use 120 or
   180 seconds on slower WSL or cold-cache setups.
+- Lean checker project location is configurable with
+  `AI4MATH_LEAN_PROJECT_DIR`. The default remains the checked-in
+  `app/lean/project`, but WSL live smoke should use a prepared Linux-filesystem
+  project/cache such as `$HOME/ai4math-lean-project` rather than a `/mnt/d`
+  Windows filesystem path. The checker validates that the configured path
+  exists and looks like a Lake project before running `lake env lean`.
 - Productization Phase A: API access control, rate limiting, and deployment
   safety. The backend can require product API keys through
   `X-AI4Math-API-Key`, protects formalization/candidate/review endpoints, keeps
@@ -55,6 +61,9 @@
 - Server-side OpenAI key setup is documented in
   `docs/server-side-openai-key.md`; `.env.local.example` is a non-secret
   template only.
+- Live Lean checker setup for WSL/Linux filesystem performance is documented
+  in `docs/lean-live-checker-setup.md`. This is separate from provider/key
+  setup; `TIMEOUT` remains a failed Lean hard gate.
 - Product deployment safety is documented in
   `docs/product-deployment-safety.md`. Pending production server-side LLM work:
   repeat live provider smoke after increasing the Lean checker timeout and add

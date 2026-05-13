@@ -15,6 +15,13 @@ from app.llm.openai_provider import OpenAIProvider
 from app.retrieval.service import MAX_EXTERNAL_RETRIEVAL_TOP_K
 
 
+def write_minimal_lake_project(project_dir: str | Path) -> None:
+    path = Path(project_dir)
+    (path / "lakefile.toml").write_text('name = "test_project"\n', encoding="utf-8")
+    (path / "lean-toolchain").write_text("leanprover/lean4:v4.29.1\n", encoding="utf-8")
+    (path / "lake-manifest.json").write_text('{"version": "1.1.0"}\n', encoding="utf-8")
+
+
 class LLMProviderSelectionTests(unittest.TestCase):
     def test_default_provider_is_mock(self) -> None:
         with patch.dict("os.environ", {}, clear=True):
@@ -103,6 +110,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
         settings = load_settings({})
 
         self.assertFalse(settings.enable_external_retrieval)
+        self.assertIsNone(settings.lean_project_dir)
         self.assertEqual(settings.lean_timeout_seconds, 30.0)
         self.assertEqual(settings.retrieval_timeout_seconds, 5.0)
         self.assertEqual(settings.external_retrieval_top_k, 5)
@@ -113,19 +121,50 @@ class LLMProviderSelectionTests(unittest.TestCase):
 
         self.assertEqual(settings.lean_timeout_seconds, 180.0)
 
+    def test_lean_project_dir_config_reads_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+
+            settings = load_settings({"AI4MATH_LEAN_PROJECT_DIR": project_dir})
+
+        self.assertEqual(settings.lean_project_dir, str(Path(project_dir)))
+
+    def test_lean_project_dir_config_expands_home(self) -> None:
+        with tempfile.TemporaryDirectory() as home_dir:
+            project_dir = Path(home_dir) / "ai4math-lean-project"
+            project_dir.mkdir()
+            write_minimal_lake_project(project_dir)
+            with patch.dict("os.environ", {"HOME": home_dir}, clear=False):
+                settings = load_settings({"AI4MATH_LEAN_PROJECT_DIR": "~/ai4math-lean-project"})
+
+        self.assertEqual(settings.lean_project_dir, str(project_dir))
+
+    def test_lean_project_dir_config_rejects_missing_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing_dir = Path(tmp_dir) / "missing"
+
+            with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_PROJECT_DIR"):
+                load_settings({"AI4MATH_LEAN_PROJECT_DIR": str(missing_dir)})
+
+    def test_lean_project_dir_config_rejects_file_path(self) -> None:
+        with tempfile.NamedTemporaryFile() as tmp_file:
+            with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_PROJECT_DIR"):
+                load_settings({"AI4MATH_LEAN_PROJECT_DIR": tmp_file.name})
+
     def test_lean_timeout_config_rejects_non_positive_values(self) -> None:
         with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_TIMEOUT_SECONDS"):
             load_settings({"AI4MATH_LEAN_TIMEOUT_SECONDS": "0"})
 
-    def test_default_pipeline_passes_configured_timeout_to_lean_checker(self) -> None:
-        calls: list[float] = []
+    def test_default_pipeline_passes_configured_lean_settings_to_checker(self) -> None:
+        calls: list[dict[str, object]] = []
 
         def fake_check_lean_candidate(
             lean_code: str,
             *,
+            project_dir: str | None,
             timeout_seconds: float,
         ) -> dict[str, object]:
-            calls.append(timeout_seconds)
+            calls.append({"project_dir": project_dir, "timeout_seconds": timeout_seconds})
             return {
                 "status": LeanCheckStatus.PASS_WITH_SORRY.value,
                 "classification": LeanCheckStatus.PASS_WITH_SORRY.value,
@@ -136,34 +175,40 @@ class LLMProviderSelectionTests(unittest.TestCase):
                 "timeout_seconds": timeout_seconds,
                 "returncode": 0,
                 "elapsed_seconds": 0.01,
-                "project_dir": "/fake/lean/project",
+                "project_dir": project_dir,
                 "candidate_path": "Candidate.lean",
                 "sanitized_code": lean_code,
                 "message": LeanCheckStatus.PASS_WITH_SORRY.value,
             }
 
-        with patch.dict(
-            "os.environ",
-            {
-                "AI4MATH_LLM_PROVIDER": "mock",
-                "AI4MATH_LEAN_TIMEOUT_SECONDS": "180",
-                "AI4MATH_DATABASE_URL": "sqlite:///:memory:",
-            },
-            clear=True,
-        ):
-            with patch(
-                "app.core.pipeline.check_lean_candidate",
-                side_effect=fake_check_lean_candidate,
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            with patch.dict(
+                "os.environ",
+                {
+                    "AI4MATH_LLM_PROVIDER": "mock",
+                    "AI4MATH_LEAN_PROJECT_DIR": project_dir,
+                    "AI4MATH_LEAN_TIMEOUT_SECONDS": "180",
+                    "AI4MATH_DATABASE_URL": "sqlite:///:memory:",
+                },
+                clear=True,
             ):
-                pipeline = create_default_pipeline()
-                pipeline.run(
-                    FormalizationInput(
-                        problem="The sum of the first n odd numbers is n squared.",
-                        max_candidates=1,
+                with patch(
+                    "app.core.pipeline.check_lean_candidate",
+                    side_effect=fake_check_lean_candidate,
+                ):
+                    pipeline = create_default_pipeline()
+                    pipeline.run(
+                        FormalizationInput(
+                            problem="The sum of the first n odd numbers is n squared.",
+                            max_candidates=1,
+                        )
                     )
-                )
 
-        self.assertEqual(calls, [180.0])
+        self.assertEqual(
+            calls,
+            [{"project_dir": str(Path(project_dir)), "timeout_seconds": 180.0}],
+        )
 
     def test_external_retrieval_config_caps_top_k(self) -> None:
         settings = load_settings(

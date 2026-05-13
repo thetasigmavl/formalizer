@@ -33,6 +33,9 @@ AI4MATH_OPENAI_ORG_ID=
 AI4MATH_OPENAI_PROJECT_ID=
 AI4MATH_LLM_TEMPERATURE=0
 AI4MATH_LLM_TIMEOUT_SECONDS=60
+# Optional. On WSL live smoke, prefer a prepared Linux-filesystem Lean project,
+# for example $HOME/ai4math-lean-project, instead of /mnt/d.
+AI4MATH_LEAN_PROJECT_DIR=
 # Live Mathlib smoke checks may need 120 or 180 on slower WSL/filesystem setups.
 AI4MATH_LEAN_TIMEOUT_SECONDS=120
 AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false
@@ -178,7 +181,8 @@ Keep external retrieval disabled:
 
 ```bash
 export AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false
-export AI4MATH_LEAN_TIMEOUT_SECONDS=120
+export AI4MATH_LEAN_PROJECT_DIR="$HOME/ai4math-lean-project"
+export AI4MATH_LEAN_TIMEOUT_SECONDS=180
 ```
 
 Then call the backend:
@@ -210,7 +214,8 @@ gate and must not be treated as a pass. On WSL, a project under `/mnt/d` can be
 slower than one under the Linux filesystem. If Lean remains consistently slow,
 prefer a prepared Lean project/cache under a Linux path such as `$HOME/...` and
 point `AI4MATH_LEAN_PROJECT_DIR` there. Do not migrate directories as part of a
-smoke test.
+smoke test. The setup commands and a direct `lake env lean Candidate.lean`
+smoke file are documented in `docs/lean-live-checker-setup.md`.
 
 ## Product/User Behavior
 

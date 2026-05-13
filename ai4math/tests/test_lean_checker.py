@@ -21,6 +21,13 @@ theorem valid_theorem_with_sorry : True := by
 """
 
 
+def write_minimal_lake_project(project_dir: str | Path) -> None:
+    path = Path(project_dir)
+    (path / "lakefile.toml").write_text('name = "test_project"\n', encoding="utf-8")
+    (path / "lean-toolchain").write_text("leanprover/lean4:v4.29.1\n", encoding="utf-8")
+    (path / "lake-manifest.json").write_text('{"version": "1.1.0"}\n', encoding="utf-8")
+
+
 class FakeLeanRunner:
     def __init__(self) -> None:
         self.calls: list[tuple[tuple[str, ...], Path, float]] = []
@@ -71,6 +78,7 @@ class LeanCheckerTests(unittest.TestCase):
     def check_with_fake_runner(self, lean_code: str) -> tuple[LeanCheckResult, FakeLeanRunner]:
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
             result = LeanChecker(project_dir=project_dir, runner=runner).check(lean_code)
         return result, runner
 
@@ -85,6 +93,7 @@ class LeanCheckerTests(unittest.TestCase):
     def test_project_dir_can_come_from_environment(self) -> None:
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
             with patch.dict(
                 "os.environ",
                 {"AI4MATH_LEAN_PROJECT_DIR": project_dir},
@@ -95,6 +104,17 @@ class LeanCheckerTests(unittest.TestCase):
         self.assertTrue(result.passed)
         self.assertEqual(Path(result.project_dir), Path(project_dir))
         self.assertEqual(runner.calls[0][1], Path(project_dir))
+
+    def test_invalid_project_dir_is_rejected_clearly(self) -> None:
+        missing_dir = Path(tempfile.gettempdir()) / "ai4math_missing_lean_project"
+
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            LeanChecker(project_dir=missing_dir, runner=FakeLeanRunner())
+
+    def test_non_lake_project_dir_is_rejected_clearly(self) -> None:
+        with tempfile.TemporaryDirectory() as project_dir:
+            with self.assertRaisesRegex(ValueError, "missing required file"):
+                LeanChecker(project_dir=project_dir, runner=FakeLeanRunner())
 
     def test_example_is_rejected_before_lean(self) -> None:
         result, runner = self.check_with_fake_runner(

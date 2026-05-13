@@ -490,8 +490,10 @@ class FormalizationPipeline:
             if resolved_settings is None:
                 resolved_settings = load_settings()
             lean_timeout_seconds = resolved_settings.lean_timeout_seconds
+            lean_project_dir = resolved_settings.lean_project_dir
             self.lean_checker = lambda lean_code: check_lean_candidate(
                 lean_code,
+                project_dir=lean_project_dir,
                 timeout_seconds=lean_timeout_seconds,
             )
         else:

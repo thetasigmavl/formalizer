@@ -2,7 +2,9 @@
 
 This runbook demonstrates the current MVP without real OpenAI, real Loogle, or
 a real Lean cache. It uses the mock LLM provider, disabled external retrieval,
-SQLite persistence, and the benchmark runner's fake Lean checker path.
+SQLite persistence, and the benchmark runner's fake Lean checker path. The WSL
+`/mnt/d` Mathlib performance issue only affects live Lean checks, not this
+mock/fake offline path.
 
 Commands below are Linux/WSL shell commands run from the project root.
 PowerShell needs equivalent environment-variable syntax.
@@ -85,8 +87,10 @@ load or cold cache. For a live Lean or live provider smoke test, use
 `AI4MATH_LEAN_TIMEOUT_SECONDS=120` or `180`. On WSL, a project under `/mnt/d`
 can be slower than one on the Linux filesystem; if checks remain consistently
 slow, keep the Lean project/cache under a Linux path such as `$HOME/...` and
-point `AI4MATH_LEAN_PROJECT_DIR` there. This runbook does not migrate any Lean
-directories.
+point `AI4MATH_LEAN_PROJECT_DIR` there. `TIMEOUT` is still a failed Lean hard
+gate. This runbook does not migrate any Lean directories; use
+`docs/lean-live-checker-setup.md` for manual live-check setup and direct
+`lake env lean` smoke commands.
 
 Hermetic full-flow smoke without a server or real Lean cache:
 

@@ -62,6 +62,7 @@ class LeanChecker:
         runner: CommandRunner | None = None,
     ) -> None:
         self.project_dir = _resolve_project_dir(project_dir)
+        _validate_project_dir(self.project_dir)
         self.timeout_seconds = timeout_seconds
         self.runner = runner or _run_subprocess
 
@@ -171,13 +172,36 @@ def check_lean_candidate(
 
 def _resolve_project_dir(project_dir: Path | str | None = None) -> Path:
     if project_dir is not None:
-        return Path(project_dir)
+        return Path(project_dir).expanduser()
 
     env_project_dir = os.environ.get(LEAN_PROJECT_DIR_ENV)
     if env_project_dir:
         return Path(env_project_dir).expanduser()
 
     return PROJECT_DIR
+
+
+def _validate_project_dir(project_dir: Path) -> None:
+    if not project_dir.exists():
+        raise ValueError(f"Lean project directory does not exist: {project_dir}")
+    if not project_dir.is_dir():
+        raise ValueError(f"Lean project path is not a directory: {project_dir}")
+
+    missing = [
+        name
+        for name in ("lean-toolchain", "lake-manifest.json")
+        if not (project_dir / name).is_file()
+    ]
+    if not (project_dir / "lakefile.toml").is_file() and not (
+        project_dir / "lakefile.lean"
+    ).is_file():
+        missing.append("lakefile.toml or lakefile.lean")
+    if missing:
+        missing_text = ", ".join(missing)
+        raise ValueError(
+            f"Lean project directory {project_dir} is missing required file(s): "
+            f"{missing_text}"
+        )
 
 
 def _run_subprocess(

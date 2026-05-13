@@ -243,8 +243,8 @@ python3 -m uvicorn app.main:app --reload
 For real Lean checking, point the checker at a prepared Lake project:
 
 ```bash
-export AI4MATH_LEAN_PROJECT_DIR="$HOME/ai4math-lean-checker-project"
-export AI4MATH_LEAN_TIMEOUT_SECONDS="120"
+export AI4MATH_LEAN_PROJECT_DIR="$HOME/ai4math-lean-project"
+export AI4MATH_LEAN_TIMEOUT_SECONDS="180"
 python3 -m uvicorn app.main:app --reload
 ```
 
@@ -253,8 +253,41 @@ For live provider smoke tests that import Mathlib, use `120` or `180`.
 The first `import Mathlib` check may exceed 30 seconds while Lean/Mathlib
 loads or warms caches. On WSL, projects under `/mnt/d` can be noticeably
 slower than the Linux filesystem; if checks remain slow, keep the Lean
-project/cache under a Linux path such as `$HOME/...`. This only changes the
-checker project location and does not change the MVP proof scope.
+project/cache under a Linux path such as `$HOME/ai4math-lean-project`.
+`AI4MATH_LEAN_PROJECT_DIR` must point to an existing Lake project directory
+with `lean-toolchain`, `lake-manifest.json`, and either `lakefile.toml` or
+`lakefile.lean`. This only changes the checker project location and does not
+change the MVP proof scope.
+
+Manual WSL setup, run by the developer:
+
+```bash
+cd /mnt/d/ai4mathproject/ai4math
+mkdir -p "$HOME/ai4math-lean-project"
+cp -a app/lean/project/. "$HOME/ai4math-lean-project/"
+
+cd "$HOME/ai4math-lean-project"
+lake update
+lake exe cache get
+# If cache artifacts are unavailable for the pinned revision, use:
+# lake build
+
+cat > Candidate.lean <<'LEAN'
+import Mathlib
+
+set_option autoImplicit false
+
+theorem ai4math_lean_smoke (n : Nat) : n = n := by
+  rfl
+LEAN
+lake env lean Candidate.lean
+```
+
+If canonicalizer, normalizer, and formalizer succeed but Lean returns
+`TIMEOUT`, the live provider path is already connected. Fix or warm the local
+Lean project/cache first; this is not an API key, base URL, model, product auth,
+or Loogle problem. `TIMEOUT` remains a failed Lean hard gate and is never
+treated as pass. Full details are in `docs/lean-live-checker-setup.md`.
 
 ## Call `/formalize`
 

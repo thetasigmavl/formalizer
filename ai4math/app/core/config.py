@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlparse
 
@@ -27,6 +28,7 @@ class AppSettings:
     openai_project_id: str | None = None
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 60.0
+    lean_project_dir: str | None = None
     lean_timeout_seconds: float = 30.0
     database_url: str = "sqlite:///./ai4math.db"
     enable_external_retrieval: bool = False
@@ -82,6 +84,10 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         "AI4MATH_LEAN_TIMEOUT_SECONDS",
         default=30.0,
         minimum=0.001,
+    )
+    lean_project_dir = _optional_existing_directory(
+        env_map.get("AI4MATH_LEAN_PROJECT_DIR"),
+        "AI4MATH_LEAN_PROJECT_DIR",
     )
     database_url = _optional_str(env_map.get("AI4MATH_DATABASE_URL")) or "sqlite:///./ai4math.db"
     enable_external_retrieval = _bool_env(
@@ -157,6 +163,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         openai_project_id=openai_project_id,
         llm_temperature=llm_temperature,
         llm_timeout_seconds=llm_timeout_seconds,
+        lean_project_dir=lean_project_dir,
         lean_timeout_seconds=lean_timeout_seconds,
         database_url=database_url,
         enable_external_retrieval=enable_external_retrieval,
@@ -190,6 +197,19 @@ def _optional_url(value: str | None) -> str | None:
             "AI4MATH_OPENAI_BASE_URL must be an absolute http(s) URL"
         )
     return normalized
+
+
+def _optional_existing_directory(value: str | None, name: str) -> str | None:
+    normalized = _optional_str(value)
+    if normalized is None:
+        return None
+
+    path = Path(os.path.expandvars(normalized)).expanduser()
+    if not path.exists():
+        raise ConfigurationError(f"{name} must point to an existing directory, got {path}")
+    if not path.is_dir():
+        raise ConfigurationError(f"{name} must point to a directory, got {path}")
+    return str(path)
 
 
 def _api_keys_env(value: str | None) -> tuple[str, ...]:
