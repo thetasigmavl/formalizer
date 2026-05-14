@@ -58,6 +58,11 @@
   accept wrote `accepted_formalizations`, and a later similar odd-sum request
   retrieved the accepted theorem through `retrieved_candidates` with source
   `trusted_db`.
+- Frontend Phase 1: production-shaped local UI skeleton. A Vite + React +
+  TypeScript workbench under `frontend/` can submit formalization requests,
+  inspect canonical/intent/retrieval/candidate/Lean/validation outputs, fetch
+  candidate details, and call human accept/reject review endpoints without
+  exposing server-side OpenAI keys.
 
 ## Current
 
@@ -87,10 +92,16 @@
 - Product deployment safety is documented in
   `docs/product-deployment-safety.md`. Deployment-managed secret provisioning
   and production hardening remain deferred.
+- Frontend local development uses the backend API directly at
+  `http://127.0.0.1:8000` by default. Product API keys are user-entered
+  AI4Math backend keys and are never server-side OpenAI keys.
+- The backend exposes minimal local-dev CORS only for localhost/127.0.0.1 Vite
+  origins; production origin policy remains future deployment work.
 
 ## Deferred
 
-- Frontend / review UI.
+- Frontend production deployment, authentication UX, task list, and trusted DB
+  browser beyond the Phase 1 local workbench.
 - Proof generation.
 - PostgreSQL and Alembic hardening.
 - pgvector and embedding retrieval.

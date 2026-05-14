@@ -54,6 +54,24 @@ This milestone does not expand scope. Lean checking remains mandatory and only
 data. Frontend, proof generation, PostgreSQL/Alembic, pgvector/embeddings,
 larger benchmark datasets, and deployment hardening remain deferred.
 
+## Frontend Phase 1: Local Workbench
+
+Implemented after the live-validated backend MVP. The frontend is a
+production-shaped local UI skeleton under `frontend/` using Vite, React, and
+TypeScript. It provides:
+
+- natural-language theorem submission to `POST /formalize`
+- task summary with canonical English, normalized intent, retrieval evidence,
+  Lean candidate, Lean check result, validation score/verdict, and errors
+- candidate detail loading through `GET /candidates/{candidate_id}`
+- human accept/reject controls through the review API
+- local API base URL and product API key settings
+
+The frontend does not know server-side `OPENAI_API_KEY`, does not generate
+proofs, and does not weaken the backend rule that only human acceptance writes
+trusted formalizations. Production frontend deployment, authentication UX, task
+history, and a trusted DB browser remain deferred.
+
 ## Phase 1: Lean Checker
 
 Implement:

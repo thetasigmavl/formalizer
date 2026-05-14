@@ -374,6 +374,100 @@ class ApiAccessControlTests(unittest.TestCase):
         self.assertEqual(response.json(), {"status": "ok"})
         self.assertNotIn(PRODUCT_KEY, response.text)
 
+    def test_local_dev_cors_preflight_allows_product_api_key_header(self) -> None:
+        asyncio.run(self._test_local_dev_cors_preflight_allows_product_api_key_header())
+
+    async def _test_local_dev_cors_preflight_allows_product_api_key_header(self) -> None:
+        app = create_app(
+            settings=AppSettings(
+                require_api_key=True,
+                product_api_keys=(PRODUCT_KEY,),
+            )
+        )
+        transport = httpx.ASGITransport(app=app)
+
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+        ) as client:
+            response = await client.options(
+                "/formalize",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "Content-Type, X-AI4Math-API-Key",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.headers.get("Access-Control-Allow-Origin"),
+            "http://127.0.0.1:5173",
+        )
+        self.assertIn(
+            "X-AI4Math-API-Key",
+            response.headers.get("Access-Control-Allow-Headers", ""),
+        )
+        self.assertNotIn(PRODUCT_KEY, response.text)
+
+    def test_local_dev_cors_is_not_wildcard_for_other_origins(self) -> None:
+        asyncio.run(self._test_local_dev_cors_is_not_wildcard_for_other_origins())
+
+    async def _test_local_dev_cors_is_not_wildcard_for_other_origins(self) -> None:
+        app = create_app(
+            settings=AppSettings(
+                require_api_key=True,
+                product_api_keys=(PRODUCT_KEY,),
+            )
+        )
+        transport = httpx.ASGITransport(app=app)
+
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+        ) as client:
+            response = await client.options(
+                "/formalize",
+                headers={
+                    "Origin": "https://example.invalid",
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "Content-Type, X-AI4Math-API-Key",
+                },
+            )
+
+        self.assertNotEqual(response.headers.get("Access-Control-Allow-Origin"), "*")
+        self.assertNotIn("Access-Control-Allow-Origin", response.headers)
+        self.assertNotIn(PRODUCT_KEY, response.text)
+
+    def test_auth_error_keeps_local_dev_cors_header_without_secret_echo(self) -> None:
+        asyncio.run(self._test_auth_error_keeps_local_dev_cors_header_without_secret_echo())
+
+    async def _test_auth_error_keeps_local_dev_cors_header_without_secret_echo(self) -> None:
+        app = create_app(
+            settings=AppSettings(
+                require_api_key=True,
+                product_api_keys=(PRODUCT_KEY,),
+            )
+        )
+        transport = httpx.ASGITransport(app=app)
+
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+        ) as client:
+            response = await client.post(
+                "/formalize",
+                headers={"Origin": "http://localhost:5173"},
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(
+            response.headers.get("Access-Control-Allow-Origin"),
+            "http://localhost:5173",
+        )
+        self.assertNotIn(PRODUCT_KEY, response.text)
+
 
 if __name__ == "__main__":
     unittest.main()

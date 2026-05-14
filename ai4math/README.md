@@ -15,9 +15,10 @@ OpenAI-compatible `AI4MATH_OPENAI_BASE_URL`), product API key auth through
 is still a required hard gate: `TIMEOUT`, `SYNTAX_ERROR`, and other Lean
 failures do not pass.
 
-Still deferred: frontend/review UI, proof generation, PostgreSQL/Alembic,
-pgvector/embedding retrieval, larger benchmark datasets, and deployment
-hardening.
+Frontend Phase 1 is now available as a local Vite/React workbench for the
+backend MVP. Still deferred: proof generation, PostgreSQL/Alembic,
+pgvector/embedding retrieval, larger benchmark datasets, production frontend
+deployment, and deployment hardening.
 
 ## Install
 
@@ -59,6 +60,40 @@ starting Uvicorn:
 - product API key authorization headers when `AI4MATH_REQUIRE_API_KEY=true`
 - a prepared Linux-filesystem Lean project via `AI4MATH_LEAN_PROJECT_DIR`,
   documented in `docs/lean-live-checker-setup.md`
+
+## Run The Frontend
+
+The local UI lives under `frontend/` and is a review workbench, not a landing
+page. It calls the existing backend endpoints and does not know or send
+`OPENAI_API_KEY`.
+
+Start the backend first:
+
+```bash
+python3 -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Then start the frontend:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open the Vite URL, normally `http://127.0.0.1:5173`. The frontend defaults to
+`http://127.0.0.1:8000` as the API base URL. If
+`AI4MATH_REQUIRE_API_KEY=true`, enter a product API key in the UI; this is an
+AI4Math backend access key, not an OpenAI key, and no real key should be
+committed. The backend allows CORS only for local Vite/preview origins:
+`localhost` and `127.0.0.1` on ports `5173` and `4173`.
+
+Frontend build check:
+
+```bash
+cd frontend
+npm run build
+```
 
 ## Validation Behavior
 
