@@ -76,6 +76,7 @@ def _default_responses() -> dict[str, MockResponse]:
         "imports": ["Mathlib"],
         "formalization_notes": [
             "Finset.range n represents k = 0,...,n-1.",
+            "Use parser-stable method syntax: (Finset.range n).sum (fun k => ...).",
             "The kth odd number is represented as 2 * k + 1.",
         ],
         "possible_issues": [],
@@ -90,6 +91,7 @@ def _default_responses() -> dict[str, MockResponse]:
             "Use Nat for n",
             "Use zero-based indexing",
             "Use Finset.range n",
+            "Use parser-stable (Finset.range n).sum (fun k => ...) syntax",
             "The kth odd number is 2*k + 1",
         ],
         "ambiguities": [],

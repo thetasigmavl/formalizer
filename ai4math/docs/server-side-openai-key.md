@@ -195,8 +195,24 @@ curl -s http://127.0.0.1:8000/formalize \
     "language_hint": "en",
     "domain_hint": "number_theory",
     "max_candidates": 1
-  }'
+}'
 ```
+
+For the odd-sum smoke case, the expected parser-stable Lean shape is:
+
+```lean
+import Mathlib
+
+set_option autoImplicit false
+
+theorem sum_first_n_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+```
+
+Do not treat a candidate using `∑ k in Finset.range n, ...` or `ℕ` as the
+preferred MVP baseline for this smoke case; keep the generated candidate on
+`.sum` method syntax with `Nat`.
 
 Expected shape: `task_id`, `status`, and either candidate/validation details or
 a provider error recorded on the task. If a provider error is returned, check

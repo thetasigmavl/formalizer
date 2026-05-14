@@ -116,6 +116,7 @@ Output:
     "Use Nat for n",
     "Use zero-based indexing",
     "Use Finset.range n",
+    "Use parser-stable (Finset.range n).sum (fun k => ...) syntax",
     "The kth odd number is 2*k + 1"
   ],
   "ambiguities": [],
@@ -176,7 +177,8 @@ Output:
       "lean_code": "import Mathlib\n\nset_option autoImplicit false\n\ntheorem ... := by\n  sorry",
       "imports": ["Mathlib"],
       "formalization_notes": [
-        "Finset.range n represents k = 0,...,n-1."
+        "Finset.range n represents k = 0,...,n-1.",
+        "Use parser-stable method syntax: (Finset.range n).sum (fun k => ...)."
       ],
       "possible_issues": [],
       "confidence": 0.86
@@ -277,4 +279,3 @@ Repair must not:
 - strengthen structures, such as `Group` to `CommGroup`, without evidence
 - change indexing silently
 - switch domains, such as `Nat` to `Int`, without explanation
-

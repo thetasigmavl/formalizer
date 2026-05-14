@@ -27,7 +27,7 @@ Use JSONL records:
   "zh": "前 n 个奇数之和等于 n 的平方。",
   "en": "The sum of the first n odd numbers is n squared.",
   "expected_lean_statement": "theorem ...",
-  "notes": "Use Finset.range n for zero-based indexing."
+  "notes": "Use parser-stable (Finset.range n).sum (fun k => ...) syntax."
 }
 ```
 
@@ -57,4 +57,3 @@ No hidden-assumption acceptance in reviewed samples
 
 Keep benchmark expected statements human-reviewed. Do not use raw synthetic data
 as benchmark ground truth.
-

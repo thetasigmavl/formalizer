@@ -96,6 +96,13 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(len(payload["candidates"]), 1)
         self.assertIsNotNone(payload["best_candidate"])
         self.assertIn("theorem ", payload["best_candidate"]["lean_code"])
+        self.assertIn("(n : Nat)", payload["best_candidate"]["lean_code"])
+        self.assertIn(
+            "(Finset.range n).sum (fun k => 2 * k + 1)",
+            payload["best_candidate"]["lean_code"],
+        )
+        self.assertNotIn("∑", payload["best_candidate"]["lean_code"])
+        self.assertNotIn("ℕ", payload["best_candidate"]["lean_code"])
         self.assertTrue(payload["lean_check_result"]["passed"])
         self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
         self.assertGreaterEqual(payload["validation_score"], 0.88)

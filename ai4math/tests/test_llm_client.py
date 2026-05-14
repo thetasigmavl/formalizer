@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from app.llm.client import LLMClient, LLMProviderCallError, MalformedLLMResponseError
 from app.llm.mock_provider import MockLLMProvider
+from app.llm.prompts import load_prompt
 from app.llm.schemas import (
     CanonicalizerRequest,
     FormalizerRequest,
@@ -78,6 +79,30 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("set_option autoImplicit false", candidate.lean_code)
         self.assertIn("theorem ", candidate.lean_code)
         self.assertIn("sorry", candidate.lean_code)
+        self.assertIn("(n : Nat)", candidate.lean_code)
+        self.assertIn("(Finset.range n).sum (fun k => 2 * k + 1)", candidate.lean_code)
+        self.assertNotIn("∑", candidate.lean_code)
+        self.assertNotIn("ℕ", candidate.lean_code)
+        self.assertTrue(
+            any(
+                "(Finset.range n).sum (fun k => ...)" in note
+                for note in candidate.formalization_notes
+            )
+        )
+
+    def test_formalizer_prompt_guides_parser_stable_finset_sum_syntax(self) -> None:
+        prompt = load_prompt("formalizer")
+
+        self.assertEqual(prompt.version, "v2")
+        self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
+        self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
+        self.assertIn("prefer `Nat`", prompt.text)
+        self.assertIn("Unicode alias `ℕ`", prompt.text)
+        self.assertIn("theorem sum_first_n_odd_numbers (n : Nat)", prompt.text)
+        self.assertIn(
+            "(Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by",
+            prompt.text,
+        )
 
     def test_malformed_json_fails_with_clear_error(self) -> None:
         provider = MockLLMProvider(responses={"canonicalizer": "not json at all"})

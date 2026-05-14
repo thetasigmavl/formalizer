@@ -308,6 +308,21 @@ Inspect the stored task:
 curl -s http://127.0.0.1:8000/formalize/<task_id>
 ```
 
+For the odd-sum smoke request, the expected MVP Lean candidate shape is:
+
+```lean
+import Mathlib
+
+set_option autoImplicit false
+
+theorem sum_first_n_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+```
+
+The formalizer prompt prefers this parser-stable `.sum` method syntax with
+`Nat`; `∑ k in Finset.range n, ...` is not the preferred MVP baseline.
+
 The `GET /formalize/<task_id>` endpoint reads from the configured database, so
 tasks survive API object or pipeline re-creation when the same database URL is
 used.

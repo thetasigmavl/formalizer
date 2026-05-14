@@ -1,4 +1,4 @@
-Prompt-Version: v1
+Prompt-Version: v2
 
 # Formalizer
 
@@ -16,7 +16,23 @@ Hard requirements:
 - Do not replace a structure with a stronger one unless explicitly required.
 - Do not use axiom, constant, unsafe, or opaque.
 - Do not define custom fake mathematical objects.
+- For MVP number_theory statements over natural numbers, prefer `Nat` rather
+  than the Unicode alias `ℕ`.
+- For finite sums over `Finset.range n`, prefer parser-stable method syntax:
+  `(Finset.range n).sum (fun k => ...)`.
+- Avoid `∑ k in Finset.range n, ...` as the MVP primary finite-sum form.
 - Return JSON only.
+
+Parser-stable finite-sum example:
+```lean
+import Mathlib
+
+set_option autoImplicit false
+
+theorem sum_first_n_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+```
 
 Input fields:
 - original_problem: raw theorem statement.

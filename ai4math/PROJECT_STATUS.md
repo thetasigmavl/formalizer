@@ -45,11 +45,17 @@
   `X-AI4Math-API-Key`, protects formalization/candidate/review endpoints, keeps
   `/health` public, and includes optional single-process in-memory rate
   limiting. End users still do not provide OpenAI keys.
+- Live formalizer parser-stability hardening: the formalizer prompt, mock
+  baseline, tests, and examples now prefer `(Finset.range n).sum (fun k => ...)`
+  with `Nat` for the odd-sum MVP target, and avoid `∑ k in Finset.range n, ...`
+  as the primary generated form.
 
 ## Current
 
 - Use the mock LLM provider by default for Phase 9 benchmark tests.
 - Do not continue OpenAI API key investigation in this phase.
+- Current live `/formalize` focus: keep the real provider path connected while
+  resolving Lean `SYNTAX_ERROR` failures from unstable finite-sum syntax.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
   `sqlite:///./ai4math.db`.
 - Unit tests use fake external retrieval clients only and do not access the

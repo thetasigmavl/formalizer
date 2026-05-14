@@ -20,6 +20,16 @@ theorem valid_theorem_with_sorry : True := by
   sorry
 """
 
+ODD_SUM_THEOREM = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem sum_first_n_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
 
 def write_minimal_lake_project(project_dir: str | Path) -> None:
     path = Path(project_dir)
@@ -89,6 +99,21 @@ class LeanCheckerTests(unittest.TestCase):
         self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
         self.assertEqual(runner.calls[0][0][:3], ("lake", "env", "lean"))
         self.assertIn("set_option autoImplicit false", result.sanitized_code)
+
+    def test_parser_stable_odd_sum_shape_reaches_lean_runner(self) -> None:
+        result, runner = self.check_with_fake_runner(ODD_SUM_THEOREM)
+
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertEqual(len(runner.calls), 1)
+        assert result.sanitized_code is not None
+        self.assertIn("(n : Nat)", result.sanitized_code)
+        self.assertIn(
+            "(Finset.range n).sum (fun k => 2 * k + 1)",
+            result.sanitized_code,
+        )
+        self.assertNotIn("∑", result.sanitized_code)
+        self.assertNotIn("ℕ", result.sanitized_code)
 
     def test_project_dir_can_come_from_environment(self) -> None:
         runner = FakeLeanRunner()

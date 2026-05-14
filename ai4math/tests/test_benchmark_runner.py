@@ -32,7 +32,14 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(len(cases), 2)
         self.assertEqual(cases[0].id, "nt_sum_first_n_odd_numbers_en")
         self.assertEqual(cases[0].domain, "number_theory")
-        self.assertEqual(cases[0].expected_lean_contains, ["Finset.range", "n ^ 2"])
+        self.assertEqual(
+            cases[0].expected_lean_contains,
+            [
+                "(n : Nat)",
+                "(Finset.range n).sum (fun k => 2 * k + 1)",
+                "n ^ 2",
+            ],
+        )
 
     def test_invalid_jsonl_gives_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

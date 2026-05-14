@@ -16,8 +16,12 @@ Each JSONL line is one benchmark case:
   "language": "en",
   "problem": "The sum of the first n odd numbers is n squared.",
   "expected_concepts": ["Nat", "Finset.range", "odd numbers"],
-  "expected_lean_contains": ["Finset.range", "n ^ 2"],
-  "notes": "Use Finset.range n for zero-based indexing."
+  "expected_lean_contains": [
+    "(n : Nat)",
+    "(Finset.range n).sum (fun k => 2 * k + 1)",
+    "n ^ 2"
+  ],
+  "notes": "Use parser-stable .sum syntax over Finset.range n."
 }
 ```
 
