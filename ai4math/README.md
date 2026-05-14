@@ -1,5 +1,24 @@
 # AI4Math Backend Prototype
 
+## MVP Live Status
+
+The backend MVP has passed a manual live smoke test for the core path:
+`POST /formalize` -> server-side OpenAI-compatible LLM generation -> Lean
+`PASS_WITH_SORRY` -> semantic validation `HIGH_CONFIDENCE` -> human accept ->
+`accepted_formalizations` -> trusted retrieval on a later similar request.
+
+The live-validated setup used backend-owned provider credentials
+(`AI4MATH_LLM_PROVIDER=openai`, `AI4MATH_OPENAI_MODEL=gpt-5.5`, and an
+OpenAI-compatible `AI4MATH_OPENAI_BASE_URL`), product API key auth through
+`X-AI4Math-API-Key`, and a Linux-filesystem Lean project selected with
+`AI4MATH_LEAN_PROJECT_DIR`. No end user provides an OpenAI key. Lean checking
+is still a required hard gate: `TIMEOUT`, `SYNTAX_ERROR`, and other Lean
+failures do not pass.
+
+Still deferred: frontend/review UI, proof generation, PostgreSQL/Alembic,
+pgvector/embedding retrieval, larger benchmark datasets, and deployment
+hardening.
+
 ## Install
 
 ```bash
@@ -31,6 +50,15 @@ export AI4MATH_DATABASE_URL="sqlite:///./ai4math.db"
 
 Phase 4 initializes the local SQLite schema with SQLAlchemy `create_all`.
 Production PostgreSQL deployment should replace this with Alembic migrations.
+
+Live `/formalize` runs need three independent pieces configured before
+starting Uvicorn:
+
+- server-side OpenAI or OpenAI-compatible provider environment, documented in
+  `docs/server-side-openai-key.md`
+- product API key authorization headers when `AI4MATH_REQUIRE_API_KEY=true`
+- a prepared Linux-filesystem Lean project via `AI4MATH_LEAN_PROJECT_DIR`,
+  documented in `docs/lean-live-checker-setup.md`
 
 ## Validation Behavior
 

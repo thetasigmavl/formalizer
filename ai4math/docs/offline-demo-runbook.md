@@ -9,6 +9,21 @@ mock/fake offline path.
 Commands below are Linux/WSL shell commands run from the project root.
 PowerShell needs equivalent environment-variable syntax.
 
+## Offline Demo vs Live Smoke
+
+This offline runbook is for reproducible local demonstrations with no real
+OpenAI-compatible request, no real Loogle request, and no required Lean cache.
+It remains useful for tests, demos, and regression checks.
+
+The backend MVP also has a separate manual live smoke result: with server-side
+OpenAI-compatible provider config, product API key auth, external retrieval
+disabled, and `AI4MATH_LEAN_PROJECT_DIR` pointing to a prepared
+Linux-filesystem Lake project, the odd-sum path reached `PASS_WITH_SORRY`,
+`HIGH_CONFIDENCE`, human accept, `accepted_formalizations`, and later
+`trusted_db` retrieval. That live result does not change this offline demo's
+constraints: do not set or paste real keys here, do not enable Loogle, and do
+not treat Lean `TIMEOUT` or `SYNTAX_ERROR` as a pass.
+
 ## Preconditions
 
 - Create and activate a Python virtual environment.

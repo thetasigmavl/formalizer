@@ -5,7 +5,8 @@
 - Phase 1: Lean checker adapter.
 - Phase 2: LLM abstraction with mock provider.
 - Phase 3: FastAPI `/formalize` endpoint with in-memory pipeline skeleton.
-- Phase 3.5: OpenAI provider abstraction and error handling implemented; real API key validation remains pending.
+- Phase 3.5: OpenAI/OpenAI-compatible provider abstraction and error
+  handling implemented through the `app/llm` provider interface.
 - Phase 4: database persistence.
 - Phase 5: semantic validation infrastructure with hard gates, hidden-assumption
   checks, round-trip backtranslation, critic validation, and normalized scoring.
@@ -49,13 +50,26 @@
   baseline, tests, and examples now prefer `(Finset.range n).sum (fun k => ...)`
   with `Nat` for the odd-sum MVP target, and avoid `∑ k in Finset.range n, ...`
   as the primary generated form.
+- Backend MVP live smoke has been manually validated end to end:
+  `POST /formalize` with a server-side OpenAI-compatible provider
+  (`provider=openai`, `model=gpt-5.5`, base URL configured) and product API key
+  auth produced a Lean theorem candidate, the live Lean checker returned
+  `PASS_WITH_SORRY`, semantic validation returned `HIGH_CONFIDENCE`, human
+  accept wrote `accepted_formalizations`, and a later similar odd-sum request
+  retrieved the accepted theorem through `retrieved_candidates` with source
+  `trusted_db`.
 
 ## Current
 
 - Use the mock LLM provider by default for Phase 9 benchmark tests.
-- Do not continue OpenAI API key investigation in this phase.
-- Current live `/formalize` focus: keep the real provider path connected while
-  resolving Lean `SYNTAX_ERROR` failures from unstable finite-sum syntax.
+- Backend MVP status: live-validated for the core backend path
+  `formalize -> LLM generation -> Lean check -> semantic validation -> human
+  review -> trusted retrieval`.
+- Live provider/key setup is not the current blocker. Lean setup remains an
+  independent local requirement: use a prepared Linux-filesystem Lake project
+  and a live smoke timeout such as `AI4MATH_LEAN_TIMEOUT_SECONDS=180`.
+- Lean hard gates remain strict. Only `PASS_WITH_SORRY` passes; `TIMEOUT`,
+  `SYNTAX_ERROR`, and other Lean failures still reject the candidate.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
   `sqlite:///./ai4math.db`.
 - Unit tests use fake external retrieval clients only and do not access the
@@ -71,19 +85,21 @@
   in `docs/lean-live-checker-setup.md`. This is separate from provider/key
   setup; `TIMEOUT` remains a failed Lean hard gate.
 - Product deployment safety is documented in
-  `docs/product-deployment-safety.md`. Pending production server-side LLM work:
-  repeat live provider smoke after increasing the Lean checker timeout and add
-  deployment-managed secret provisioning.
+  `docs/product-deployment-safety.md`. Deployment-managed secret provisioning
+  and production hardening remain deferred.
 
 ## Deferred
 
+- Frontend / review UI.
+- Proof generation.
+- PostgreSQL and Alembic hardening.
 - pgvector and embedding retrieval.
 - LeanSearch.
 - Live Loogle external search smoke test.
 - Local Mathlib search.
-- Frontend.
-- Proof generation.
-- Alembic/PostgreSQL hardening.
+- Larger benchmark dataset beyond the checked-in smoke JSONL files.
+- Deployment hardening, managed secrets, multi-process rate limiting, and
+  production observability.
 - Official OpenAI endpoint smoke test.
 - OAuth/full user accounts, billing, and distributed Redis/gateway rate
   limiting.

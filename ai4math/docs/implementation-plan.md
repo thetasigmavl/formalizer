@@ -28,6 +28,32 @@ flowchart LR
     I --> J["10. Backtranslation Data Engine"]
 ```
 
+## Live-Validated Backend MVP Milestone
+
+The backend MVP has reached a manual live smoke milestone for the intended
+main path:
+
+```text
+POST /formalize
+  -> OpenAI-compatible LLM generation
+  -> Lean PASS_WITH_SORRY
+  -> semantic validation HIGH_CONFIDENCE
+  -> human accept
+  -> accepted_formalizations
+  -> trusted retrieval on a later similar task
+```
+
+The validated smoke used `provider=openai`, `model=gpt-5.5`, an
+OpenAI-compatible base URL configured in the backend environment, product API
+key auth through `X-AI4Math-API-Key`, and a Linux-filesystem Lean project via
+`AI4MATH_LEAN_PROJECT_DIR`. It generated a parser-stable odd-sum theorem using
+`(Finset.range n).sum (fun k => 2 * k + 1)` with `Nat`.
+
+This milestone does not expand scope. Lean checking remains mandatory and only
+`PASS_WITH_SORRY` passes. Human acceptance remains the only path into trusted
+data. Frontend, proof generation, PostgreSQL/Alembic, pgvector/embeddings,
+larger benchmark datasets, and deployment hardening remain deferred.
+
 ## Phase 1: Lean Checker
 
 Implement:
@@ -125,7 +151,8 @@ Implement:
 - accept endpoint
 - reject endpoint
 - review queue endpoint if useful
-- frontend or minimal review view
+- frontend or minimal review view remains deferred for the backend MVP; review
+  data is exposed through API responses
 
 Acceptance:
 

@@ -5,6 +5,23 @@ Mathlib. It does not change the LLM provider, does not require a real OpenAI
 request, and does not relax validation: Lean `TIMEOUT` is still a failed hard
 gate.
 
+## Current Live-Validated Setup
+
+The backend MVP live smoke passed the Lean hard gate with a prepared
+Linux-filesystem Lake project:
+
+```bash
+export AI4MATH_LEAN_PROJECT_DIR=/home/theta/ai4math-lean-project
+export AI4MATH_LEAN_TIMEOUT_SECONDS=180
+```
+
+With that setup, the odd-sum theorem candidate using parser-stable
+`(Finset.range n).sum (fun k => 2 * k + 1)` syntax and `Nat` returned
+`lean_status = PASS_WITH_SORRY`, `lean_passed = true`, and `error_count = 0`.
+This confirms the local Lean checker path for the backend MVP. It does not
+relax the rule that only `PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`,
+and other Lean failures remain failed hard gates.
+
 ## Why WSL `/mnt/d` Times Out
 
 The default checker project is:

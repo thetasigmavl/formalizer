@@ -20,6 +20,21 @@ keys, and should not be used by automation to make a live OpenAI request.
   server-side key model: the request enters the AI4Math backend, and the
   backend reads its environment to call OpenAI.
 
+## Current Live Status
+
+The OpenAI-compatible provider/key path is no longer the current backend MVP
+blocker. A manual live smoke test has validated canonicalizer, normalizer, and
+formalizer calls through `provider=openai` with `model=gpt-5.5` and an
+OpenAI-compatible base URL configured. The same run then passed the independent
+live Lean checker hard gate with `PASS_WITH_SORRY`, reached semantic
+validation `HIGH_CONFIDENCE`, was accepted by the human review API, and became
+available to later trusted retrieval.
+
+Provider setup and Lean setup remain independent. A provider smoke can succeed
+while Lean fails locally because of cache, filesystem, or timeout issues. Lean
+failures are still failures; `TIMEOUT` and `SYNTAX_ERROR` must not be treated
+as pass.
+
 ## Local Template
 
 The checked-in template is `.env.local.example` and intentionally contains no
@@ -190,6 +205,7 @@ Then call the backend:
 ```bash
 curl -s http://127.0.0.1:8000/formalize \
   -H 'Content-Type: application/json' \
+  -H 'X-AI4Math-API-Key: replace-with-product-api-key' \
   -d '{
     "problem": "The sum of the first n odd numbers is n squared.",
     "language_hint": "en",
@@ -197,6 +213,10 @@ curl -s http://127.0.0.1:8000/formalize \
     "max_candidates": 1
 }'
 ```
+
+Include the `X-AI4Math-API-Key` header when
+`AI4MATH_REQUIRE_API_KEY=true`. The product API key is separate from
+`OPENAI_API_KEY` and must not be logged, committed, or copied into reports.
 
 For the odd-sum smoke case, the expected parser-stable Lean shape is:
 
@@ -219,6 +239,13 @@ a provider error recorded on the task. If a provider error is returned, check
 the key, model access, quota, whether `AI4MATH_OPENAI_BASE_URL` is required for
 the key, and whether Uvicorn inherited the intended environment. Do not enable
 Loogle for this smoke test.
+
+The current live-validated backend MVP result for this odd-sum path is:
+`status = HUMAN_REVIEW`, Lean `classification = PASS_WITH_SORRY`,
+`validation_verdict = HIGH_CONFIDENCE`, human accept returning
+`task_status = HUMAN_ACCEPTED`, and a later similar request retrieving the
+accepted theorem with source `trusted_db`. UUIDs are run-specific and should be
+treated as placeholders in documentation.
 
 If canonicalization, normalization, and formalization all return provider JSON
 but the final response is rejected with `lean_check_result.status = TIMEOUT`,
