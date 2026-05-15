@@ -1,7 +1,8 @@
 # AI4Math Frontend
 
-Frontend Phase 1 is a local review workbench for the backend MVP. It is built
-with Vite, React, and TypeScript.
+Frontend Phase 1 is a local review workbench for the backend MVP. Phase 1.5
+passed local live UI smoke against the live-validated backend path, and Phase
+1.6 adds small polish only. It is built with Vite, React, and TypeScript.
 
 ## Run Locally
 
@@ -25,6 +26,12 @@ The app defaults to:
 API base URL: http://127.0.0.1:8000
 Vite dev URL: http://127.0.0.1:5173
 ```
+
+The workbench can be used for local live smoke of backend online status,
+product API key input, formalization results, normalized intent interpretation
+notes, retrieval evidence, candidate detail, validation summary, and human
+accept/reject review controls. Do not enter real keys unless you are running a
+deliberate local protected-backend smoke; never commit keys.
 
 ## Product API Key
 

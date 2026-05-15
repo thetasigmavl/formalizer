@@ -254,7 +254,7 @@ form,
 
 .form-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr 120px;
+  grid-template-columns: minmax(100px, 0.8fr) minmax(180px, 1.2fr) 128px;
   gap: 10px;
 }
 
@@ -445,10 +445,19 @@ form,
 .info-block p,
 .empty-state p,
 .report-note p,
+.section-note,
 .selected-line {
   margin: 0;
   color: #334155;
   line-height: 1.48;
+}
+
+.section-note {
+  padding: 8px 10px;
+  border: 1px solid #d9e1ec;
+  border-radius: 6px;
+  background: #f8fafc;
+  font-size: 0.82rem;
 }
 
 .definition-list {
@@ -622,6 +631,48 @@ code {
   font-size: 0.78rem;
 }
 
+.copyable-code {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+}
+
+.copyable-code-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid #d9e1ec;
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  background: #f8fafc;
+}
+
+.copyable-code-header span {
+  min-width: 0;
+  color: #475569;
+  font-size: 0.76rem;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.copyable-code .code-block {
+  border-radius: 0 0 6px 6px;
+}
+
+.copy-button {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 4px 6px;
+}
+
+.copy-button svg {
+  width: 14px;
+  height: 14px;
+}
+
 .raw-json {
   min-width: 0;
 }
@@ -675,6 +726,13 @@ code {
   border: 1px solid #d9e1ec;
   border-radius: 8px;
   background: #fbfcfe;
+}
+
+.review-response-heading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 
 @media (max-width: 1180px) {

@@ -72,6 +72,18 @@ proofs, and does not weaken the backend rule that only human acceptance writes
 trusted formalizations. Production frontend deployment, authentication UX, task
 history, and a trusted DB browser remain deferred.
 
+Frontend Phase 1.5 passed local live UI smoke against the live-validated
+backend path: backend online status, `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, Lean
+`PASS_WITH_SORRY`, parser-stable `.sum` + `Nat` Lean code, trusted DB
+retrieval evidence, candidate detail, validation summary, and human review
+controls were visible in the UI.
+
+Frontend Phase 1.6 is limited to UI polish and status documentation. It keeps
+the existing API contracts and backend safety boundaries while improving domain
+field layout, labeling normalized intent/formal choices as interpretation
+notes rather than checked Lean code, adding copy controls for displayed Lean
+snippets, and clarifying human review request/result state.
+
 ## Phase 1: Lean Checker
 
 Implement:

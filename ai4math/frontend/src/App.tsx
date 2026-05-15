@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   Database,
   FileText,
   KeyRound,
@@ -80,6 +81,7 @@ function App() {
   const [requestState, setRequestState] = useState<LoadState>("idle");
   const [candidateState, setCandidateState] = useState<LoadState>("idle");
   const [reviewState, setReviewState] = useState<LoadState>("idle");
+  const [reviewAction, setReviewAction] = useState<"accept" | "reject" | null>(null);
   const [appError, setAppError] = useState<AppError | null>(null);
   const [reviewError, setReviewError] = useState<AppError | null>(null);
 
@@ -136,6 +138,7 @@ function App() {
     setAppError(null);
     setReviewError(null);
     setReviewResponse(null);
+    setReviewAction(null);
     setCandidateDetail(null);
 
     try {
@@ -178,6 +181,8 @@ function App() {
     setSelectedCandidateId(candidateId);
     setCandidateState("loading");
     setAppError(null);
+    setReviewError(null);
+    setReviewResponse(null);
     try {
       const response = await getCandidate(apiConfig, candidateId);
       setCandidateDetail(response);
@@ -193,6 +198,7 @@ function App() {
       return;
     }
     setReviewState("loading");
+    setReviewAction("accept");
     setReviewError(null);
     try {
       const response = await acceptCandidate(apiConfig, selectedCandidateId, {
@@ -208,6 +214,8 @@ function App() {
     } catch (error) {
       setReviewError(toAppError(error));
       setReviewState("error");
+    } finally {
+      setReviewAction(null);
     }
   }
 
@@ -216,6 +224,7 @@ function App() {
       return;
     }
     setReviewState("loading");
+    setReviewAction("reject");
     setReviewError(null);
     try {
       const response = await rejectCandidate(apiConfig, selectedCandidateId, {
@@ -231,6 +240,8 @@ function App() {
     } catch (error) {
       setReviewError(toAppError(error));
       setReviewState("error");
+    } finally {
+      setReviewAction(null);
     }
   }
 
@@ -322,6 +333,7 @@ function App() {
                 <select
                   value={domainHint}
                   onChange={(event) => setDomainHint(event.target.value)}
+                  title={domainHint || "Auto"}
                 >
                   <option value="">Auto</option>
                   <option value="number_theory">Number theory</option>
@@ -462,7 +474,7 @@ function App() {
             setRejectReason={setRejectReason}
             onAccept={() => void acceptSelectedCandidate()}
             onReject={() => void rejectSelectedCandidate()}
-            loading={reviewState === "loading"}
+            loadingAction={reviewAction}
             response={reviewResponse}
             error={reviewError}
           />
@@ -525,6 +537,7 @@ function IntentSummary({ task }: { task: FormalizationTask }) {
 
   return (
     <div className="intent-content">
+      <p className="section-note">LLM interpretation notes, not final checked Lean.</p>
       <dl className="definition-list">
         <div>
           <dt>Domain</dt>
@@ -542,7 +555,7 @@ function IntentSummary({ task }: { task: FormalizationTask }) {
 
       <CompactList title="Variables" items={variables} />
       <CompactList title="Assumptions" items={assumptions} empty="No assumptions" />
-      <CompactList title="Formal choices" items={formalChoices} />
+      <CompactList title="Formal choices (not checked Lean code)" items={formalChoices} />
       <CompactList title="Ambiguities" items={ambiguities} empty="No ambiguities" />
       <RawJson label="Raw normalized intent" value={intent} />
     </div>
@@ -582,7 +595,13 @@ function RetrievedCandidates({ candidates }: { candidates: RetrievedCandidate[] 
               <dd>{candidate.why_relevant || "No relevance note"}</dd>
             </div>
           </dl>
-          {candidate.lean_type ? <pre className="code-block small">{candidate.lean_type}</pre> : null}
+          {candidate.lean_type ? (
+            <CopyableCodeBlock
+              code={candidate.lean_type}
+              label="Retrieved Lean snippet"
+              small
+            />
+          ) : null}
           <RawJson label="Raw retrieval record" value={candidate} />
         </article>
       ))}
@@ -667,7 +686,7 @@ function CandidateDetail({
       </div>
 
       <InfoBlock title="Lean theorem">
-        <pre className="code-block">{candidate.lean_code}</pre>
+        <CopyableCodeBlock code={candidate.lean_code} label="Checked Lean candidate" />
       </InfoBlock>
 
       <div className="summary-grid">
@@ -785,7 +804,7 @@ function ReviewPanel({
   setRejectReason,
   onAccept,
   onReject,
-  loading,
+  loadingAction,
   response,
   error
 }: {
@@ -798,12 +817,13 @@ function ReviewPanel({
   setRejectReason: (value: string) => void;
   onAccept: () => void;
   onReject: () => void;
-  loading: boolean;
+  loadingAction: "accept" | "reject" | null;
   response: ReviewResponse | null;
   error: AppError | null;
 }) {
   const canReview = Boolean(selectedCandidate);
-  const canAccept = canReview && reviewerId.trim().length > 0 && !loading;
+  const isLoading = loadingAction !== null;
+  const canAccept = canReview && reviewerId.trim().length > 0 && !isLoading;
   const canReject = canAccept && rejectReason.trim().length > 0;
 
   return (
@@ -836,8 +856,12 @@ function ReviewPanel({
         />
       </label>
       <button className="success-button" type="button" onClick={onAccept} disabled={!canAccept}>
-        {loading ? <Loader2 className="spin" aria-hidden="true" /> : <CheckCircle2 aria-hidden="true" />}
-        Accept
+        {loadingAction === "accept" ? (
+          <Loader2 className="spin" aria-hidden="true" />
+        ) : (
+          <CheckCircle2 aria-hidden="true" />
+        )}
+        {loadingAction === "accept" ? "Accepting" : "Accept"}
       </button>
 
       <label className="stacked-field">
@@ -850,16 +874,23 @@ function ReviewPanel({
         />
       </label>
       <button className="danger-button" type="button" onClick={onReject} disabled={!canReject}>
-        {loading ? <Loader2 className="spin" aria-hidden="true" /> : <XCircle aria-hidden="true" />}
-        Reject
+        {loadingAction === "reject" ? (
+          <Loader2 className="spin" aria-hidden="true" />
+        ) : (
+          <XCircle aria-hidden="true" />
+        )}
+        {loadingAction === "reject" ? "Rejecting" : "Reject"}
       </button>
 
       {error ? <ErrorNotice error={error} /> : null}
       {response ? (
         <div className="review-response">
-          <span className={`badge ${response.decision === "ACCEPTED" ? "pass" : "fail"}`}>
-            {response.decision}
-          </span>
+          <div className="review-response-heading">
+            <span className={`badge ${response.decision === "ACCEPTED" ? "pass" : "fail"}`}>
+              {response.decision}
+            </span>
+            <strong>Review submitted</strong>
+          </div>
           <dl className="definition-list compact">
             <div>
               <dt>Task status</dt>
@@ -885,6 +916,45 @@ function ReviewPanel({
           <RawJson label="Raw review response" value={response} />
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function CopyableCodeBlock({
+  code,
+  label,
+  small = false
+}: {
+  code: string;
+  label: string;
+  small?: boolean;
+}) {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
+
+  async function handleCopy() {
+    const copied = await copyText(code);
+    setCopyState(copied ? "copied" : "error");
+    window.setTimeout(() => setCopyState("idle"), 1600);
+  }
+
+  const copyLabel =
+    copyState === "copied" ? "Copied" : copyState === "error" ? "Copy failed" : "Copy";
+
+  return (
+    <div className="copyable-code">
+      <div className="copyable-code-header">
+        <span>{label}</span>
+        <button
+          className="text-button copy-button"
+          type="button"
+          onClick={() => void handleCopy()}
+          aria-label={`Copy ${label}`}
+        >
+          <Copy aria-hidden="true" />
+          {copyLabel}
+        </button>
+      </div>
+      <pre className={`code-block${small ? " small" : ""}`}>{code}</pre>
     </div>
   );
 }
@@ -1065,6 +1135,32 @@ function RawJson({ label, value }: { label: string; value: unknown }) {
       <pre>{JSON.stringify(value, null, 2)}</pre>
     </details>
   );
+}
+
+async function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall back to the legacy path below.
+    }
+  }
+
+  try {
+    const textArea = document.createElement("textarea");
+    textArea.value = text;
+    textArea.setAttribute("readonly", "true");
+    textArea.style.position = "fixed";
+    textArea.style.left = "-9999px";
+    document.body.appendChild(textArea);
+    textArea.select();
+    const copied = document.execCommand("copy");
+    document.body.removeChild(textArea);
+    return copied;
+  } catch {
+    return false;
+  }
 }
 
 function useStoredString(key: string, fallback: string) {

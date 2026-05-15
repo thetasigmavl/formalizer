@@ -63,6 +63,15 @@
   inspect canonical/intent/retrieval/candidate/Lean/validation outputs, fetch
   candidate details, and call human accept/reject review endpoints without
   exposing server-side OpenAI keys.
+- Frontend Phase 1.5: local live UI smoke passed against the live-validated
+  backend path. The workbench showed backend online status, `HUMAN_REVIEW`,
+  `HIGH_CONFIDENCE`, Lean `PASS_WITH_SORRY`, parser-stable `.sum` + `Nat`
+  Lean code, trusted DB retrieval evidence, candidate detail, validation
+  summary, and human review controls.
+- Frontend Phase 1.6: small UI polish completed for the local workbench. Domain
+  selection layout is less cramped, normalized intent/formal choices are
+  labeled as interpretation notes rather than checked Lean code, Lean snippets
+  have copy controls, and human review request/result states are clearer.
 
 ## Current
 
@@ -95,6 +104,10 @@
 - Frontend local development uses the backend API directly at
   `http://127.0.0.1:8000` by default. Product API keys are user-entered
   AI4Math backend keys and are never server-side OpenAI keys.
+- Frontend live local smoke for Phase 1/1.5 has passed; Phase 1.6 is limited
+  to UI polish and status documentation. No frontend production deployment,
+  proof generation, provider change, Lean checker change, or schema change is
+  included.
 - The backend exposes minimal local-dev CORS only for localhost/127.0.0.1 Vite
   origins; production origin policy remains future deployment work.
 

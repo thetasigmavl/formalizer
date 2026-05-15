@@ -15,8 +15,9 @@ OpenAI-compatible `AI4MATH_OPENAI_BASE_URL`), product API key auth through
 is still a required hard gate: `TIMEOUT`, `SYNTAX_ERROR`, and other Lean
 failures do not pass.
 
-Frontend Phase 1 is now available as a local Vite/React workbench for the
-backend MVP. Still deferred: proof generation, PostgreSQL/Alembic,
+Frontend Phase 1/1.5 is available and has passed a local live UI smoke against
+the live-validated backend path. Phase 1.6 adds only small workbench polish and
+status documentation. Still deferred: proof generation, PostgreSQL/Alembic,
 pgvector/embedding retrieval, larger benchmark datasets, production frontend
 deployment, and deployment hardening.
 
@@ -87,6 +88,12 @@ Open the Vite URL, normally `http://127.0.0.1:5173`. The frontend defaults to
 AI4Math backend access key, not an OpenAI key, and no real key should be
 committed. The backend allows CORS only for local Vite/preview origins:
 `localhost` and `127.0.0.1` on ports `5173` and `4173`.
+
+The workbench supports local smoke review of backend status, product API key
+input, formalization result summaries, normalized intent interpretation notes,
+retrieval evidence, Lean candidate detail, validation reports, and human
+accept/reject controls. It does not call OpenAI directly and accepts trusted DB
+writes only through the backend review accept endpoint.
 
 Frontend build check:
 
