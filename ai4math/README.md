@@ -220,6 +220,16 @@ For a reproducible MVP demo that does not use real OpenAI, real Loogle, a
 frontend, proof generation, or a real Lean cache, follow
 `docs/offline-demo-runbook.md`.
 
+## Single-Machine Deployment Prep
+
+For the current single-host MVP deployment shape, use
+`docs/single-machine-deployment.md`. It covers backend/frontend startup,
+SQLite paths and backups, Lean project/cache placement, server-side provider
+secrets, product API key access control, health checks, and smoke-test order.
+It is preparation documentation only; Docker, systemd, Nginx/HTTPS hardening,
+PostgreSQL/Alembic, persistent rate limiting, and production hosting automation
+remain deferred.
+
 ## Server-Side OpenAI Key
 
 AI4Math uses a backend/server-side OpenAI project key model. End users call the

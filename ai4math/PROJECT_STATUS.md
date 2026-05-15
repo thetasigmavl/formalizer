@@ -72,6 +72,12 @@
   selection layout is less cramped, normalized intent/formal choices are
   labeled as interpretation notes rather than checked Lean code, Lean snippets
   have copy controls, and human review request/result states are clearer.
+- Deployment Prep Phase 1: single-machine production runbook and configuration
+  template hardening. `docs/single-machine-deployment.md` documents the
+  one-host MVP deployment shape for backend, frontend build, SQLite, Lean
+  project/cache, secrets, product API key auth, health checks, smoke sequence,
+  restarts, backups, and security checks without changing the core runtime
+  architecture.
 
 ## Current
 
@@ -110,11 +116,16 @@
   included.
 - The backend exposes minimal local-dev CORS only for localhost/127.0.0.1 Vite
   origins; production origin policy remains future deployment work.
+- Single-machine deployment preparation is documented, but no real production
+  service has been started and no deployment artifacts are generated or
+  committed.
 
 ## Deferred
 
 - Frontend production deployment, authentication UX, task list, and trusted DB
   browser beyond the Phase 1 local workbench.
+- Docker/systemd service implementation.
+- Nginx/HTTPS actual reverse proxy configuration.
 - Proof generation.
 - PostgreSQL and Alembic hardening.
 - pgvector and embedding retrieval.
@@ -122,8 +133,9 @@
 - Live Loogle external search smoke test.
 - Local Mathlib search.
 - Larger benchmark dataset beyond the checked-in smoke JSONL files.
-- Deployment hardening, managed secrets, multi-process rate limiting, and
+- Persistent/distributed rate limiting, structured logging, monitoring, and
   production observability.
+- Frontend production hosting automation.
 - Official OpenAI endpoint smoke test.
 - OAuth/full user accounts, billing, and distributed Redis/gateway rate
   limiting.
