@@ -9,10 +9,12 @@ __pycache__/
 .env.*
 *.env
 !.env.local.example
+!.env.production.example
 
 *.db
 *.sqlite
 *.sqlite3
+var/
 
 benchmarks/reports/
 

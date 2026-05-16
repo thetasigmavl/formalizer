@@ -1,0 +1,30 @@
+name: ai4math
+
+services:
+  ai4math-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    image: ai4math-api:local
+    env_file:
+      - ${AI4MATH_ENV_FILE:-.env.production.example}
+    environment:
+      AI4MATH_DATABASE_URL: sqlite:////data/ai4math.db
+      AI4MATH_LEAN_PROJECT_DIR: /lean-project
+    volumes:
+      - ${AI4MATH_DATA_DIR:-./var/data}:/data
+      - ${AI4MATH_LEAN_PROJECT_HOST_DIR:-./var/lean-project}:/lean-project
+    ports:
+      - "${AI4MATH_API_HOST_BIND:-127.0.0.1}:${AI4MATH_API_HOST_PORT:-8000}:8000"
+    restart: unless-stopped
+
+  ai4math-frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: ai4math-frontend:local
+    depends_on:
+      - ai4math-api
+    ports:
+      - "${AI4MATH_FRONTEND_HOST_BIND:-127.0.0.1}:${AI4MATH_FRONTEND_HOST_PORT:-8080}:80"
+    restart: unless-stopped

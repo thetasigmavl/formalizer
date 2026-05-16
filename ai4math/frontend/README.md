@@ -64,3 +64,10 @@ npm run build
 ```
 
 Generated `dist/` output and `node_modules/` are ignored by git.
+
+## Container Static Server
+
+`frontend/Dockerfile` builds the workbench and serves `dist/` with nginx on
+port 80. It does not include provider or product keys. In the current UI,
+operators set the API base URL and product API key through the workbench
+controls.

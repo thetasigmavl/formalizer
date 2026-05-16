@@ -226,9 +226,11 @@ For the current single-host MVP deployment shape, use
 `docs/single-machine-deployment.md`. It covers backend/frontend startup,
 SQLite paths and backups, Lean project/cache placement, server-side provider
 secrets, product API key access control, health checks, and smoke-test order.
-It is preparation documentation only; Docker, systemd, Nginx/HTTPS hardening,
-PostgreSQL/Alembic, persistent rate limiting, and production hosting automation
-remain deferred.
+Deployment Prep Phase 2 also includes Docker Compose templates:
+`Dockerfile.backend`, `frontend/Dockerfile`, `docker-compose.example.yml`, and
+`.env.production.example`. They are deployment skeletons only; real secrets,
+production service supervision, Nginx/HTTPS hardening, PostgreSQL/Alembic,
+persistent rate limiting, and hosting automation remain deferred.
 
 ## Server-Side OpenAI Key
 

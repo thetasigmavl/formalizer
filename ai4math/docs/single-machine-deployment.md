@@ -18,11 +18,12 @@ Included:
 - one prepared Lean/Lake/Mathlib project and cache
 - one built frontend bundle
 - product API key enforcement for protected backend endpoints
+- Docker Compose skeleton for backend and frontend containers
 - optional reverse proxy or static frontend hosting
 
 Deferred:
 
-- Docker and systemd service files
+- systemd service files
 - Nginx/HTTPS production configuration
 - PostgreSQL, Alembic migrations, pgvector, and embeddings
 - distributed or persistent rate limiting
@@ -49,6 +50,7 @@ Use paths outside the repository for runtime state and secrets:
 ```text
 /opt/ai4math/app/                 checked-out application code
 /etc/ai4math/ai4math.env          secret environment file, chmod 600, ignored by git
+/opt/ai4math/app/.env.production  compose secret env file, chmod 600, ignored by git
 /var/lib/ai4math/ai4math.db       SQLite database file
 /var/lib/ai4math/lean-project/    Lean/Lake/Mathlib project and .lake cache
 /opt/ai4math/app/frontend/dist/   frontend build output
@@ -110,6 +112,10 @@ Key separation:
   `AI4MATH_API_KEYS`; otherwise startup configuration fails.
 - Keep `AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false` unless deliberately testing
   Loogle. The trusted DB retriever still works while this is disabled.
+
+For Docker Compose, copy `.env.production.example` to `.env.production` on the
+deployment host and fill the same placeholders there. The real
+`.env.production` file is ignored by git and must not be committed or printed.
 
 ## Backend Install
 
@@ -175,6 +181,109 @@ proxy or static host. A later deployment phase should add concrete Nginx/HTTPS
 or equivalent configuration. The backend already allows local Vite/preview
 origins for development; production CORS/origin policy remains deployment work.
 
+## Docker Compose Skeleton
+
+Deployment Prep Phase 2 adds these container files:
+
+```text
+Dockerfile.backend              backend Python + Uvicorn image
+frontend/Dockerfile             frontend build + nginx static image
+frontend/nginx.conf             static workbench server
+docker-compose.example.yml      single-machine compose skeleton
+.env.production.example         production environment template
+```
+
+The backend image installs Python dependencies and an elan-managed Lean/Lake
+toolchain launcher. It does not download or bake Mathlib cache artifacts. The
+prepared Lean project and cache are mounted into the container and selected
+with `AI4MATH_LEAN_PROJECT_DIR`.
+
+Prepare local runtime directories:
+
+```bash
+cd /opt/ai4math/app
+mkdir -p var/data var/lean-project
+```
+
+Prepare `var/lean-project` as a real Lake project with Mathlib dependencies and
+cache before running live `/formalize` smoke. The checker writes temporary
+candidate files under `.ai4math_tmp` inside that project, so the mount must be
+writable by the API container.
+
+Create the compose env file from the checked-in template:
+
+```bash
+cp .env.production.example .env.production
+chmod 600 .env.production
+```
+
+Edit `.env.production` on the deployment host only. Fill the server-side
+provider key and product API keys with real values there. Do not commit or
+print the real file.
+
+The compose file defaults to `.env.production.example` so operators can render
+safe placeholder config without a secret file. For any real container start,
+set `AI4MATH_ENV_FILE=.env.production` explicitly.
+
+Build images:
+
+```bash
+docker compose -f docker-compose.example.yml build
+```
+
+Start containers:
+
+```bash
+AI4MATH_ENV_FILE=.env.production \
+docker compose -f docker-compose.example.yml up -d
+```
+
+Default published ports:
+
+```text
+API:      http://127.0.0.1:8000
+Frontend: http://127.0.0.1:8080
+```
+
+Override host paths or ports without editing the compose file:
+
+```bash
+AI4MATH_ENV_FILE=.env.production \
+AI4MATH_DATA_DIR=/var/lib/ai4math/data \
+AI4MATH_LEAN_PROJECT_HOST_DIR=/var/lib/ai4math/lean-project \
+AI4MATH_API_HOST_BIND=127.0.0.1 \
+AI4MATH_API_HOST_PORT=8000 \
+AI4MATH_FRONTEND_HOST_BIND=127.0.0.1 \
+AI4MATH_FRONTEND_HOST_PORT=8080 \
+docker compose -f docker-compose.example.yml up -d
+```
+
+The frontend image serves the existing workbench. It does not contain provider
+or product keys. Operators can use the UI API base URL field to point at the
+API endpoint; building a public API URL into the frontend remains optional and
+must never include a key.
+
+Safe config rendering with the example env file:
+
+```bash
+AI4MATH_ENV_FILE=.env.production.example \
+docker compose --env-file .env.production.example \
+  -f docker-compose.example.yml config
+```
+
+Do not run `docker compose config` against a real secret env file in logs or
+chat, because Compose may render environment values.
+
+Useful container commands:
+
+```bash
+docker compose -f docker-compose.example.yml ps
+docker compose -f docker-compose.example.yml logs ai4math-api
+docker compose -f docker-compose.example.yml logs ai4math-frontend
+docker compose -f docker-compose.example.yml restart ai4math-api
+docker compose -f docker-compose.example.yml down
+```
+
 ## Health Check
 
 With the backend running:
@@ -187,6 +296,18 @@ Expected:
 
 ```json
 {"status":"ok"}
+```
+
+With the compose frontend running:
+
+```bash
+curl -s http://127.0.0.1:8080/health
+```
+
+Expected:
+
+```text
+ok
 ```
 
 `/health` is public and must not reveal provider keys, product API keys, base
@@ -289,6 +410,8 @@ unset AI4MATH_PRODUCT_KEY_FOR_SMOKE
 - Stop a foreground Uvicorn process with `Ctrl+C`.
 - Restart the backend after changing `/etc/ai4math/ai4math.env`; running
   processes do not automatically reload environment variables.
+- For Compose, restart after changing `.env.production` using the same
+  `AI4MATH_ENV_FILE=.env.production` prefix as startup.
 - If the Lean project or Mathlib cache changes, run a direct
   `lake env lean Candidate.lean` smoke from the Lean project before blaming the
   backend.
@@ -305,6 +428,12 @@ When the backend is stopped:
 ```bash
 cp /var/lib/ai4math/ai4math.db \
   /var/lib/ai4math/backups/ai4math-YYYYMMDD-HHMMSS.db
+```
+
+For the default Compose layout, the SQLite file is:
+
+```text
+./var/data/ai4math.db
 ```
 
 When the backend may be running, use SQLite's online backup command if

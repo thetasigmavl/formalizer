@@ -78,6 +78,13 @@
   project/cache, secrets, product API key auth, health checks, smoke sequence,
   restarts, backups, and security checks without changing the core runtime
   architecture.
+- Deployment Prep Phase 2: Docker Compose deployment skeleton and production
+  environment template. The repo now includes backend and frontend Dockerfiles,
+  `docker-compose.example.yml`, `.env.production.example`, Docker ignore rules,
+  and runbook updates for single-machine container startup, mounted SQLite data,
+  writable Lean project/cache, static frontend serving, logs, restarts, and
+  backups. No real deployment, live provider call, live Loogle call, database
+  migration, or proof generation is included.
 
 ## Current
 
@@ -117,14 +124,14 @@
 - The backend exposes minimal local-dev CORS only for localhost/127.0.0.1 Vite
   origins; production origin policy remains future deployment work.
 - Single-machine deployment preparation is documented, but no real production
-  service has been started and no deployment artifacts are generated or
-  committed.
+  service has been started. Docker Compose files are templates; generated
+  runtime artifacts and real secret env files remain uncommitted.
 
 ## Deferred
 
 - Frontend production deployment, authentication UX, task list, and trusted DB
   browser beyond the Phase 1 local workbench.
-- Docker/systemd service implementation.
+- Systemd service implementation.
 - Nginx/HTTPS actual reverse proxy configuration.
 - Proof generation.
 - PostgreSQL and Alembic hardening.
