@@ -89,11 +89,25 @@ AI4Math backend access key, not an OpenAI key, and no real key should be
 committed. The backend allows CORS only for local Vite/preview origins:
 `localhost` and `127.0.0.1` on ports `5173` and `4173`.
 
-The workbench supports local smoke review of backend status, product API key
-input, formalization result summaries, normalized intent interpretation notes,
-retrieval evidence, Lean candidate detail, validation reports, and human
-accept/reject controls. It does not call OpenAI directly and accepts trusted DB
-writes only through the backend review accept endpoint.
+The workbench supports local smoke review of backend status, formalization
+result summaries, normalized intent interpretation notes, retrieval evidence,
+Lean candidate detail, validation reports, and human accept/reject controls in
+controlled mode. It does not call OpenAI directly and accepts trusted DB writes
+only through the backend review accept endpoint.
+
+For public website builds where users should only enter a math problem and
+click Formalize, build the frontend with:
+
+```bash
+cd frontend
+VITE_AI4MATH_PUBLIC_MODE=true npm run build
+```
+
+Public frontend mode hides the product API key field, does not read or store a
+saved product API key, and does not send `X-AI4Math-API-Key`. The backend must
+then be configured with `AI4MATH_REQUIRE_API_KEY=false` and rate limiting
+enabled. `OPENAI_API_KEY` remains server-side only and must never be passed to
+the frontend.
 
 Frontend build check:
 
@@ -225,7 +239,7 @@ frontend, proof generation, or a real Lean cache, follow
 For the current single-host MVP deployment shape, use
 `docs/single-machine-deployment.md`. It covers backend/frontend startup,
 SQLite paths and backups, Lean project/cache placement, server-side provider
-secrets, product API key access control, health checks, and smoke-test order.
+secrets, public/controlled access modes, health checks, and smoke-test order.
 Deployment Prep Phase 2 also includes Docker Compose templates:
 `Dockerfile.backend`, `frontend/Dockerfile`, `docker-compose.example.yml`, and
 `.env.production.example`. They are deployment skeletons only; real secrets,
@@ -248,12 +262,25 @@ AI4Math API without providing their own OpenAI key. For local setup and live
 smoke-test guidance, use `.env.local.example` and
 `docs/server-side-openai-key.md`. Do not commit `.env.local` or real keys.
 
-## Product API Access Control
+## Public And Controlled Access Modes
 
-For local development and tests, product API key enforcement is disabled by
-default. Before exposing the backend to real users, enable AI4Math product API
-keys so callers do not need an OpenAI key but still need authorization to spend
-your backend's server-side LLM budget:
+For a public website, users do not enter a product API key. Keep the provider
+key server-side and enable rate limiting:
+
+```bash
+export AI4MATH_REQUIRE_API_KEY=false
+export AI4MATH_RATE_LIMIT_ENABLED=true
+export AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE=30
+export AI4MATH_RATE_LIMIT_BURST=30
+```
+
+In this mode the in-memory limiter uses the client host/IP as the bucket
+identity. Multi-instance deployments still need a gateway, reverse proxy, or
+Redis-backed limiter.
+
+For controlled/internal deployments, require AI4Math product API keys so
+callers still do not need an OpenAI key but must be authorized to spend your
+backend's server-side LLM budget:
 
 ```bash
 export AI4MATH_REQUIRE_API_KEY=true
@@ -268,7 +295,7 @@ one comma-separated product API key or startup configuration fails. These keys
 are for end users calling the AI4Math backend; they are separate from
 `OPENAI_API_KEY`, which remains only in the backend environment.
 
-Protected API calls must include:
+Controlled-mode protected API calls must include:
 
 ```bash
 curl -s http://127.0.0.1:8000/formalize \

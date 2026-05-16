@@ -92,6 +92,10 @@ button:disabled {
   align-items: end;
 }
 
+.connection-panel.public-mode {
+  grid-template-columns: auto 38px minmax(220px, 1fr);
+}
+
 .compact-field,
 .stacked-field {
   display: grid;
@@ -133,7 +137,7 @@ button:disabled {
 
 .key-input-row {
   display: grid;
-  grid-template-columns: 22px 1fr auto;
+  grid-template-columns: 1fr auto;
   gap: 8px;
   align-items: center;
   border: 1px solid #c9d3e2;
@@ -742,6 +746,10 @@ code {
 
   .connection-panel {
     grid-template-columns: auto 38px 1fr 1fr;
+  }
+
+  .connection-panel.public-mode {
+    grid-template-columns: auto 38px 1fr;
   }
 
   .workspace {

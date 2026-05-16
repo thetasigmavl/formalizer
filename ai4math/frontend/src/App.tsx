@@ -6,7 +6,6 @@ import {
   Copy,
   Database,
   FileText,
-  KeyRound,
   Loader2,
   Play,
   RefreshCw,
@@ -34,6 +33,7 @@ import {
 
 const DEFAULT_API_BASE_URL =
   import.meta.env.VITE_AI4MATH_API_BASE_URL || "http://127.0.0.1:8000";
+const PUBLIC_MODE = envFlag(import.meta.env.VITE_AI4MATH_PUBLIC_MODE);
 
 const STORAGE_BASE_URL = "ai4math.api_base_url";
 const STORAGE_PRODUCT_KEY = "ai4math.product_api_key";
@@ -58,7 +58,9 @@ function App() {
     STORAGE_BASE_URL,
     DEFAULT_API_BASE_URL
   );
-  const [productApiKey, setProductApiKey] = useStoredString(STORAGE_PRODUCT_KEY, "");
+  const [productApiKey, setProductApiKey] = useStoredString(STORAGE_PRODUCT_KEY, "", {
+    persist: !PUBLIC_MODE
+  });
   const [reviewerId, setReviewerId] = useStoredString(STORAGE_REVIEWER, "local-reviewer");
 
   const [health, setHealth] = useState<HealthState>({
@@ -69,7 +71,7 @@ function App() {
     "The sum of the first n odd numbers is n squared."
   );
   const [languageHint, setLanguageHint] = useState("");
-  const [domainHint, setDomainHint] = useState("number_theory");
+  const [domainHint, setDomainHint] = useState(PUBLIC_MODE ? "" : "number_theory");
   const [maxCandidates, setMaxCandidates] = useState(1);
 
   const [task, setTask] = useState<FormalizationTask | null>(null);
@@ -86,7 +88,10 @@ function App() {
   const [reviewError, setReviewError] = useState<AppError | null>(null);
 
   const apiConfig = useMemo<ApiConfig>(
-    () => ({ baseUrl: apiBaseUrl, productApiKey }),
+    () => ({
+      baseUrl: apiBaseUrl,
+      productApiKey: PUBLIC_MODE ? undefined : productApiKey
+    }),
     [apiBaseUrl, productApiKey]
   );
 
@@ -144,9 +149,9 @@ function App() {
     try {
       const response = await formalize(apiConfig, {
         problem: trimmedProblem,
-        language_hint: languageHint || null,
-        domain_hint: domainHint || null,
-        max_candidates: clampMaxCandidates(maxCandidates)
+        language_hint: PUBLIC_MODE ? null : languageHint || null,
+        domain_hint: PUBLIC_MODE ? null : domainHint || null,
+        max_candidates: PUBLIC_MODE ? 1 : clampMaxCandidates(maxCandidates)
       });
       setTask(response);
       const nextCandidateId =
@@ -252,11 +257,11 @@ function App() {
           <ShieldCheck aria-hidden="true" />
           <div>
             <h1>AI4Math</h1>
-            <span>Formalization workbench</span>
+            <span>{PUBLIC_MODE ? "Public theorem formalizer" : "Formalization workbench"}</span>
           </div>
         </div>
 
-        <div className="connection-panel">
+        <div className={PUBLIC_MODE ? "connection-panel public-mode" : "connection-panel"}>
           <StatusPill state={health.state} label="Backend" value={health.message} />
           <button
             className="icon-button"
@@ -275,28 +280,29 @@ function App() {
               placeholder="http://127.0.0.1:8000"
             />
           </label>
-          <label className="compact-field key-field">
-            <span>Product API key</span>
-            <div className="key-input-row">
-              <KeyRound aria-hidden="true" />
-              <input
-                type="password"
-                value={productApiKey}
-                onChange={(event) => setProductApiKey(event.target.value)}
-                placeholder="Optional"
-                autoComplete="off"
-              />
-              {productApiKey ? (
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => setProductApiKey("")}
-                >
-                  Clear
-                </button>
-              ) : null}
-            </div>
-          </label>
+          {!PUBLIC_MODE ? (
+            <label className="compact-field key-field">
+              <span>Product API key</span>
+              <div className="key-input-row">
+                <input
+                  type="password"
+                  value={productApiKey}
+                  onChange={(event) => setProductApiKey(event.target.value)}
+                  placeholder="Optional"
+                  autoComplete="off"
+                />
+                {productApiKey ? (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => setProductApiKey("")}
+                  >
+                    Clear
+                  </button>
+                ) : null}
+              </div>
+            </label>
+          ) : null}
         </div>
       </header>
 
@@ -316,41 +322,43 @@ function App() {
               />
             </label>
 
-            <div className="form-grid">
-              <label className="stacked-field">
-                <span>Language</span>
-                <select
-                  value={languageHint}
-                  onChange={(event) => setLanguageHint(event.target.value)}
-                >
-                  <option value="">Auto</option>
-                  <option value="en">English</option>
-                  <option value="zh">Chinese</option>
-                </select>
-              </label>
-              <label className="stacked-field">
-                <span>Domain</span>
-                <select
-                  value={domainHint}
-                  onChange={(event) => setDomainHint(event.target.value)}
-                  title={domainHint || "Auto"}
-                >
-                  <option value="">Auto</option>
-                  <option value="number_theory">Number theory</option>
-                  <option value="group_theory">Group theory</option>
-                </select>
-              </label>
-              <label className="stacked-field">
-                <span>Max candidates</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={maxCandidates}
-                  onChange={(event) => setMaxCandidates(Number(event.target.value))}
-                />
-              </label>
-            </div>
+            {!PUBLIC_MODE ? (
+              <div className="form-grid">
+                <label className="stacked-field">
+                  <span>Language</span>
+                  <select
+                    value={languageHint}
+                    onChange={(event) => setLanguageHint(event.target.value)}
+                  >
+                    <option value="">Auto</option>
+                    <option value="en">English</option>
+                    <option value="zh">Chinese</option>
+                  </select>
+                </label>
+                <label className="stacked-field">
+                  <span>Domain</span>
+                  <select
+                    value={domainHint}
+                    onChange={(event) => setDomainHint(event.target.value)}
+                    title={domainHint || "Auto"}
+                  >
+                    <option value="">Auto</option>
+                    <option value="number_theory">Number theory</option>
+                    <option value="group_theory">Group theory</option>
+                  </select>
+                </label>
+                <label className="stacked-field">
+                  <span>Max candidates</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={maxCandidates}
+                    onChange={(event) => setMaxCandidates(Number(event.target.value))}
+                  />
+                </label>
+              </div>
+            ) : null}
 
             <button className="primary-button" type="submit" disabled={requestState === "loading"}>
               {requestState === "loading" ? (
@@ -477,6 +485,7 @@ function App() {
             loadingAction={reviewAction}
             response={reviewResponse}
             error={reviewError}
+            publicMode={PUBLIC_MODE}
           />
         </section>
       </main>
@@ -806,7 +815,8 @@ function ReviewPanel({
   onReject,
   loadingAction,
   response,
-  error
+  error,
+  publicMode
 }: {
   selectedCandidate: Candidate | null;
   reviewerId: string;
@@ -820,7 +830,27 @@ function ReviewPanel({
   loadingAction: "accept" | "reject" | null;
   response: ReviewResponse | null;
   error: AppError | null;
+  publicMode: boolean;
 }) {
+  if (publicMode) {
+    return (
+      <div className="review-content">
+        {selectedCandidate ? (
+          <p className="selected-line">
+            Selected <strong>{selectedCandidate.theorem_name}</strong>{" "}
+            <code>{shortId(selectedCandidate.candidate_id)}</code>
+          </p>
+        ) : (
+          <EmptyState title="No candidate selected" body="Select a candidate to inspect." />
+        )}
+        <p className="section-note">
+          Operator review controls are hidden in public mode. Trusted writes
+          still require the backend human review accept path.
+        </p>
+      </div>
+    );
+  }
+
   const canReview = Boolean(selectedCandidate);
   const isLoading = loadingAction !== null;
   const canAccept = canReview && reviewerId.trim().length > 0 && !isLoading;
@@ -1050,9 +1080,11 @@ function EmptyState({
 function ErrorNotice({ error }: { error: AppError }) {
   let hint: string | null = null;
   if (error.status === 401 || error.status === 403) {
-    hint = "Check the product API key for protected backend endpoints.";
+    hint = PUBLIC_MODE
+      ? "The server is configured to require a product API key. Public deployments should set AI4MATH_REQUIRE_API_KEY=false."
+      : "Check the product API key for protected backend endpoints.";
   } else if (error.status === 429) {
-    hint = `Rate limit exceeded${error.retryAfter ? `; retry after ${error.retryAfter}s` : ""}.`;
+    hint = `Rate limit exceeded${error.retryAfter ? `; retry after ${error.retryAfter}s` : ""}. Try again later.`;
   }
 
   return (
@@ -1163,8 +1195,16 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-function useStoredString(key: string, fallback: string) {
+function useStoredString(
+  key: string,
+  fallback: string,
+  options: { persist?: boolean } = {}
+) {
+  const persist = options.persist ?? true;
   const [value, setValue] = useState(() => {
+    if (!persist) {
+      return fallback;
+    }
     try {
       return window.localStorage.getItem(key) ?? fallback;
     } catch {
@@ -1174,6 +1214,9 @@ function useStoredString(key: string, fallback: string) {
 
   const update = (nextValue: string) => {
     setValue(nextValue);
+    if (!persist) {
+      return;
+    }
     try {
       if (nextValue) {
         window.localStorage.setItem(key, nextValue);
@@ -1186,6 +1229,10 @@ function useStoredString(key: string, fallback: string) {
   };
 
   return [value, update] as const;
+}
+
+function envFlag(value: unknown): boolean {
+  return ["1", "true", "yes", "on"].includes(String(value ?? "").trim().toLowerCase());
 }
 
 function toAppError(error: unknown): AppError {

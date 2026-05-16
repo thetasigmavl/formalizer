@@ -91,6 +91,11 @@
   prepares backend + frontend + SQLite MVP + mounted Lean project/cache
   deployment without connecting to a VPS, touching real keys, running live
   OpenAI/Loogle calls, or changing runtime trust boundaries.
+- Public Website Mode Phase 1: frontend public mode and deployment guidance.
+  `VITE_AI4MATH_PUBLIC_MODE=true` builds a public workbench where users submit
+  only a math problem and no product API key is read, stored, or sent. Backend
+  public mode uses `AI4MATH_REQUIRE_API_KEY=false` with rate limiting by client
+  host/IP; controlled/internal mode with product API keys remains available.
 
 ## Current
 
@@ -121,8 +126,9 @@
   `docs/product-deployment-safety.md`. Deployment-managed secret provisioning
   and production hardening remain deferred.
 - Frontend local development uses the backend API directly at
-  `http://127.0.0.1:8000` by default. Product API keys are user-entered
-  AI4Math backend keys and are never server-side OpenAI keys.
+  `http://127.0.0.1:8000` by default. Public mode hides product API key input;
+  controlled/internal mode uses user-entered AI4Math product keys, never
+  server-side OpenAI keys.
 - Frontend live local smoke for Phase 1/1.5 has passed; Phase 1.6 is limited
   to UI polish and status documentation. No frontend production deployment,
   proof generation, provider change, Lean checker change, or schema change is
@@ -136,6 +142,11 @@
   real VPS connection or deployment has been performed. Docker Compose real
   smoke remains deferred until a Docker-capable host is available, and no real
   keys have been read, written, or printed.
+- Public website deployment should keep `OPENAI_API_KEY` only in the
+  server-side environment, build the frontend with
+  `VITE_AI4MATH_PUBLIC_MODE=true`, set `AI4MATH_REQUIRE_API_KEY=false`, and
+  keep `AI4MATH_RATE_LIMIT_ENABLED=true`. Controlled/internal deployments can
+  still set `AI4MATH_REQUIRE_API_KEY=true` and provide `AI4MATH_API_KEYS`.
 
 ## Deferred
 

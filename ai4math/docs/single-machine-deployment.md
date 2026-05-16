@@ -3,8 +3,9 @@
 This runbook prepares the current full-stack MVP for one-machine operation. It
 is not a high-availability, clustered, containerized, or managed production
 architecture. It keeps the existing FastAPI backend, Vite-built frontend,
-SQLite persistence, server-side OpenAI/OpenAI-compatible provider key, product
-API key access control, and local Lean/Lake/Mathlib checker.
+SQLite persistence, server-side OpenAI/OpenAI-compatible provider key, public
+rate limiting or controlled product API key access, and local Lean/Lake/Mathlib
+checker.
 
 Do not paste real secrets into this file, commit secret files, or use this
 runbook to run automated live OpenAI or Loogle smoke tests.
@@ -17,7 +18,8 @@ Included:
 - one SQLite database file
 - one prepared Lean/Lake/Mathlib project and cache
 - one built frontend bundle
-- product API key enforcement for protected backend endpoints
+- public website mode without user-entered product API keys
+- controlled/internal product API key enforcement when enabled
 - Docker Compose skeleton for backend and frontend containers
 - optional reverse proxy or static frontend hosting
 
@@ -40,7 +42,7 @@ Deferred:
   On WSL, prefer a path such as `/srv/ai4math/lean-project` or
   `$HOME/ai4math-lean-project` instead of `/mnt/c` or `/mnt/d`.
 - A backend-owned OpenAI or OpenAI-compatible provider key.
-- One or more AI4Math product API keys for clients and the frontend.
+- One or more AI4Math product API keys for controlled/internal mode.
 - Optional: a reverse proxy or static host for the built frontend.
 
 ## Directory Layout
@@ -77,7 +79,7 @@ Example shape, with placeholders only:
 ```dotenv
 AI4MATH_LLM_PROVIDER=openai
 OPENAI_API_KEY=replace-with-server-side-provider-key
-AI4MATH_OPENAI_BASE_URL=
+AI4MATH_OPENAI_BASE_URL=https://provider.example/v1
 AI4MATH_OPENAI_MODEL=gpt-5.5
 AI4MATH_OPENAI_ORG_ID=
 AI4MATH_OPENAI_PROJECT_ID=
@@ -89,8 +91,8 @@ AI4MATH_DATABASE_URL=sqlite:////var/lib/ai4math/ai4math.db
 AI4MATH_LEAN_PROJECT_DIR=/var/lib/ai4math/lean-project
 AI4MATH_LEAN_TIMEOUT_SECONDS=180
 
-AI4MATH_REQUIRE_API_KEY=true
-AI4MATH_API_KEYS=replace-with-product-api-key
+AI4MATH_REQUIRE_API_KEY=false
+AI4MATH_API_KEYS=
 AI4MATH_RATE_LIMIT_ENABLED=true
 AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE=30
 AI4MATH_RATE_LIMIT_BURST=30
@@ -106,10 +108,11 @@ Key separation:
 
 - `OPENAI_API_KEY` is the backend/server-side provider key. It never goes to
   browsers or API clients.
-- `AI4MATH_API_KEYS` are AI4Math product API keys for clients and the frontend.
-  They are not OpenAI keys.
-- `AI4MATH_REQUIRE_API_KEY=true` must be paired with non-empty
-  `AI4MATH_API_KEYS`; otherwise startup configuration fails.
+- Public website mode uses `AI4MATH_REQUIRE_API_KEY=false` and rate limiting by
+  client host/IP. The frontend does not need or send a product API key.
+- Controlled/internal mode uses `AI4MATH_REQUIRE_API_KEY=true` and non-empty
+  `AI4MATH_API_KEYS`; otherwise startup configuration fails. Product keys are
+  not OpenAI keys.
 - Keep `AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false` unless deliberately testing
   Loogle. The trusted DB retriever still works while this is disabled.
 
@@ -143,9 +146,9 @@ cd /opt/ai4math/app
 ```
 
 Bind to `127.0.0.1` when a reverse proxy is in front. Bind to a private
-interface only if the host firewall and product API key enforcement are in
-place. This runbook does not add systemd or process supervision; restart
-manually or add supervised service files in a later deployment phase.
+interface only if the host firewall and the chosen public/controlled access
+mode are configured. This runbook does not add systemd or process supervision;
+restart manually or add supervised service files in a later deployment phase.
 
 ## Frontend Build
 
@@ -218,7 +221,7 @@ chmod 600 .env.production
 ```
 
 Edit `.env.production` on the deployment host only. Fill the server-side
-provider key and product API keys with real values there. Do not commit or
+provider key and any controlled-mode product API keys there. Do not commit or
 print the real file.
 
 The compose file defaults to `.env.production.example` so operators can render
@@ -228,14 +231,17 @@ set `AI4MATH_ENV_FILE=.env.production` explicitly.
 Build images:
 
 ```bash
-docker compose -f docker-compose.example.yml build
+AI4MATH_ENV_FILE=.env.production \
+docker compose --env-file .env.production \
+  -f docker-compose.example.yml build
 ```
 
 Start containers:
 
 ```bash
 AI4MATH_ENV_FILE=.env.production \
-docker compose -f docker-compose.example.yml up -d
+docker compose --env-file .env.production \
+  -f docker-compose.example.yml up -d
 ```
 
 Default published ports:
@@ -255,13 +261,16 @@ AI4MATH_API_HOST_BIND=127.0.0.1 \
 AI4MATH_API_HOST_PORT=8000 \
 AI4MATH_FRONTEND_HOST_BIND=127.0.0.1 \
 AI4MATH_FRONTEND_HOST_PORT=8080 \
-docker compose -f docker-compose.example.yml up -d
+docker compose --env-file .env.production \
+  -f docker-compose.example.yml up -d
 ```
 
 The frontend image serves the existing workbench. It does not contain provider
-or product keys. Operators can use the UI API base URL field to point at the
-API endpoint; building a public API URL into the frontend remains optional and
-must never include a key.
+or product keys. Build with `VITE_AI4MATH_PUBLIC_MODE=true` for public website
+mode where users only enter math problems. Build with
+`VITE_AI4MATH_PUBLIC_MODE=false` for controlled/internal mode where the product
+API key field remains available. A public API URL may be built into the
+frontend with `VITE_AI4MATH_API_BASE_URL`, but it must never include a key.
 
 Safe config rendering with the example env file:
 
@@ -318,7 +327,8 @@ URLs, database paths, or Lean paths.
 Use placeholders only. Do not paste real keys into terminal history in shared
 environments.
 
-Set a shell variable for the product API key in your private operator shell:
+For controlled/internal mode only, set a shell variable for the product API key
+in your private operator shell:
 
 ```bash
 export AI4MATH_PRODUCT_KEY_FOR_SMOKE="replace-with-product-api-key"
@@ -330,7 +340,22 @@ export AI4MATH_PRODUCT_KEY_FOR_SMOKE="replace-with-product-api-key"
 curl -s http://127.0.0.1:8000/health
 ```
 
-2. Formalize with product API key:
+2. Formalize.
+
+Public mode omits the product API key header:
+
+```bash
+curl -s http://127.0.0.1:8000/formalize \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "problem": "The sum of the first n odd numbers is n squared.",
+    "language_hint": "en",
+    "domain_hint": "number_theory",
+    "max_candidates": 1
+  }'
+```
+
+Controlled/internal mode includes the product API key header:
 
 ```bash
 curl -s http://127.0.0.1:8000/formalize \
@@ -357,7 +382,7 @@ If Lean returns `TIMEOUT`, `SYNTAX_ERROR`, or another failed classification,
 the smoke failed. Fix the Lean project/cache or theorem generation issue; do
 not treat it as pass.
 
-3. Human accept:
+3. Human accept, controlled/operator smoke only:
 
 ```bash
 curl -s http://127.0.0.1:8000/review/<candidate_id>/accept \
@@ -382,7 +407,8 @@ Only this review accept path writes `accepted_formalizations`.
 4. Trusted retrieval:
 
 Run a similar formalization request again with external retrieval still
-disabled:
+disabled. In public mode, omit the product API key header; in controlled mode,
+include it as shown:
 
 ```bash
 curl -s http://127.0.0.1:8000/formalize \
@@ -452,8 +478,10 @@ trusted formalizations.
 
 - `OPENAI_API_KEY` is present only in deployment-managed backend environment.
 - `AI4MATH_API_KEYS` are product API keys, not OpenAI keys.
-- `AI4MATH_REQUIRE_API_KEY=true` before exposing protected endpoints.
-- `AI4MATH_RATE_LIMIT_ENABLED=true` for the single-process MVP guard.
+- Public website mode uses `AI4MATH_REQUIRE_API_KEY=false` and
+  `AI4MATH_RATE_LIMIT_ENABLED=true`.
+- Controlled/internal mode uses `AI4MATH_REQUIRE_API_KEY=true` with non-empty
+  `AI4MATH_API_KEYS`.
 - External retrieval remains disabled unless deliberately tested.
 - `/health` remains the only public unauthenticated endpoint.
 - The frontend build does not contain secrets.

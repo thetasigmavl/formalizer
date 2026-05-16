@@ -276,9 +276,12 @@ smoke file are documented in `docs/lean-live-checker-setup.md`.
 ## Product/User Behavior
 
 - End users call `/formalize` without providing an OpenAI key.
-- Before real user exposure, enable `AI4MATH_REQUIRE_API_KEY=true` and provide
-  comma-separated product API keys in `AI4MATH_API_KEYS`.
-- Protected requests then use `X-AI4Math-API-Key`; these product keys are not
+- Public website deployments can set `AI4MATH_REQUIRE_API_KEY=false` so users
+  submit only a math problem. In that mode, enable
+  `AI4MATH_RATE_LIMIT_ENABLED=true`; the MVP limiter buckets by client host/IP.
+- Controlled/internal deployments set `AI4MATH_REQUIRE_API_KEY=true` and
+  provide comma-separated product API keys in `AI4MATH_API_KEYS`.
+- Controlled requests then use `X-AI4Math-API-Key`; these product keys are not
   OpenAI keys and should not be stored in responses, logs, database rows, or
   reports.
 - `AI4MATH_RATE_LIMIT_ENABLED=true` enables MVP in-memory rate limiting by

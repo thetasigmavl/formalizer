@@ -2,12 +2,13 @@
 set -euo pipefail
 
 # Example localhost smoke for the VPS Compose deployment.
-# This checks health, frontend static serving, and product API key auth using
-# a non-mutating candidate lookup. It does not call /formalize, OpenAI, Lean,
-# or Loogle.
+# This checks health, frontend static serving, and public/controlled auth
+# behavior using a non-mutating candidate lookup. It does not call /formalize,
+# OpenAI, Lean, or Loogle.
 
 api_base="${AI4MATH_API_BASE_URL:-http://127.0.0.1:8000}"
 frontend_base="${AI4MATH_FRONTEND_BASE_URL:-http://127.0.0.1:8080}"
+expect_public_mode="${AI4MATH_EXPECT_PUBLIC_MODE:-true}"
 fake_candidate_id="00000000-0000-0000-0000-000000000000"
 tmp_body="$(mktemp)"
 
@@ -53,7 +54,11 @@ expect_not_code() {
 expect_code "backend-health" 200 "$api_base/health"
 expect_code "frontend-root" 200 "$frontend_base/"
 
-expect_code "protected-no-key" 401 "$api_base/candidates/$fake_candidate_id"
+if [[ "$expect_public_mode" == "true" ]]; then
+  expect_not_code "public-no-key" 401 "$api_base/candidates/$fake_candidate_id"
+else
+  expect_code "controlled-no-key" 401 "$api_base/candidates/$fake_candidate_id"
+fi
 
 if [[ -n "${AI4MATH_PRODUCT_KEY_FOR_SMOKE:-}" ]]; then
   expect_not_code "protected-with-product-key" 401 \

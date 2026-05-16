@@ -28,12 +28,36 @@ Vite dev URL: http://127.0.0.1:5173
 ```
 
 The workbench can be used for local live smoke of backend online status,
-product API key input, formalization results, normalized intent interpretation
-notes, retrieval evidence, candidate detail, validation summary, and human
-accept/reject review controls. Do not enter real keys unless you are running a
-deliberate local protected-backend smoke; never commit keys.
+formalization results, normalized intent interpretation notes, retrieval
+evidence, candidate detail, validation summary, and human accept/reject review
+controls. Do not enter real keys unless you are running a deliberate local
+protected-backend smoke; never commit keys.
 
-## Product API Key
+## Public Mode
+
+Build public website mode when users should submit problems without entering a
+product API key:
+
+```bash
+VITE_AI4MATH_PUBLIC_MODE=true npm run build
+```
+
+Public mode hides the product API key field, does not read or write the stored
+product key value from browser `localStorage`, and does not send
+`X-AI4Math-API-Key`. The backend must use server-side provider credentials and
+should be configured with:
+
+```text
+AI4MATH_REQUIRE_API_KEY=false
+AI4MATH_RATE_LIMIT_ENABLED=true
+```
+
+If public mode receives `401`, the backend is still configured to require a
+product API key. If it receives `429`, the public rate limit was exceeded.
+Never expose `OPENAI_API_KEY`, `AI4MATH_API_KEYS`, or provider credentials
+through frontend env variables.
+
+## Controlled Mode Product API Key
 
 If the backend has `AI4MATH_REQUIRE_API_KEY=true`, enter the AI4Math product
 API key in the UI. This key is for calling the AI4Math backend. It is not
@@ -56,6 +80,7 @@ The frontend calls the existing backend API:
 
 It does not generate proofs, does not bypass Lean checking, and does not write
 trusted data except through the backend human review accept endpoint.
+Public mode hides reviewer controls; controlled mode keeps them available.
 
 ## Build
 
@@ -68,6 +93,7 @@ Generated `dist/` output and `node_modules/` are ignored by git.
 ## Container Static Server
 
 `frontend/Dockerfile` builds the workbench and serves `dist/` with nginx on
-port 80. It does not include provider or product keys. In the current UI,
-operators set the API base URL and product API key through the workbench
-controls.
+port 80. It does not include provider or product keys. Public mode is selected
+at build time through the non-secret build arg
+`VITE_AI4MATH_PUBLIC_MODE=true`; controlled mode leaves it false and keeps the
+product API key input available.

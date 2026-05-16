@@ -1,25 +1,56 @@
 # Product Deployment Safety
 
-Productization Phase A adds the minimum access-control layer needed before the
-AI4Math backend is exposed to real users. It protects the server-side LLM key
-and reduces accidental or abusive API cost, without adding accounts, billing,
-OAuth, Redis, or frontend work.
+Productization Phase A adds the minimum access-control and rate-limit layer
+needed before the AI4Math backend is exposed to real users. It protects the
+server-side LLM key and reduces accidental or abusive API cost, without adding
+accounts, billing, OAuth, Redis, or distributed rate limiting.
 
 ## Key Model
 
 - End users do not provide `OPENAI_API_KEY`.
 - The deployed backend owns `OPENAI_API_KEY` as a server-side secret.
-- End users call the AI4Math backend with a product API key in:
+- Public website users can submit problems without a product API key when
+  `AI4MATH_REQUIRE_API_KEY=false`.
+- Controlled/internal users call the AI4Math backend with a product API key in:
 
 ```text
 X-AI4Math-API-Key: replace-with-product-api-key
 ```
 
-Product API keys are configured with `AI4MATH_API_KEYS`. They are separate from
-the OpenAI key and must not be logged, stored in database rows, written to
-reports, returned in responses, or committed to git.
+Product API keys are configured with `AI4MATH_API_KEYS` only for controlled
+mode. They are separate from the OpenAI key and must not be logged, stored in
+database rows, written to reports, returned in responses, or committed to git.
 
-## Environment Variables
+## Public Website Mode
+
+Use this mode when the frontend is a public website and users should only enter
+a math problem:
+
+```bash
+export AI4MATH_REQUIRE_API_KEY=false
+export AI4MATH_API_KEYS=""
+export AI4MATH_RATE_LIMIT_ENABLED=true
+export AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE=30
+export AI4MATH_RATE_LIMIT_BURST=30
+```
+
+The frontend should be built with:
+
+```bash
+VITE_AI4MATH_PUBLIC_MODE=true npm run build
+```
+
+In public frontend mode, the product API key input is hidden and the browser
+does not read, store, or send `X-AI4Math-API-Key`. `OPENAI_API_KEY` remains
+only in the backend/server-side environment. Do not put `OPENAI_API_KEY`,
+`AI4MATH_API_KEYS`, or any provider key in frontend env variables.
+
+Public mode must be paired with rate limiting, HTTPS, a reverse proxy or
+gateway, backups, and monitoring before real user exposure.
+
+## Controlled/Internal Mode
+
+Use this mode when every caller should provide an AI4Math product API key:
 
 ```bash
 export AI4MATH_REQUIRE_API_KEY=true
@@ -56,6 +87,12 @@ POST /review/{candidate_id}/reject
 Missing or invalid product API keys return `401` with a generic error. The
 response does not say which key failed and does not echo submitted keys.
 
+When `AI4MATH_REQUIRE_API_KEY=false`, these endpoints do not require a product
+API key. Public frontend mode hides human review controls, but the backend API
+authorization setting applies to all protected endpoints. Use deployment
+routing or a controlled operator deployment if public review access should be
+separated.
+
 `GET /health` remains public and returns:
 
 ```json
@@ -83,11 +120,13 @@ rate limiting at an API gateway, reverse proxy, or Redis-backed service.
 ## Deployment Notes
 
 - Store both `OPENAI_API_KEY` and `AI4MATH_API_KEYS` in deployment-managed
-  secrets, not in the repository.
+  secrets, not in the repository, when controlled mode uses product keys.
+- In public mode, `AI4MATH_API_KEYS` may be empty, but `OPENAI_API_KEY` still
+  must be a backend-only secret.
 - Do not use `.env.local` for production. `.env.local` is a local developer
   convenience and must not be read, printed, summarized, or committed by
   automation.
 - Keep `AI4MATH_LLM_PROVIDER=mock` for offline demos and tests.
 - Keep external retrieval disabled unless deliberately testing it.
-- Productization Phase A does not implement frontend, proof generation, OAuth,
-  billing, Redis/distributed rate limiting, or live provider smoke tests.
+- Productization Phase A does not implement proof generation, OAuth, billing,
+  Redis/distributed rate limiting, or live provider smoke tests.

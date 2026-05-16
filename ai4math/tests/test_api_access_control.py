@@ -158,6 +158,23 @@ class ApiAccessControlTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigurationError, "AI4MATH_API_KEYS"):
             load_settings({"AI4MATH_REQUIRE_API_KEY": "true", "AI4MATH_API_KEYS": "  "})
 
+    def test_public_mode_rate_limit_settings_do_not_require_product_keys(self) -> None:
+        settings = load_settings(
+            {
+                "AI4MATH_REQUIRE_API_KEY": "false",
+                "AI4MATH_API_KEYS": "",
+                "AI4MATH_RATE_LIMIT_ENABLED": "true",
+                "AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE": "12",
+                "AI4MATH_RATE_LIMIT_BURST": "3",
+            }
+        )
+
+        self.assertFalse(settings.require_api_key)
+        self.assertEqual(settings.product_api_keys, ())
+        self.assertTrue(settings.rate_limit_enabled)
+        self.assertEqual(settings.rate_limit_requests_per_minute, 12)
+        self.assertEqual(settings.rate_limit_burst, 3)
+
     def test_blank_api_key_items_are_not_usable_keys(self) -> None:
         settings = load_settings(
             {
