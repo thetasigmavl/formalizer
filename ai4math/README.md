@@ -232,6 +232,15 @@ Deployment Prep Phase 2 also includes Docker Compose templates:
 production service supervision, Nginx/HTTPS hardening, PostgreSQL/Alembic,
 persistent rate limiting, and hosting automation remain deferred.
 
+## VPS Deployment Prep
+
+For a single Ubuntu VPS using Docker Compose, use `docs/vps-deployment.md`.
+It covers host directory layout, `.env.production` handling, mounted SQLite
+and Lean project/cache paths, Compose startup, localhost health/auth checks,
+logs, restart/update, backup/restore, and reverse-proxy guidance. It
+complements `docs/single-machine-deployment.md`,
+`docs/server-side-openai-key.md`, and `docs/lean-live-checker-setup.md`.
+
 ## Server-Side OpenAI Key
 
 AI4Math uses a backend/server-side OpenAI project key model. End users call the

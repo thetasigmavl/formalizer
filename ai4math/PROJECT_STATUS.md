@@ -85,6 +85,12 @@
   writable Lean project/cache, static frontend serving, logs, restarts, and
   backups. No real deployment, live provider call, live Loogle call, database
   migration, or proof generation is included.
+- VPS Deployment Phase 1: server deployment preparation. The repo now includes
+  a single-Ubuntu-VPS Docker Compose runbook plus safe helper script templates
+  for placeholder env checks and localhost health/auth smoke checks. This
+  prepares backend + frontend + SQLite MVP + mounted Lean project/cache
+  deployment without connecting to a VPS, touching real keys, running live
+  OpenAI/Loogle calls, or changing runtime trust boundaries.
 
 ## Current
 
@@ -126,6 +132,10 @@
 - Single-machine deployment preparation is documented, but no real production
   service has been started. Docker Compose files are templates; generated
   runtime artifacts and real secret env files remain uncommitted.
+- VPS deployment preparation is documented in `docs/vps-deployment.md`; no
+  real VPS connection or deployment has been performed. Docker Compose real
+  smoke remains deferred until a Docker-capable host is available, and no real
+  keys have been read, written, or printed.
 
 ## Deferred
 
