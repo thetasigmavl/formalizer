@@ -22,6 +22,19 @@ This confirms the local Lean checker path for the backend MVP. It does not
 relax the rule that only `PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`,
 and other Lean failures remain failed hard gates.
 
+The public VPS deployment has also passed the Lean part of the full live
+smoke through the Docker backend container. On the verified 2 vCPU / 4 GB VPS,
+a cold direct Lean smoke took about 454 seconds, so the current VPS baseline
+is:
+
+```dotenv
+AI4MATH_LEAN_PROJECT_DIR=/lean-project
+AI4MATH_LEAN_TIMEOUT_SECONDS=600
+```
+
+The host directory `/opt/ai4math/lean-project` is mounted into the backend
+container as `/lean-project`.
+
 ## Why WSL `/mnt/d` Times Out
 
 The default checker project is:
@@ -42,6 +55,10 @@ If canonicalization, normalization, and formalization succeed but
 `lean_check_result.status = TIMEOUT`, the provider path is already connected.
 Treat this as a local Lean project/cache performance or setup issue, not an
 LLM key, model, base URL, auth, or Loogle issue.
+
+The same diagnosis applies in containers: if the direct container smoke below
+times out, fix the mounted Lean project/cache or the timeout budget before
+debugging the LLM path.
 
 ## Recommended WSL Layout
 
@@ -119,6 +136,57 @@ first. The backend checker runs the same command shape:
 lake env lean .ai4math_tmp/.../Candidate.lean
 ```
 
+## VPS Container Lean Diagnostics
+
+For Docker Compose VPS deployments, keep both Compose env mechanisms in the
+command: `AI4MATH_ENV_FILE=.env.production` for the service `env_file` and
+`docker compose --env-file .env.production -f docker-compose.example.yml ...`
+for Compose variable substitution.
+
+Check that the container is using the elan-managed Lake launcher:
+
+```bash
+cd /opt/ai4math/app/ai4math
+AI4MATH_ENV_FILE=.env.production \
+AI4MATH_DATA_DIR=/opt/ai4math/data \
+AI4MATH_LEAN_PROJECT_HOST_DIR=/opt/ai4math/lean-project \
+docker compose --env-file .env.production -f docker-compose.example.yml \
+  run --rm ai4math-api sh -c 'command -v lake'
+```
+
+Expected:
+
+```text
+/opt/elan/bin/lake
+```
+
+Use `sh -c` or `bash -c` for diagnostics. Do not use `bash -lc`; a login shell
+can reset `PATH` and hide `/opt/elan/bin`.
+
+The `/lean-project` mount should contain:
+
+```text
+lean-toolchain
+lakefile.toml or lakefile.lean
+lake-manifest.json
+.lake/
+```
+
+Run direct Lean smoke inside the backend container only after the project and
+cache are prepared:
+
+```bash
+cd /opt/ai4math/app/ai4math
+AI4MATH_ENV_FILE=.env.production \
+AI4MATH_DATA_DIR=/opt/ai4math/data \
+AI4MATH_LEAN_PROJECT_HOST_DIR=/opt/ai4math/lean-project \
+docker compose --env-file .env.production -f docker-compose.example.yml \
+  run --rm ai4math-api sh -c 'cd /lean-project && lake env lean Candidate.lean'
+```
+
+This direct smoke passed on the verified VPS. The measured cold runtime was
+about 454 seconds, which is why the documented VPS timeout is 600 seconds.
+
 ## Troubleshooting
 
 - `AI4MATH_LEAN_PROJECT_DIR` must point to an existing directory.
@@ -126,6 +194,7 @@ lake env lean .ai4math_tmp/.../Candidate.lean
   `lake-manifest.json`, and either `lakefile.toml` or `lakefile.lean`.
 - Use `AI4MATH_LEAN_TIMEOUT_SECONDS=180` for live smoke checks importing
   Mathlib, especially on first run or cold cache.
+- Use `AI4MATH_LEAN_TIMEOUT_SECONDS=600` for the current small VPS baseline.
 - Keep `AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false` while testing this path.
 - Do not treat `TIMEOUT` as a pass; semantic validation must continue to reject
   candidates that did not pass Lean.

@@ -7,6 +7,12 @@ The backend MVP has passed a manual live smoke test for the core path:
 `PASS_WITH_SORRY` -> semantic validation `HIGH_CONFIDENCE` -> human accept ->
 `accepted_formalizations` -> trusted retrieval on a later similar request.
 
+The public VPS website has also passed a full live smoke at
+`http://209.97.170.158`: public website -> OpenAI-compatible LLM -> Lean ->
+validation returned `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.988`,
+Lean `PASS_WITH_SORRY`, and no pipeline errors. See
+`docs/vps-deployment.md` for the deployment notes and remaining hardening work.
+
 The live-validated setup used backend-owned provider credentials
 (`AI4MATH_LLM_PROVIDER=openai`, `AI4MATH_OPENAI_MODEL=gpt-5.5`, and an
 OpenAI-compatible `AI4MATH_OPENAI_BASE_URL`), product API key auth through
@@ -18,8 +24,9 @@ failures do not pass.
 Frontend Phase 1/1.5 is available and has passed a local live UI smoke against
 the live-validated backend path. Phase 1.6 adds only small workbench polish and
 status documentation. Still deferred: proof generation, PostgreSQL/Alembic,
-pgvector/embedding retrieval, larger benchmark datasets, production frontend
-deployment, and deployment hardening.
+pgvector/embedding retrieval, larger benchmark datasets, domain/HTTPS,
+monitoring, log rotation, backup automation, and protected public review
+access.
 
 ## Install
 
@@ -246,13 +253,14 @@ Deployment Prep Phase 2 also includes Docker Compose templates:
 production service supervision, Nginx/HTTPS hardening, PostgreSQL/Alembic,
 persistent rate limiting, and hosting automation remain deferred.
 
-## VPS Deployment Prep
+## VPS Deployment
 
 For a single Ubuntu VPS using Docker Compose, use `docs/vps-deployment.md`.
-It covers host directory layout, `.env.production` handling, mounted SQLite
-and Lean project/cache paths, Compose startup, localhost health/auth checks,
-logs, restart/update, backup/restore, and reverse-proxy guidance. It
-complements `docs/single-machine-deployment.md`,
+It records the verified public website smoke and covers host directory layout,
+`.env.production` handling, mounted SQLite and Lean project/cache paths,
+Compose startup, localhost health/auth checks, logs, restart/update,
+backup/restore, and reverse-proxy guidance. It complements
+`docs/single-machine-deployment.md`,
 `docs/server-side-openai-key.md`, and `docs/lean-live-checker-setup.md`.
 
 ## Server-Side OpenAI Key

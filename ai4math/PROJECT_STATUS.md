@@ -96,6 +96,13 @@
   only a math problem and no product API key is read, stored, or sent. Backend
   public mode uses `AI4MATH_REQUIRE_API_KEY=false` with rate limiting by client
   host/IP; controlled/internal mode with product API keys remains available.
+- VPS public website live smoke passed at `http://209.97.170.158` with API
+  base URL `http://209.97.170.158`. Public mode worked as intended: users
+  enter only a math problem and do not enter product or provider keys. The full
+  live path `public website -> OpenAI-compatible LLM -> Lean -> validation`
+  returned `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.988`, Lean
+  `PASS_WITH_SORRY`, and no pipeline errors. The system still generates only
+  theorem statements with `by sorry`, not proofs.
 
 ## Current
 
@@ -105,7 +112,9 @@
   review -> trusted retrieval`.
 - Live provider/key setup is not the current blocker. Lean setup remains an
   independent local requirement: use a prepared Linux-filesystem Lake project
-  and a live smoke timeout such as `AI4MATH_LEAN_TIMEOUT_SECONDS=180`.
+  and a live smoke timeout such as `AI4MATH_LEAN_TIMEOUT_SECONDS=180`. On the
+  verified 2 vCPU / 4 GB VPS, a cold direct Lean smoke took about 454 seconds,
+  so `AI4MATH_LEAN_TIMEOUT_SECONDS=600` is the current VPS baseline.
 - Lean hard gates remain strict. Only `PASS_WITH_SORRY` passes; `TIMEOUT`,
   `SYNTAX_ERROR`, and other Lean failures still reject the candidate.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
@@ -129,31 +138,38 @@
   `http://127.0.0.1:8000` by default. Public mode hides product API key input;
   controlled/internal mode uses user-entered AI4Math product keys, never
   server-side OpenAI keys.
-- Frontend live local smoke for Phase 1/1.5 has passed; Phase 1.6 is limited
-  to UI polish and status documentation. No frontend production deployment,
-  proof generation, provider change, Lean checker change, or schema change is
-  included.
+- Frontend live local smoke for Phase 1/1.5 has passed, and the public VPS
+  frontend has passed full live smoke in public mode. Phase 1.6 is limited to
+  UI polish and status documentation; no proof generation, provider change,
+  Lean checker change, or schema change is included.
 - The backend exposes minimal local-dev CORS only for localhost/127.0.0.1 Vite
   origins; production origin policy remains future deployment work.
-- Single-machine deployment preparation is documented, but no real production
-  service has been started. Docker Compose files are templates; generated
-  runtime artifacts and real secret env files remain uncommitted.
-- VPS deployment preparation is documented in `docs/vps-deployment.md`; no
-  real VPS connection or deployment has been performed. Docker Compose real
-  smoke remains deferred until a Docker-capable host is available, and no real
-  keys have been read, written, or printed.
+- Single-machine deployment preparation remains documented for operators who
+  need the non-container runbook.
+- VPS public website deployment has been live-smoked. Docker Compose must use
+  both `AI4MATH_ENV_FILE=.env.production` and
+  `docker compose --env-file .env.production -f docker-compose.example.yml ...`
+  so service env injection and Compose variable substitution both use the
+  production env file. Real secret env files remain uncommitted.
 - Public website deployment should keep `OPENAI_API_KEY` only in the
   server-side environment, build the frontend with
   `VITE_AI4MATH_PUBLIC_MODE=true`, set `AI4MATH_REQUIRE_API_KEY=false`, and
   keep `AI4MATH_RATE_LIMIT_ENABLED=true`. Controlled/internal deployments can
   still set `AI4MATH_REQUIRE_API_KEY=true` and provide `AI4MATH_API_KEYS`.
+- Current VPS exposure should keep backend `8000` and frontend `8080`
+  localhost-only, with public traffic going through the host reverse proxy on
+  ports `80` and eventually `443`. Public mode should not expose `/review/`
+  unless a future protected admin/operator entry point is added.
 
 ## Deferred
 
-- Frontend production deployment, authentication UX, task list, and trusted DB
-  browser beyond the Phase 1 local workbench.
+- Domain and HTTPS setup for the public VPS.
+- Monitoring, log rotation, and backup automation for the VPS.
+- Protected admin/operator access for `/review/` before exposing review
+  actions in public website mode.
+- Authentication UX, task list, and trusted DB browser beyond the Phase 1
+  workbench.
 - Systemd service implementation.
-- Nginx/HTTPS actual reverse proxy configuration.
 - Proof generation.
 - PostgreSQL and Alembic hardening.
 - pgvector and embedding retrieval.

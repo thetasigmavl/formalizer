@@ -48,6 +48,14 @@ only in the backend/server-side environment. Do not put `OPENAI_API_KEY`,
 Public mode must be paired with rate limiting, HTTPS, a reverse proxy or
 gateway, backups, and monitoring before real user exposure.
 
+The verified VPS public website smoke used this model: the browser only
+accepted a math problem, no product key field was shown, no
+`X-AI4Math-API-Key` header was sent, and the backend kept the provider key in
+the server-side environment. The full path reached `HUMAN_REVIEW` with
+`HIGH_CONFIDENCE`, Lean `PASS_WITH_SORRY`, and no pipeline errors. This does
+not change the trust boundary: the candidate still requires human review
+before it can enter trusted storage.
+
 ## Controlled/Internal Mode
 
 Use this mode when every caller should provide an AI4Math product API key:
@@ -93,6 +101,10 @@ authorization setting applies to all protected endpoints. Use deployment
 routing or a controlled operator deployment if public review access should be
 separated.
 
+For public website deployments, do not proxy `/review/` to the public internet
+unless a future protected admin/operator entry point is added. Hiding controls
+in the frontend is not an authorization boundary.
+
 `GET /health` remains public and returns:
 
 ```json
@@ -117,12 +129,48 @@ This limiter is an MVP safety guard only. It is not shared across Uvicorn
 workers, containers, or hosts. Multi-instance production deployments should put
 rate limiting at an API gateway, reverse proxy, or Redis-backed service.
 
+Public mode must keep rate limiting enabled. It should also have a reverse
+proxy or gateway level request-size and concurrency policy before broad
+exposure, because each allowed `/formalize` request can spend LLM budget and
+run a long Lean check.
+
+## Reverse Proxy And HTTPS
+
+For a public VPS, bind the Compose backend and frontend ports to localhost:
+
+```bash
+AI4MATH_API_HOST_BIND=127.0.0.1
+AI4MATH_API_HOST_PORT=8000
+AI4MATH_FRONTEND_HOST_BIND=127.0.0.1
+AI4MATH_FRONTEND_HOST_PORT=8080
+```
+
+Expose only the host reverse proxy publicly on ports `80` and `443`. The
+public proxy should serve the frontend and proxy only the intended public API
+routes, such as `/health`, `/formalize`, and `/candidates/`, to
+`http://127.0.0.1:8000`.
+
+Configure long proxy timeouts for `/formalize`; a cold Lean run on the verified
+small VPS took about 454 seconds, so an Nginx timeout such as `900s` is
+appropriate. Do not treat proxy timeout, Lean `TIMEOUT`, or Lean
+`SYNTAX_ERROR` as a successful check.
+
+Use HTTPS before transmitting controlled-mode product API keys from a browser.
+For pure public mode, HTTPS is still required before real public exposure to
+protect user-submitted problem text and reduce downgrade or injection risk.
+
 ## Deployment Notes
 
 - Store both `OPENAI_API_KEY` and `AI4MATH_API_KEYS` in deployment-managed
   secrets, not in the repository, when controlled mode uses product keys.
 - In public mode, `AI4MATH_API_KEYS` may be empty, but `OPENAI_API_KEY` still
   must be a backend-only secret.
+- Public mode users submit only math problems. They must not be asked for an
+  OpenAI key, OpenAI-compatible provider key, or AI4Math product key.
+- Keep backend port `8000` and frontend port `8080` bound to `127.0.0.1`; send
+  public traffic through the reverse proxy.
+- Do not expose `/review/` publicly without an admin/operator protection layer.
+- Set a long reverse-proxy timeout for `/formalize`, for example `900s`.
 - Do not use `.env.local` for production. `.env.local` is a local developer
   convenience and must not be read, printed, summarized, or committed by
   automation.
