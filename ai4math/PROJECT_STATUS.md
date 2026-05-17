@@ -96,11 +96,17 @@
   only a math problem and no product API key is read, stored, or sent. Backend
   public mode uses `AI4MATH_REQUIRE_API_KEY=false` with rate limiting by client
   host/IP; controlled/internal mode with product API keys remains available.
-- VPS public website live smoke passed at `http://209.97.170.158` with API
-  base URL `http://209.97.170.158`. Public mode worked as intended: users
-  enter only a math problem and do not enter product or provider keys. The full
-  live path `public website -> OpenAI-compatible LLM -> Lean -> validation`
-  returned `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.988`, Lean
+- Public HTTPS VPS deployment live smoke passed at
+  `https://leanformalizer.com`. DNS resolves `leanformalizer.com` to
+  `209.97.170.158` and `www.leanformalizer.com` as a CNAME to
+  `leanformalizer.com`; HTTPS is served through Nginx with Let's Encrypt /
+  certbot, and `certbot renew --dry-run` succeeded. Public mode worked as
+  intended: users enter only a math problem and do not enter product or
+  provider keys. Non-live HTTPS checks passed for `/health`, frontend root,
+  fake `/candidates/<id>` FastAPI JSON `404`, and public `/review/...` Nginx
+  `404`. The full live path
+  `public website -> OpenAI-compatible provider -> Lean -> validation`
+  returned `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.992`, Lean
   `PASS_WITH_SORRY`, and no pipeline errors. The system still generates only
   theorem statements with `by sorry`, not proofs.
 
@@ -138,16 +144,18 @@
   `http://127.0.0.1:8000` by default. Public mode hides product API key input;
   controlled/internal mode uses user-entered AI4Math product keys, never
   server-side OpenAI keys.
-- Frontend live local smoke for Phase 1/1.5 has passed, and the public VPS
-  frontend has passed full live smoke in public mode. Phase 1.6 is limited to
-  UI polish and status documentation; no proof generation, provider change,
-  Lean checker change, or schema change is included.
+- Frontend live local smoke for Phase 1/1.5 has passed, and the public HTTPS
+  VPS frontend at `https://leanformalizer.com` has passed full live smoke in
+  public mode. Phase 1.6 is limited to UI polish and status documentation; no
+  proof generation, provider change, Lean checker change, or schema change is
+  included.
 - The backend exposes minimal local-dev CORS only for localhost/127.0.0.1 Vite
   origins; production origin policy remains future deployment work.
 - Single-machine deployment preparation remains documented for operators who
   need the non-container runbook.
-- VPS public website deployment has been live-smoked. Docker Compose must use
-  both `AI4MATH_ENV_FILE=.env.production` and
+- VPS public HTTPS website deployment has been live-smoked at
+  `https://leanformalizer.com`. Docker Compose must use both
+  `AI4MATH_ENV_FILE=.env.production` and
   `docker compose --env-file .env.production -f docker-compose.example.yml ...`
   so service env injection and Compose variable substitution both use the
   production env file. Real secret env files remain uncommitted.
@@ -157,13 +165,16 @@
   keep `AI4MATH_RATE_LIMIT_ENABLED=true`. Controlled/internal deployments can
   still set `AI4MATH_REQUIRE_API_KEY=true` and provide `AI4MATH_API_KEYS`.
 - Current VPS exposure should keep backend `8000` and frontend `8080`
-  localhost-only, with public traffic going through the host reverse proxy on
-  ports `80` and eventually `443`. Public mode should not expose `/review/`
+  localhost-only, with public traffic going through the host Nginx reverse
+  proxy on ports `80` and `443`. Public mode should not expose `/review/`
   unless a future protected admin/operator entry point is added.
+- Operational note: an earlier HTTPS live attempt reached the deployment but
+  failed with provider quota errors such as `429 DAILY_LIMIT_EXCEEDED` /
+  `USAGE_LIMIT_EXCEEDED`. That is an operational provider-budget failure, not
+  a DNS, HTTPS, Nginx, backend, or Lean deployment failure.
 
 ## Deferred
 
-- Domain and HTTPS setup for the public VPS.
 - Monitoring, log rotation, and backup automation for the VPS.
 - Protected admin/operator access for `/review/` before exposing review
   actions in public website mode.

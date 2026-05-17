@@ -48,13 +48,19 @@ only in the backend/server-side environment. Do not put `OPENAI_API_KEY`,
 Public mode must be paired with rate limiting, HTTPS, a reverse proxy or
 gateway, backups, and monitoring before real user exposure.
 
-The verified VPS public website smoke used this model: the browser only
-accepted a math problem, no product key field was shown, no
-`X-AI4Math-API-Key` header was sent, and the backend kept the provider key in
-the server-side environment. The full path reached `HUMAN_REVIEW` with
-`HIGH_CONFIDENCE`, Lean `PASS_WITH_SORRY`, and no pipeline errors. This does
-not change the trust boundary: the candidate still requires human review
-before it can enter trusted storage.
+The verified VPS public website smoke used this model at
+`https://leanformalizer.com`: the browser only accepted a math problem, no
+product key field was shown, no `X-AI4Math-API-Key` header was sent, and the
+backend kept the provider key in the server-side environment. The full path
+reached `HUMAN_REVIEW` with `HIGH_CONFIDENCE`, score about `0.992`, Lean
+`PASS_WITH_SORRY`, and no pipeline errors. This does not change the trust
+boundary: the candidate still requires human review before it can enter trusted
+storage.
+
+Provider quota errors such as `429 DAILY_LIMIT_EXCEEDED` or
+`USAGE_LIMIT_EXCEEDED` are operational/provider failures. They should be
+reported separately from Lean validation and must not be classified as Lean
+pass/fail results.
 
 ## Controlled/Internal Mode
 

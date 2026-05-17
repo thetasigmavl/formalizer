@@ -7,11 +7,12 @@ The backend MVP has passed a manual live smoke test for the core path:
 `PASS_WITH_SORRY` -> semantic validation `HIGH_CONFIDENCE` -> human accept ->
 `accepted_formalizations` -> trusted retrieval on a later similar request.
 
-The public VPS website has also passed a full live smoke at
-`http://209.97.170.158`: public website -> OpenAI-compatible LLM -> Lean ->
-validation returned `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.988`,
-Lean `PASS_WITH_SORRY`, and no pipeline errors. See
-`docs/vps-deployment.md` for the deployment notes and remaining hardening work.
+The public VPS website has also passed HTTPS domain smoke at
+`https://leanformalizer.com`: public website -> OpenAI-compatible provider ->
+Lean -> validation returned `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about
+`0.992`, Lean `PASS_WITH_SORRY`, and no pipeline errors. See
+`docs/vps-deployment.md` for domain, DNS, HTTPS, smoke-check details, and
+remaining hardening work.
 
 The live-validated setup used backend-owned provider credentials
 (`AI4MATH_LLM_PROVIDER=openai`, `AI4MATH_OPENAI_MODEL=gpt-5.5`, and an
@@ -24,9 +25,9 @@ failures do not pass.
 Frontend Phase 1/1.5 is available and has passed a local live UI smoke against
 the live-validated backend path. Phase 1.6 adds only small workbench polish and
 status documentation. Still deferred: proof generation, PostgreSQL/Alembic,
-pgvector/embedding retrieval, larger benchmark datasets, domain/HTTPS,
-monitoring, log rotation, backup automation, and protected public review
-access.
+pgvector/embedding retrieval, larger benchmark datasets, monitoring, log
+rotation, backup automation, stronger persistent rate limiting/Redis, and
+protected public review access.
 
 ## Install
 

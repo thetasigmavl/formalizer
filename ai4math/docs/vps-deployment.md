@@ -10,25 +10,51 @@ Do not paste real secrets into this file, commit secret files, read SSH private
 keys in automation, or run additional live OpenAI or Loogle smoke tests unless
 an operator deliberately chooses to do so.
 
-## Verified Public VPS Smoke
+## Verified Public HTTPS Domain Smoke
 
 The public website deployment has been live-smoked at:
 
 ```text
-public site:  http://209.97.170.158
-API base URL: http://209.97.170.158
+public site:  https://leanformalizer.com
+API base URL: https://leanformalizer.com
 ```
 
+Verified DNS shape:
+
+```text
+leanformalizer.com     A      209.97.170.158
+www.leanformalizer.com CNAME  leanformalizer.com
+```
+
+HTTPS is terminated by host Nginx using Let's Encrypt / certbot, and
+`certbot renew --dry-run` succeeded.
+
 Public mode worked as intended: users enter only a math problem and do not
-enter product keys or provider keys. The full live smoke
-`public website -> OpenAI-compatible LLM -> Lean -> validation` returned
-`HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.988`, Lean
+enter product keys or provider keys. The browser frontend showed Backend
+Online and API base URL `https://leanformalizer.com`.
+
+Verified non-live HTTPS checks:
+
+- `https://leanformalizer.com/health` returned `200 {"status":"ok"}`.
+- `https://leanformalizer.com/` returned the frontend HTML.
+- A fake `/candidates/<id>` reached FastAPI and returned JSON `404`.
+- `/review/...` returned Nginx `404`, as intended for public mode.
+
+The full live smoke
+`public website -> OpenAI-compatible provider -> Lean -> validation` returned
+`HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.992`, Lean
 `PASS_WITH_SORRY`, and no pipeline errors.
 
 This does not expand scope. The system generates theorem statements with
 `by sorry`; it does not generate proofs. Lean `TIMEOUT`, `SYNTAX_ERROR`, and
 other checker failures remain failed hard gates, and only human review can
 write trusted formalizations.
+
+Operational note: an earlier HTTPS live attempt reached the deployment but
+failed with provider quota errors such as `429 DAILY_LIMIT_EXCEEDED` /
+`USAGE_LIMIT_EXCEEDED`. Treat provider quota exhaustion as an operational
+provider-budget failure, not as a DNS, HTTPS, Nginx, backend, or Lean
+deployment failure.
 
 ## Scope
 
@@ -41,7 +67,7 @@ Included:
 - static frontend serving through the frontend nginx container
 - public website mode where users do not enter product API keys
 - controlled/internal mode with product API key authentication
-- optional host reverse proxy for domain and HTTPS
+- host Nginx reverse proxy for public HTTP/HTTPS
 
 Deferred:
 
@@ -50,9 +76,9 @@ Deferred:
 - pgvector and embedding retrieval
 - proof generation
 - live Loogle enablement
-- domain and HTTPS setup
 - monitoring, alerts, log rotation, backups, and structured production
   observability
+- protected admin/operator review UI before exposing review actions publicly
 
 ## Prerequisites
 
