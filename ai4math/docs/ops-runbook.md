@@ -1,0 +1,174 @@
+# Operations Runbook
+
+This runbook covers the MVP operational safety tasks for the public HTTPS VPS
+deployment: SQLite backups, basic health checks, Docker log limits, and Nginx
+log rotation checks.
+
+Do not paste real secrets into this file, commit secret files, read
+`.env.local`, print `.env.production`, or run live OpenAI, Loogle, or
+`/formalize` smoke tests as part of routine operations.
+
+## Paths
+
+Default VPS paths:
+
+```text
+repo root:  /opt/ai4math/app/ai4math
+SQLite DB:  /opt/ai4math/data/ai4math.db
+backups:    /opt/ai4math/backups
+```
+
+Backups can contain submitted problems, generated Lean statements, validation
+reports, review notes, and trusted formalizations. Treat backup files as
+sensitive data and keep them out of git.
+
+## SQLite Backups
+
+Install `sqlite3` on the VPS when possible:
+
+```bash
+sudo apt-get update
+sudo apt-get install sqlite3
+```
+
+`sqlite3` enables SQLite online backup through `.backup` and allows
+`PRAGMA integrity_check` on the backup file. If it is not installed, the helper
+falls back to `cp` and prints a warning.
+
+Manual backup:
+
+```bash
+cd /opt/ai4math/app/ai4math
+bash deploy/backup_sqlite.example.sh
+```
+
+Optional overrides:
+
+```bash
+AI4MATH_SQLITE_DB_PATH=/opt/ai4math/data/ai4math.db \
+AI4MATH_BACKUP_DIR=/opt/ai4math/backups \
+AI4MATH_BACKUP_RETENTION_DAYS=30 \
+bash deploy/backup_sqlite.example.sh
+```
+
+Daily cron example:
+
+```cron
+17 3 * * * cd /opt/ai4math/app/ai4math && /usr/bin/env bash deploy/backup_sqlite.example.sh >> /opt/ai4math/backups/backup.log 2>&1
+```
+
+Keep `/opt/ai4math/backups` restricted, for example `chmod 700`, and keep
+individual backup files `chmod 600`.
+
+## Restore Outline
+
+Restore only during an operator-controlled maintenance window:
+
+```bash
+cd /opt/ai4math/app/ai4math
+docker compose --env-file .env.production -f docker-compose.example.yml down
+cp /opt/ai4math/backups/ai4math-YYYYMMDD-HHMMSS.db /opt/ai4math/data/ai4math.db
+chmod 600 /opt/ai4math/data/ai4math.db
+AI4MATH_ENV_FILE=.env.production \
+AI4MATH_DATA_DIR=/opt/ai4math/data \
+AI4MATH_LEAN_PROJECT_HOST_DIR=/opt/ai4math/lean-project \
+AI4MATH_API_HOST_BIND=127.0.0.1 \
+AI4MATH_API_HOST_PORT=8000 \
+AI4MATH_FRONTEND_HOST_BIND=127.0.0.1 \
+AI4MATH_FRONTEND_HOST_PORT=8080 \
+docker compose --env-file .env.production -f docker-compose.example.yml up -d
+```
+
+If `sqlite3` is installed, check the restored file before restart:
+
+```bash
+sqlite3 /opt/ai4math/data/ai4math.db 'PRAGMA integrity_check;'
+```
+
+Expected output is `ok`.
+
+## Health Checks
+
+Use only the non-mutating `/health` endpoint for routine health checks. Do not
+call `/formalize` from cron or uptime monitors, because that spends provider
+budget and can run the live Lean checker.
+
+Manual public health check:
+
+```bash
+cd /opt/ai4math/app/ai4math
+bash deploy/healthcheck.example.sh
+```
+
+Override the URL for local or staging checks:
+
+```bash
+AI4MATH_HEALTH_URL=http://127.0.0.1:8000/health \
+bash deploy/healthcheck.example.sh
+```
+
+Cron example:
+
+```cron
+*/5 * * * * cd /opt/ai4math/app/ai4math && /usr/bin/env bash deploy/healthcheck.example.sh >> /opt/ai4math/backups/healthcheck.log 2>&1
+```
+
+The helper requires HTTP `200` and a response body containing `status: ok`.
+
+## Docker Log Limits
+
+Configure Docker log size limits on the VPS host. Do not apply this from the
+repo automatically; it is an operator-owned system setting.
+
+Example `/etc/docker/daemon.json`:
+
+```json
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "5"
+  }
+}
+```
+
+After changing Docker daemon settings, restart Docker during a maintenance
+window and recreate containers if needed. Confirm with:
+
+```bash
+docker info --format '{{.LoggingDriver}}'
+cd /opt/ai4math/app/ai4math
+docker inspect --format '{{json .HostConfig.LogConfig}}' \
+  "$(docker compose --env-file .env.production -f docker-compose.example.yml ps -q ai4math-api)"
+```
+
+Application logs must not contain provider keys or product keys. If a key
+appears in logs, rotate it immediately and treat the affected logs as sensitive.
+
+## Nginx Log Rotation
+
+The host Nginx access and error logs should be covered by logrotate. Check
+without modifying system files:
+
+```bash
+ls /etc/logrotate.d/nginx
+sudo logrotate -d /etc/logrotate.d/nginx
+```
+
+Do not store Nginx logs in git. Access logs can contain IP addresses, paths,
+query strings, and user-submitted request metadata, so treat them as operational
+data with retention limits.
+
+## Safety Boundaries
+
+Routine operations must preserve the MVP boundaries:
+
+- no real key is read, printed, or written by these helper scripts
+- `.env.local` is not used for production operations
+- `.env.production` remains on the VPS only and is not committed
+- routine health checks do not call `/formalize`
+- live OpenAI and Loogle calls are not part of backup or health monitoring
+- theorem statements still require Lean checking
+- Lean `TIMEOUT`, `SYNTAX_ERROR`, and other checker failures remain failures
+- only human review can write trusted formalizations
+- proof generation remains out of scope

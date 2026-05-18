@@ -76,8 +76,8 @@ Deferred:
 - pgvector and embedding retrieval
 - proof generation
 - live Loogle enablement
-- monitoring, alerts, log rotation, backups, and structured production
-  observability
+- alerts, structured production observability, and fully installed monitoring
+  automation
 - protected admin/operator review UI before exposing review actions publicly
 
 ## Prerequisites
@@ -442,22 +442,34 @@ Default VPS SQLite file:
 /opt/ai4math/data/ai4math.db
 ```
 
-Offline backup after stopping the backend:
+Use the checked-in helper template for routine manual backups:
 
 ```bash
-cp /opt/ai4math/data/ai4math.db \
-  /opt/ai4math/backups/ai4math-YYYYMMDD-HHMMSS.db
-chmod 600 /opt/ai4math/backups/ai4math-YYYYMMDD-HHMMSS.db
+cd /opt/ai4math/app/ai4math
+bash deploy/backup_sqlite.example.sh
 ```
 
-Online backup when `sqlite3` is available:
+The helper defaults to `/opt/ai4math/data/ai4math.db` and
+`/opt/ai4math/backups`, creates timestamped backup files, sets restrictive
+permissions, prefers `sqlite3 ".backup"` when `sqlite3` exists, falls back to
+`cp` with a warning when it does not, and runs `PRAGMA integrity_check` on the
+backup when possible.
+
+Install `sqlite3` on the VPS so online backup and integrity checks are
+available:
 
 ```bash
-sqlite3 /opt/ai4math/data/ai4math.db \
-  ".backup '/opt/ai4math/backups/ai4math-YYYYMMDD-HHMMSS.db'"
+sudo apt-get update
+sudo apt-get install sqlite3
 ```
 
-Restore while containers are stopped:
+Daily cron example:
+
+```cron
+17 3 * * * cd /opt/ai4math/app/ai4math && /usr/bin/env bash deploy/backup_sqlite.example.sh >> /opt/ai4math/backups/backup.log 2>&1
+```
+
+Restore outline while containers are stopped:
 
 ```bash
 cd /opt/ai4math/app/ai4math
@@ -467,8 +479,61 @@ cp /opt/ai4math/backups/ai4math-YYYYMMDD-HHMMSS.db \
 chmod 600 /opt/ai4math/data/ai4math.db
 ```
 
+Then restart with the normal Compose start command from this runbook.
+
 Backups can contain submitted problems, generated Lean, validation reports,
 review notes, and trusted formalizations. Store them as sensitive data.
+
+More operational detail is in `docs/ops-runbook.md`.
+
+## Routine Health Monitoring
+
+Use only `/health` for routine uptime checks. Do not run `/formalize` from
+cron or uptime monitoring, because it can spend provider budget and run the
+live Lean checker.
+
+Manual health check:
+
+```bash
+cd /opt/ai4math/app/ai4math
+bash deploy/healthcheck.example.sh
+```
+
+Cron example:
+
+```cron
+*/5 * * * * cd /opt/ai4math/app/ai4math && /usr/bin/env bash deploy/healthcheck.example.sh >> /opt/ai4math/backups/healthcheck.log 2>&1
+```
+
+The helper defaults to `https://leanformalizer.com/health`, allows
+`AI4MATH_HEALTH_URL` overrides, uses a curl timeout, and requires HTTP `200`
+plus a body containing `status: ok`.
+
+## Log Safety
+
+Set Docker log size limits on the VPS host rather than from this repo. Example
+`/etc/docker/daemon.json`:
+
+```json
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "5"
+  }
+}
+```
+
+Check host Nginx logrotate coverage without modifying system files:
+
+```bash
+ls /etc/logrotate.d/nginx
+sudo logrotate -d /etc/logrotate.d/nginx
+```
+
+Logs must not contain full provider keys or product keys. If a key leaks,
+rotate it immediately. See `docs/ops-runbook.md` for the longer operational
+checklist.
 
 ## HTTPS And Reverse Proxy
 
@@ -544,6 +609,8 @@ Optional operator helper templates live under `deploy/`:
 
 ```text
 deploy/check_env.example.sh    validates required env presence without printing secrets
+deploy/backup_sqlite.example.sh timestamped SQLite backups with optional integrity_check
+deploy/healthcheck.example.sh   non-mutating /health monitor check
 deploy/smoke_vps.example.sh    localhost health/auth smoke without formalization
 ```
 

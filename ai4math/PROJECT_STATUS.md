@@ -109,6 +109,14 @@
   returned `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.992`, Lean
   `PASS_WITH_SORRY`, and no pipeline errors. The system still generates only
   theorem statements with `by sorry`, not proofs.
+- Manual SQLite backup was tested on the VPS and created a timestamped backup
+  under `/opt/ai4math/backups`. The VPS did not have `sqlite3` installed
+  during that manual test, so `PRAGMA integrity_check` was skipped.
+- P0 Backup & Log Safety Phase 1: MVP operational helper scripts and docs were
+  added for timestamped SQLite backups, non-mutating `/health` checks, Docker
+  log-size recommendations, Nginx logrotate checks, restore outline, and cron
+  examples. These are repo templates/docs only; host-level cron, Docker daemon,
+  and Nginx logrotate changes are not applied automatically.
 
 ## Current
 
@@ -172,10 +180,17 @@
   failed with provider quota errors such as `429 DAILY_LIMIT_EXCEEDED` /
   `USAGE_LIMIT_EXCEEDED`. That is an operational provider-budget failure, not
   a DNS, HTTPS, Nginx, backend, or Lean deployment failure.
+- Current P0 ops helper templates live under `deploy/`:
+  `backup_sqlite.example.sh` for SQLite backups and
+  `healthcheck.example.sh` for non-mutating health monitoring. Routine health
+  checks should use `/health` only and must not run live `/formalize`.
 
 ## Deferred
 
-- Monitoring, log rotation, and backup automation for the VPS.
+- Installing VPS cron jobs for backups and health monitoring.
+- Applying VPS host Docker daemon log-size limits.
+- Verifying or adjusting VPS host Nginx logrotate policy.
+- Full monitoring, alerts, and structured production observability.
 - Protected admin/operator access for `/review/` before exposing review
   actions in public website mode.
 - Authentication UX, task list, and trusted DB browser beyond the Phase 1
