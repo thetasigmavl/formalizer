@@ -22,6 +22,40 @@ Backups can contain submitted problems, generated Lean statements, validation
 reports, review notes, and trusted formalizations. Treat backup files as
 sensitive data and keep them out of git.
 
+## Installed VPS Baseline
+
+The public VPS MVP baseline has the following operational safety items
+installed and verified:
+
+- `sqlite3` is installed on the VPS.
+- Manual backup through `deploy/backup_sqlite.example.sh` succeeded.
+- A backup file was created under `/opt/ai4math/backups`.
+- `PRAGMA integrity_check` returned `ok` on the backup.
+- Cron runs a daily SQLite backup at 03:17 with 14-day local retention.
+- Cron runs a non-mutating `/health` check every five minutes.
+- Docker `json-file` log limits are installed with `max-size=10m` and
+  `max-file=5`.
+- Docker was restarted and the AI4Math containers were force-recreated.
+- Backend and frontend container log configs were verified as `json-file` with
+  `max-file=5` and `max-size=10m`.
+- Non-live checks passed after container recreation:
+  `http://127.0.0.1:8000/health` returned `200 {"status":"ok"}`,
+  `https://leanformalizer.com/health` returned `200 {"status":"ok"}`, and
+  `https://leanformalizer.com/` returned frontend HTML `200`.
+- Host Nginx logrotate config was checked with a logrotate dry-run/debug pass.
+- No live `/formalize` smoke was run during ops installation.
+
+After one day, check backup and monitor output:
+
+```bash
+ls -lh /opt/ai4math/backups
+tail -n 50 /opt/ai4math/backups/backup.log
+tail -n 50 /opt/ai4math/backups/healthcheck.log
+```
+
+Routine health checks remain limited to `/health`; do not use `/formalize` for
+cron or uptime monitoring.
+
 ## SQLite Backups
 
 Install `sqlite3` on the VPS when possible:

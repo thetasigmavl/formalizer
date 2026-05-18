@@ -68,6 +68,9 @@ Included:
 - public website mode where users do not enter product API keys
 - controlled/internal mode with product API key authentication
 - host Nginx reverse proxy for public HTTP/HTTPS
+- installed MVP local operations baseline on the public VPS: SQLite backup
+  cron with 14-day local retention, non-mutating `/health` monitor cron,
+  Docker `json-file` log limits, and Nginx logrotate dry-run/debug check
 
 Deferred:
 
@@ -76,8 +79,7 @@ Deferred:
 - pgvector and embedding retrieval
 - proof generation
 - live Loogle enablement
-- alerts, structured production observability, and fully installed monitoring
-  automation
+- offsite backups, alerts, and structured production observability
 - protected admin/operator review UI before exposing review actions publicly
 
 ## Prerequisites
@@ -442,6 +444,11 @@ Default VPS SQLite file:
 /opt/ai4math/data/ai4math.db
 ```
 
+The public VPS MVP baseline has `sqlite3` installed and a daily backup cron at
+03:17 with 14-day local retention. Manual backup through
+`deploy/backup_sqlite.example.sh` succeeded, created a backup under
+`/opt/ai4math/backups`, and `PRAGMA integrity_check` returned `ok`.
+
 Use the checked-in helper template for routine manual backups:
 
 ```bash
@@ -488,6 +495,9 @@ More operational detail is in `docs/ops-runbook.md`.
 
 ## Routine Health Monitoring
 
+The public VPS MVP baseline has the non-mutating health monitor installed in
+cron every five minutes. It checks `/health` only.
+
 Use only `/health` for routine uptime checks. Do not run `/formalize` from
 cron or uptime monitoring, because it can spend provider budget and run the
 live Lean checker.
@@ -510,6 +520,11 @@ The helper defaults to `https://leanformalizer.com/health`, allows
 plus a body containing `status: ok`.
 
 ## Log Safety
+
+The public VPS MVP baseline has Docker `json-file` log limits installed with
+`max-size=10m` and `max-file=5`; Docker was restarted, AI4Math containers were
+force-recreated, and backend/frontend log configs were verified. Host Nginx
+logrotate was checked with a dry-run/debug pass.
 
 Set Docker log size limits on the VPS host rather than from this repo. Example
 `/etc/docker/daemon.json`:

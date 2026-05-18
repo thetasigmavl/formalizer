@@ -109,14 +109,19 @@
   returned `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.992`, Lean
   `PASS_WITH_SORRY`, and no pipeline errors. The system still generates only
   theorem statements with `by sorry`, not proofs.
-- Manual SQLite backup was tested on the VPS and created a timestamped backup
-  under `/opt/ai4math/backups`. The VPS did not have `sqlite3` installed
-  during that manual test, so `PRAGMA integrity_check` was skipped.
-- P0 Backup & Log Safety Phase 1: MVP operational helper scripts and docs were
-  added for timestamped SQLite backups, non-mutating `/health` checks, Docker
-  log-size recommendations, Nginx logrotate checks, restore outline, and cron
-  examples. These are repo templates/docs only; host-level cron, Docker daemon,
-  and Nginx logrotate changes are not applied automatically.
+- P0 Backup & Log Safety Phase 1 is installed and verified on the public VPS
+  for the MVP baseline. `sqlite3` is installed; manual backup through
+  `deploy/backup_sqlite.example.sh` succeeded; a backup file was created under
+  `/opt/ai4math/backups`; `PRAGMA integrity_check` returned `ok`; cron runs a
+  daily SQLite backup at 03:17 with 14-day local retention and a non-mutating
+  `/health` check every five minutes; Docker `json-file` log limits are set to
+  `max-size=10m` and `max-file=5`; Docker was restarted and AI4Math containers
+  were force-recreated; backend and frontend container log configs were
+  verified; local/public `/health` checks and frontend HTML returned `200`;
+  Nginx logrotate was checked with a dry-run/debug pass; no live `/formalize`
+  smoke was run during ops installation. Backups are local to the VPS and can
+  contain sensitive submitted problems, generated Lean, validation reports,
+  review notes, and trusted formalizations.
 
 ## Current
 
@@ -182,15 +187,15 @@
   a DNS, HTTPS, Nginx, backend, or Lean deployment failure.
 - Current P0 ops helper templates live under `deploy/`:
   `backup_sqlite.example.sh` for SQLite backups and
-  `healthcheck.example.sh` for non-mutating health monitoring. Routine health
-  checks should use `/health` only and must not run live `/formalize`.
+  `healthcheck.example.sh` for non-mutating health monitoring. The live VPS has
+  the MVP local backup, health-monitor, Docker log-limit, and Nginx logrotate
+  check baseline installed. Routine health checks should use `/health` only
+  and must not run live `/formalize`.
 
 ## Deferred
 
-- Installing VPS cron jobs for backups and health monitoring.
-- Applying VPS host Docker daemon log-size limits.
-- Verifying or adjusting VPS host Nginx logrotate policy.
-- Full monitoring, alerts, and structured production observability.
+- Offsite backups and restore drills beyond local 14-day VPS retention.
+- Alerts and structured production monitoring/observability.
 - Protected admin/operator access for `/review/` before exposing review
   actions in public website mode.
 - Authentication UX, task list, and trusted DB browser beyond the Phase 1
@@ -203,8 +208,8 @@
 - Live Loogle external search smoke test.
 - Local Mathlib search.
 - Larger benchmark dataset beyond the checked-in smoke JSONL files.
-- Persistent/distributed rate limiting, structured logging, monitoring, and
-  production observability.
+- Persistent/distributed rate limiting, structured logging, and production
+  observability beyond the MVP local `/health` monitor.
 - Frontend production hosting automation.
 - Official OpenAI endpoint smoke test.
 - OAuth/full user accounts, billing, and distributed Redis/gateway rate
