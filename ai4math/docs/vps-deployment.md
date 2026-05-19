@@ -29,6 +29,10 @@ www.leanformalizer.com CNAME  leanformalizer.com
 HTTPS is terminated by host Nginx using Let's Encrypt / certbot, and
 `certbot renew --dry-run` succeeded.
 
+P1A public ingress abuse/cost protection is installed and verified on the VPS.
+Nginx config was backed up before the change, `nginx -t` passed, and Nginx
+reload succeeded.
+
 Public mode worked as intended: users enter only a math problem and do not
 enter product keys or provider keys. The browser frontend showed Backend
 Online and API base URL `https://leanformalizer.com`.
@@ -39,6 +43,8 @@ Verified non-live HTTPS checks:
 - `https://leanformalizer.com/` returned the frontend HTML.
 - A fake `/candidates/<id>` reached FastAPI and returned JSON `404`.
 - `/review/...` returned Nginx `404`, as intended for public mode.
+
+No live `/formalize` smoke was run during the P1A ingress guard install.
 
 The full live smoke
 `public website -> OpenAI-compatible provider -> Lean -> validation` returned
@@ -71,11 +77,14 @@ Included:
 - installed MVP local operations baseline on the public VPS: SQLite backup
   cron with 14-day local retention, non-mutating `/health` monitor cron,
   Docker `json-file` log limits, and Nginx logrotate dry-run/debug check
+- installed P1A host Nginx ingress abuse/cost guard for public `/formalize`
 
 Deferred:
 
 - PostgreSQL and Alembic migrations
-- persistent or distributed rate limiting
+- P1B provider/backend resilience: better provider quota/error UX,
+  backend/provider error classification, and persistent/distributed rate
+  limiting
 - pgvector and embedding retrieval
 - proof generation
 - live Loogle enablement
@@ -568,23 +577,64 @@ Recommended route shape until production CORS is explicitly implemented:
 This avoids wildcard production CORS and keeps the current backend CORS policy
 unchanged.
 
-Lean-backed formalization can take several minutes on a cold small VPS. Set a
-long reverse-proxy timeout for `/formalize` and `/formalize/` routes, for
-example `900s` with Nginx:
+## Public Ingress Abuse Guard
+
+The public VPS has P1A Nginx ingress protection installed for
+`https://leanformalizer.com`. This is a host-level abuse and cost guard around
+the expensive formalization start path; it does not replace backend validation,
+Lean checking, or human review.
+
+Installed baseline:
+
+- exact `/formalize` is the route that starts expensive LLM and Lean work
+- exact `/formalize` uses `limit_req zone=ai4math_formalize burst=2 nodelay`
+  with `limit_req_zone` rate `3r/m` per remote address
+- per-IP connection limiting uses `limit_conn ai4math_conn 10`
+- request bodies are capped with `client_max_body_size 128k`
+- Nginx limit responses use `limit_req_status 429` and
+  `limit_conn_status 429`
+- exact `/formalize` preserves long
+  `proxy_read_timeout` / `proxy_send_timeout` / `send_timeout` values of `900s`
+  for legitimate long-running requests
+- `/formalize/` is the task read/polling path and is not used to start new
+  LLM or Lean work; keep it on a lower read-timeout path
+- `/review/` returns Nginx `404` in public mode
+- HTTP redirects to HTTPS
+- security headers include `X-Content-Type-Options: nosniff` and
+  `Referrer-Policy: same-origin`
+- routine checks must use `/health` only; do not use `/formalize` for uptime,
+  cron, or routine deployment checks
+
+Lean-backed formalization can take several minutes on a cold small VPS. Keep a
+long reverse-proxy timeout on exact `/formalize`, for example `900s` with
+Nginx, while leaving `/formalize/` as a polling/read route:
 
 ```nginx
+limit_req_zone $binary_remote_addr zone=ai4math_formalize:10m rate=3r/m;
+limit_conn_zone $binary_remote_addr zone=ai4math_conn:10m;
+limit_req_status 429;
+limit_conn_status 429;
+
 location = /formalize {
+    limit_req zone=ai4math_formalize burst=2 nodelay;
+    limit_conn ai4math_conn 10;
+    client_max_body_size 128k;
     proxy_pass http://127.0.0.1:8000;
     proxy_read_timeout 900s;
     proxy_send_timeout 900s;
+    send_timeout 900s;
     proxy_connect_timeout 30s;
 }
 
 location /formalize/ {
     proxy_pass http://127.0.0.1:8000;
-    proxy_read_timeout 900s;
-    proxy_send_timeout 900s;
+    proxy_read_timeout 60s;
+    proxy_send_timeout 60s;
     proxy_connect_timeout 30s;
+}
+
+location /review/ {
+    return 404;
 }
 ```
 

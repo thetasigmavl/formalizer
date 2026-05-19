@@ -122,6 +122,18 @@
   smoke was run during ops installation. Backups are local to the VPS and can
   contain sensitive submitted problems, generated Lean, validation reports,
   review notes, and trusted formalizations.
+- P1A Nginx abuse/cost guard is installed and verified on the public VPS for
+  `https://leanformalizer.com`. The host Nginx ingress now rate-limits the
+  expensive exact `POST /formalize` path at `3r/m` per remote address with
+  `burst=2 nodelay`, caps per-IP concurrent connections at `10`, limits request
+  bodies to `128k`, and returns `429` for Nginx limit responses. The exact
+  `/formalize` route keeps long `900s` proxy/read/send timeouts so legitimate
+  Lean-backed requests can finish, while `/formalize/` remains the task
+  read/polling path and does not start new LLM or Lean work. Public `/review/`
+  returns Nginx `404`, HTTP redirects to HTTPS, and public non-live checks
+  passed for `/health`, frontend root, fake `/candidates/<id>` JSON `404`, and
+  `/review/...` Nginx `404`. No live `/formalize` smoke was run during this
+  install.
 
 ## Current
 
@@ -191,9 +203,16 @@
   the MVP local backup, health-monitor, Docker log-limit, and Nginx logrotate
   check baseline installed. Routine health checks should use `/health` only
   and must not run live `/formalize`.
+- Current public ingress posture includes the P1A Nginx abuse/cost guard for
+  `/formalize`. It protects the provider/Lean-costly start-work endpoint from
+  burst abuse while preserving the long timeout needed by legitimate
+  formalization requests.
 
 ## Deferred
 
+- P1B provider and backend resilience: better provider quota/error UX,
+  backend/provider error classification, and persistent/distributed rate
+  limiting.
 - Offsite backups and restore drills beyond local 14-day VPS retention.
 - Alerts and structured production monitoring/observability.
 - Protected admin/operator access for `/review/` before exposing review
@@ -208,8 +227,8 @@
 - Live Loogle external search smoke test.
 - Local Mathlib search.
 - Larger benchmark dataset beyond the checked-in smoke JSONL files.
-- Persistent/distributed rate limiting, structured logging, and production
-  observability beyond the MVP local `/health` monitor.
+- Structured logging and production observability beyond the MVP local
+  `/health` monitor.
 - Frontend production hosting automation.
 - Official OpenAI endpoint smoke test.
 - OAuth/full user accounts, billing, and distributed Redis/gateway rate

@@ -44,6 +44,13 @@ installed and verified:
   `https://leanformalizer.com/` returned frontend HTML `200`.
 - Host Nginx logrotate config was checked with a logrotate dry-run/debug pass.
 - No live `/formalize` smoke was run during ops installation.
+- P1A Nginx abuse/cost guard is installed and verified for
+  `https://leanformalizer.com`. It rate-limits the expensive exact
+  `/formalize` start-work route at `3r/m` with `burst=2 nodelay`, caps per-IP
+  connections at `10`, limits request bodies to `128k`, returns `429` for
+  limit responses, keeps long `900s` timeouts for legitimate `/formalize`
+  requests, keeps `/formalize/` as a lower-timeout read/polling path, and
+  returns Nginx `404` for public `/review/`.
 
 After one day, check backup and monitor output:
 
@@ -55,6 +62,31 @@ tail -n 50 /opt/ai4math/backups/healthcheck.log
 
 Routine health checks remain limited to `/health`; do not use `/formalize` for
 cron or uptime monitoring.
+
+## P1A Ingress Verification
+
+The P1A ingress guard was verified with non-live public checks only. These
+commands do not start formalization, spend provider budget, run Loogle, or run
+Lean:
+
+```bash
+curl -fsS https://leanformalizer.com/health
+curl -fsSI https://leanformalizer.com/
+curl -s -o /tmp/ai4math-candidate-check.json -w "%{http_code}\n" \
+  https://leanformalizer.com/candidates/00000000-0000-0000-0000-000000000000
+curl -s -o /dev/null -w "%{http_code}\n" \
+  https://leanformalizer.com/review/00000000-0000-0000-0000-000000000000/accept
+```
+
+Expected results:
+
+- `/health` returns `200 {"status":"ok"}`.
+- `/` returns frontend HTML `200`.
+- fake `/candidates/<id>` reaches FastAPI and returns JSON `404`.
+- public `/review/...` returns Nginx `404`.
+
+Do not add `/formalize` to routine verification. Exact `/formalize` starts
+expensive LLM and Lean work; `/formalize/` is only the task read/polling path.
 
 ## SQLite Backups
 
