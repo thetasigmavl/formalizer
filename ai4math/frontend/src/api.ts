@@ -61,6 +61,7 @@ export interface Candidate {
 export interface PipelineError {
   stage?: string;
   message?: string;
+  error_type?: string;
   details?: unknown;
   retryable?: boolean;
   task_id?: string;

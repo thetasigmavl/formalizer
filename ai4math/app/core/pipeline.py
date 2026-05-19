@@ -18,6 +18,7 @@ from app.db.repositories import (
 from app.lean.checker import LeanCheckResult, check_lean_candidate
 from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient, LLMProviderCallError, LLMResponseError
+from app.llm.errors import ProviderErrorInfo
 from app.llm.schemas import (
     CanonicalizerRequest,
     FormalizerRequest,
@@ -289,16 +290,18 @@ class FormalizationTask:
         message: str,
         details: Mapping[str, Any] | None = None,
         retryable: bool = False,
+        error_type: str | None = None,
     ) -> None:
-        self.errors.append(
-            {
-                "stage": stage,
-                "message": message,
-                "details": dict(details or {}),
-                "retryable": retryable,
-                "task_id": self.task_id,
-            }
-        )
+        error_record = {
+            "stage": stage,
+            "message": message,
+            "details": dict(details or {}),
+            "retryable": retryable,
+            "task_id": self.task_id,
+        }
+        if error_type:
+            error_record["error_type"] = error_type
+        self.errors.append(error_record)
         self.updated_at = time.time()
 
     def to_dict(self) -> JsonDict:
@@ -582,20 +585,47 @@ class FormalizationPipeline:
             task.set_status(TaskStatus.GENERATED)
             self._persist_task(task)
         except LLMProviderCallError as exc:
+            error_info = getattr(exc, "error_info", None)
+            provider_error_info = (
+                error_info if isinstance(error_info, ProviderErrorInfo) else None
+            )
             task.add_error(
                 stage="llm",
-                message="LLM provider request failed",
-                details={"error": str(exc)},
-                retryable=True,
+                message=_provider_failure_message(provider_error_info),
+                details=_provider_error_details(exc, provider_error_info),
+                retryable=(
+                    provider_error_info.retryable
+                    if provider_error_info is not None
+                    else True
+                ),
+                error_type=(
+                    provider_error_info.error_type
+                    if provider_error_info is not None
+                    else None
+                ),
             )
             task.set_status(TaskStatus.REJECTED)
             self._persist_task(task)
             return task
         except LLMResponseError as exc:
+            error_info = getattr(exc, "error_info", None)
+            provider_error_info = (
+                error_info if isinstance(error_info, ProviderErrorInfo) else None
+            )
             task.add_error(
                 stage="llm",
                 message="LLM response could not be parsed",
-                details={"error": str(exc)},
+                details=_provider_error_details(exc, provider_error_info),
+                retryable=(
+                    provider_error_info.retryable
+                    if provider_error_info is not None
+                    else False
+                ),
+                error_type=(
+                    provider_error_info.error_type
+                    if provider_error_info is not None
+                    else None
+                ),
             )
             task.set_status(TaskStatus.REJECTED)
             self._persist_task(task)
@@ -816,6 +846,33 @@ def _candidate_provenance(record: LLMCallRecord) -> JsonDict:
         "generation_prompt_hash": record.prompt_hash,
         "generation_prompt_version": record.prompt_version,
     }
+
+
+def _provider_failure_message(error_info: ProviderErrorInfo | None) -> str:
+    if error_info is None:
+        return "LLM provider request failed"
+    if error_info.error_type == "provider_quota_exceeded":
+        return "LLM provider quota or budget was exceeded"
+    if error_info.error_type == "provider_rate_limited":
+        return "LLM provider rate limit was reached"
+    if error_info.error_type == "provider_auth_error":
+        return "LLM provider credential or configuration is invalid"
+    if error_info.error_type == "provider_timeout":
+        return "LLM provider request timed out"
+    if error_info.error_type == "provider_network_error":
+        return "LLM provider network request failed"
+    if error_info.error_type == "provider_bad_response":
+        return "LLM provider returned an invalid response"
+    return "LLM provider request failed"
+
+
+def _provider_error_details(
+    exc: Exception,
+    error_info: ProviderErrorInfo | None,
+) -> JsonDict:
+    if error_info is not None:
+        return error_info.to_dict()
+    return {"error": str(exc)}
 
 
 def _exception_validation_run(candidate: CandidateResult, exc: Exception) -> JsonDict:

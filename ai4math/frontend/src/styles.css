@@ -504,6 +504,22 @@ form,
   overflow-wrap: anywhere;
 }
 
+.error-hint {
+  margin: 4px 0 0;
+  color: #8f1f17;
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.error-metadata {
+  margin-top: 6px;
+}
+
+.error-metadata dt,
+.error-metadata dd {
+  font-size: 0.76rem;
+}
+
 .empty-state {
   display: grid;
   gap: 8px;

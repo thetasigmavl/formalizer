@@ -7,6 +7,13 @@ from dataclasses import dataclass
 from json import JSONDecodeError
 from typing import Any, Generic, Protocol, Sequence, TypeVar
 
+from app.llm.errors import (
+    PROVIDER_BAD_RESPONSE,
+    ProviderErrorInfo,
+    classify_provider_error,
+    provider_error_info_from_exception,
+    sanitize_provider_message,
+)
 from app.llm.prompts import PromptStore, render_prompt
 from app.llm.schemas import (
     BacktranslatorRequest,
@@ -48,6 +55,15 @@ class LLMProvider(Protocol):
 class LLMResponseError(ValueError):
     """Base class for LLM response parsing and schema errors."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_info: ProviderErrorInfo | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_info = error_info
+
 
 class MalformedLLMResponseError(LLMResponseError):
     """Raised when a provider response is not valid JSON."""
@@ -59,6 +75,15 @@ class LLMResponseSchemaError(LLMResponseError):
 
 class LLMProviderCallError(RuntimeError):
     """Raised when the provider cannot complete the model request."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_info: ProviderErrorInfo | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_info = error_info
 
 
 @dataclass(frozen=True)
@@ -195,10 +220,15 @@ class LLMClient:
                 max_tokens=resolved_max_tokens,
             )
         except Exception as exc:
+            error_info = provider_error_info_from_exception(exc) or classify_provider_error(
+                message=str(exc),
+                exception=exc,
+            )
             raise LLMProviderCallError(
                 "Provider request failed for "
                 f"provider {self._provider_name!r}, model {self._model_name!r}, "
-                f"prompt {prompt_name!r}: {exc}"
+                f"prompt {prompt_name!r}: {error_info.error_type}: {error_info.message}",
+                error_info=error_info,
             ) from exc
         parsed_response = self._parse_json(raw_response, prompt_name)
 
@@ -206,7 +236,12 @@ class LLMClient:
             response = response_schema.from_dict(parsed_response)  # type: ignore[attr-defined]
         except SchemaValidationError as exc:
             raise LLMResponseSchemaError(
-                f"Schema validation failed for prompt {prompt_name!r}: {exc}"
+                f"Schema validation failed for prompt {prompt_name!r}: {exc}",
+                error_info=ProviderErrorInfo(
+                    error_type=PROVIDER_BAD_RESPONSE,
+                    message="Provider response JSON did not match the expected schema",
+                    retryable=False,
+                ),
             ) from exc
 
         record = LLMCallRecord(
@@ -227,19 +262,29 @@ class LLMClient:
         try:
             parsed = json.loads(raw_response)
         except JSONDecodeError as exc:
-            snippet = raw_response[:160].replace("\n", "\\n")
+            snippet = sanitize_provider_message(raw_response[:160].replace("\n", "\\n"))
             raise MalformedLLMResponseError(
                 "Malformed JSON from "
                 f"provider {self._provider_name!r}, model {self._model_name!r}, "
                 f"prompt {prompt_name!r}: {exc.msg} at line {exc.lineno} column {exc.colno}. "
-                f"Raw response begins with: {snippet!r}"
+                f"Raw response begins with: {snippet!r}",
+                error_info=ProviderErrorInfo(
+                    error_type=PROVIDER_BAD_RESPONSE,
+                    message="Provider response was not valid JSON",
+                    retryable=False,
+                ),
             ) from exc
 
         if not isinstance(parsed, dict):
             raise MalformedLLMResponseError(
                 "Malformed JSON from "
                 f"provider {self._provider_name!r}, model {self._model_name!r}, "
-                f"prompt {prompt_name!r}: expected a top-level JSON object"
+                f"prompt {prompt_name!r}: expected a top-level JSON object",
+                error_info=ProviderErrorInfo(
+                    error_type=PROVIDER_BAD_RESPONSE,
+                    message="Provider response JSON was not a top-level object",
+                    retryable=False,
+                ),
             )
         return parsed
 

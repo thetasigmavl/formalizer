@@ -4,6 +4,14 @@ import unittest
 from unittest.mock import patch
 
 from app.llm.client import LLMClient, MalformedLLMResponseError
+from app.llm.errors import (
+    PROVIDER_AUTH_ERROR,
+    PROVIDER_BAD_RESPONSE,
+    PROVIDER_NETWORK_ERROR,
+    PROVIDER_QUOTA_EXCEEDED,
+    PROVIDER_RATE_LIMITED,
+    PROVIDER_TIMEOUT,
+)
 from app.llm.openai_provider import OpenAIProvider, OpenAIProviderError
 from app.llm.schemas import CanonicalizerRequest
 
@@ -37,6 +45,41 @@ class FakeChatClient:
 class FakeOpenAIClient:
     def __init__(self, output_text: str, error: Exception | None = None) -> None:
         self.chat = FakeChatClient(output_text, error)
+
+
+class FakeMalformedOpenAIClient:
+    class _Completions:
+        def create(self, **kwargs: object) -> object:
+            return {"unexpected": True}
+
+    class _Chat:
+        def __init__(self) -> None:
+            self.completions = FakeMalformedOpenAIClient._Completions()
+
+    def __init__(self) -> None:
+        self.chat = self._Chat()
+
+
+class FakeProviderHttpError(Exception):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int,
+        code: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.body = {"error": {"message": message, "code": code}}
+
+
+class FakeProviderTimeoutError(TimeoutError):
+    pass
+
+
+class FakeProviderConnectionError(ConnectionError):
+    pass
 
 
 class OpenAIProviderTests(unittest.TestCase):
@@ -205,6 +248,108 @@ class OpenAIProviderTests(unittest.TestCase):
         self.assertIn("[redacted_base_url]", message)
         self.assertNotIn("test-key", message)
         self.assertNotIn("gateway.example", message)
+
+    def test_openai_provider_classifies_daily_limit_quota_errors(self) -> None:
+        provider = OpenAIProvider(
+            api_key="test-key",
+            model_name="test-model",
+            client=FakeOpenAIClient(
+                "",
+                error=FakeProviderHttpError(
+                    "DAILY_LIMIT_EXCEEDED: USAGE_LIMIT_EXCEEDED",
+                    status_code=429,
+                    code="DAILY_LIMIT_EXCEEDED",
+                ),
+            ),
+        )
+
+        with self.assertRaises(OpenAIProviderError) as context:
+            provider.complete(
+                prompt_name="canonicalizer",
+                prompt="Return JSON.",
+                temperature=0.0,
+                max_tokens=10,
+            )
+
+        info = context.exception.error_info
+        self.assertIsNotNone(info)
+        self.assertEqual(info.error_type, PROVIDER_QUOTA_EXCEEDED)
+        self.assertEqual(info.status_code, 429)
+        self.assertEqual(info.provider_code, "DAILY_LIMIT_EXCEEDED")
+        self.assertTrue(info.retryable)
+
+    def test_openai_provider_classifies_generic_rate_limit_errors(self) -> None:
+        provider = OpenAIProvider(
+            api_key="test-key",
+            model_name="test-model",
+            client=FakeOpenAIClient(
+                "",
+                error=FakeProviderHttpError(
+                    "Too many requests",
+                    status_code=429,
+                    code="rate_limit_exceeded",
+                ),
+            ),
+        )
+
+        with self.assertRaises(OpenAIProviderError) as context:
+            provider.complete(
+                prompt_name="canonicalizer",
+                prompt="Return JSON.",
+                temperature=0.0,
+                max_tokens=10,
+            )
+
+        self.assertEqual(context.exception.error_info.error_type, PROVIDER_RATE_LIMITED)
+        self.assertEqual(context.exception.error_info.status_code, 429)
+
+    def test_openai_provider_classifies_auth_timeout_network_and_bad_response(self) -> None:
+        auth_provider = OpenAIProvider(
+            api_key="test-key",
+            model_name="test-model",
+            client=FakeOpenAIClient(
+                "",
+                error=FakeProviderHttpError(
+                    "invalid_api_key",
+                    status_code=401,
+                    code="invalid_api_key",
+                ),
+            ),
+        )
+        timeout_provider = OpenAIProvider(
+            api_key="test-key",
+            model_name="test-model",
+            client=FakeOpenAIClient("", error=FakeProviderTimeoutError("request timed out")),
+        )
+        network_provider = OpenAIProvider(
+            api_key="test-key",
+            model_name="test-model",
+            client=FakeOpenAIClient(
+                "",
+                error=FakeProviderConnectionError("Temporary failure in name resolution"),
+            ),
+        )
+        bad_response_provider = OpenAIProvider(
+            api_key="test-key",
+            model_name="test-model",
+            client=FakeMalformedOpenAIClient(),
+        )
+
+        for provider, expected_type in (
+            (auth_provider, PROVIDER_AUTH_ERROR),
+            (timeout_provider, PROVIDER_TIMEOUT),
+            (network_provider, PROVIDER_NETWORK_ERROR),
+            (bad_response_provider, PROVIDER_BAD_RESPONSE),
+        ):
+            with self.subTest(expected_type=expected_type):
+                with self.assertRaises(OpenAIProviderError) as context:
+                    provider.complete(
+                        prompt_name="canonicalizer",
+                        prompt="Return JSON.",
+                        temperature=0.0,
+                        max_tokens=10,
+                    )
+                self.assertEqual(context.exception.error_info.error_type, expected_type)
 
 
 if __name__ == "__main__":

@@ -134,6 +134,17 @@
   passed for `/health`, frontend root, fake `/candidates/<id>` JSON `404`, and
   `/review/...` Nginx `404`. No live `/formalize` smoke was run during this
   install.
+- P1B provider error classification and user-facing quota/error UX is
+  implemented for mocked/offline coverage. OpenAI/OpenAI-compatible failures
+  are classified into structured categories including
+  `provider_quota_exceeded`, `provider_rate_limited`, `provider_auth_error`,
+  `provider_timeout`, `provider_network_error`, `provider_bad_response`, and
+  `provider_unknown_error`. A provider quota exhaustion such as
+  `429 DAILY_LIMIT_EXCEEDED` / `USAGE_LIMIT_EXCEEDED` is now recorded and shown
+  as an upstream provider budget/quota issue, not a DNS, HTTPS, Nginx, backend,
+  Lean, or theorem validation failure. Failed provider calls still reject the
+  task, produce no Lean candidate, and do not bypass Lean checking or human
+  review trust boundaries.
 
 ## Current
 
@@ -210,8 +221,7 @@
 
 ## Deferred
 
-- P1B provider and backend resilience: better provider quota/error UX,
-  backend/provider error classification, and persistent/distributed rate
+- Provider key rotation/load balancing and persistent/distributed provider rate
   limiting.
 - Offsite backups and restore drills beyond local 14-day VPS retention.
 - Alerts and structured production monitoring/observability.

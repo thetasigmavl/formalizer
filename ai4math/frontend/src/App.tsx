@@ -1107,14 +1107,50 @@ function ErrorList({ errors }: { errors: unknown[] }) {
     <ul className="plain-list">
       {errors.map((error, index) => {
         const record = asRecord(error);
+        const providerMessage = providerErrorMessage(record);
         return (
           <li key={index}>
             <strong>{displayValue(record?.stage ?? "error")}</strong>:{" "}
             {displayValue(record?.message ?? error)}
+            {providerMessage ? <p className="error-hint">{providerMessage}</p> : null}
+            {record ? <ErrorMetadata error={record} /> : null}
           </li>
         );
       })}
     </ul>
+  );
+}
+
+function ErrorMetadata({ error }: { error: Record<string, unknown> }) {
+  const details = asRecord(error.details);
+  const errorType = error.error_type ?? details?.provider_error_type ?? details?.error_type;
+  const statusCode = details?.provider_status_code;
+  const providerCode = details?.provider_error_code;
+  if (!errorType && !statusCode && !providerCode) {
+    return null;
+  }
+
+  return (
+    <dl className="definition-list compact error-metadata">
+      {errorType ? (
+        <div>
+          <dt>Type</dt>
+          <dd>{displayValue(errorType)}</dd>
+        </div>
+      ) : null}
+      {statusCode ? (
+        <div>
+          <dt>Provider status</dt>
+          <dd>{displayValue(statusCode)}</dd>
+        </div>
+      ) : null}
+      {providerCode ? (
+        <div>
+          <dt>Provider code</dt>
+          <dd>{displayValue(providerCode)}</dd>
+        </div>
+      ) : null}
+    </dl>
   );
 }
 
@@ -1249,6 +1285,35 @@ function toAppError(error: unknown): AppError {
     status: null,
     retryAfter: null
   };
+}
+
+function providerErrorMessage(error: Record<string, unknown> | null): string | null {
+  if (!error) {
+    return null;
+  }
+  const details = asRecord(error.details);
+  const errorType = String(
+    error.error_type ?? details?.provider_error_type ?? details?.error_type ?? ""
+  );
+
+  switch (errorType) {
+    case "provider_quota_exceeded":
+      return "Provider quota or rate limit was reached. The deployment is working, but the upstream LLM provider rejected the request. Try again later or rotate the server-side provider key.";
+    case "provider_rate_limited":
+      return "Provider quota or rate limit was reached. The deployment is working, but the upstream LLM provider rejected the request. Try again later.";
+    case "provider_auth_error":
+      return "The server-side LLM provider credential or provider configuration is invalid. Public users do not need to enter a provider key.";
+    case "provider_timeout":
+      return "The upstream LLM provider timed out before returning a candidate. This is separate from Lean checking and theorem validation.";
+    case "provider_network_error":
+      return "The backend could not reach the upstream LLM provider. This is a provider network path issue, not a Lean or theorem validation failure.";
+    case "provider_bad_response":
+      return "The upstream LLM provider returned an invalid or malformed response, so no Lean candidate was produced.";
+    case "provider_unknown_error":
+      return "The upstream LLM provider failed before producing a Lean candidate.";
+    default:
+      return null;
+  }
 }
 
 function clampMaxCandidates(value: number) {

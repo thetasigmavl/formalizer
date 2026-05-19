@@ -4,6 +4,16 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from app.llm.errors import (
+    ProviderErrorInfo,
+    ProviderRequestError,
+    bad_response_error_info,
+    classify_provider_error,
+    extract_provider_code,
+    extract_provider_message,
+    extract_status_code,
+)
+
 
 OPENAI_JSON_INSTRUCTIONS = (
     "You are the AI4Math Lean formalization assistant. "
@@ -12,8 +22,16 @@ OPENAI_JSON_INSTRUCTIONS = (
 )
 
 
-class OpenAIProviderError(RuntimeError):
+class OpenAIProviderError(ProviderRequestError):
     """Raised when the OpenAI provider cannot complete a request."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_info: ProviderErrorInfo | None = None,
+    ) -> None:
+        super().__init__(message, error_info=error_info)
 
 
 class OpenAIProvider:
@@ -72,22 +90,41 @@ class OpenAIProvider:
                 response_format={"type": "json_object"},
             )
         except Exception as exc:
-            message = _redact_provider_error(
-                str(exc),
+            provider_message = _redact_provider_error(
+                extract_provider_message(exc),
                 api_key=self._api_key,
                 base_url=self.base_url,
+            )
+            provider_code = extract_provider_code(exc)
+            if provider_code:
+                provider_code = _redact_provider_error(
+                    provider_code,
+                    api_key=self._api_key,
+                    base_url=self.base_url,
+                )
+            error_info = classify_provider_error(
+                message=provider_message,
+                status_code=extract_status_code(exc),
+                provider_code=provider_code,
+                exception=exc,
             )
             raise OpenAIProviderError(
                 "OpenAI request failed for "
                 f"prompt {prompt_name!r}, model {self.model_name!r}, "
-                f"base_url_configured={self.base_url_configured}: {message}"
+                f"base_url_configured={self.base_url_configured}: "
+                f"{error_info.error_type}: {error_info.message}",
+                error_info=error_info,
             ) from None
 
         raw_text = _extract_response_text(response)
         if not raw_text.strip():
+            error_info = bad_response_error_info(
+                "OpenAI response did not contain text output"
+            )
             raise OpenAIProviderError(
                 "OpenAI response did not contain text output for "
-                f"prompt {prompt_name!r}, model {self.model_name!r}"
+                f"prompt {prompt_name!r}, model {self.model_name!r}",
+                error_info=error_info,
             )
         return raw_text
 
@@ -132,9 +169,8 @@ def _extract_response_text(response: Any) -> str:
     if isinstance(response, str):
         return response
 
-    raise OpenAIProviderError(
-        "OpenAI response shape is missing choices[0].message.content"
-    )
+    message = "OpenAI response shape is missing choices[0].message.content"
+    raise OpenAIProviderError(message, error_info=bad_response_error_info(message))
 
 
 def _get(value: Any, name: str) -> Any:

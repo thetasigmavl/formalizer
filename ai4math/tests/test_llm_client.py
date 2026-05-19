@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from app.llm.client import LLMClient, LLMProviderCallError, MalformedLLMResponseError
+from app.llm.errors import PROVIDER_BAD_RESPONSE, PROVIDER_UNKNOWN_ERROR
 from app.llm.mock_provider import MockLLMProvider
 from app.llm.prompts import load_prompt
 from app.llm.schemas import (
@@ -141,6 +142,17 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("failing", message)
         self.assertIn("test-model", message)
         self.assertIn("canonicalizer", message)
+        self.assertEqual(context.exception.error_info.error_type, PROVIDER_UNKNOWN_ERROR)
+
+    def test_malformed_json_is_classified_as_bad_provider_response(self) -> None:
+        provider = MockLLMProvider(responses={"canonicalizer": "not json at all"})
+        client = LLMClient(provider)
+
+        with self.assertRaises(MalformedLLMResponseError) as context:
+            client.canonicalize(CanonicalizerRequest(problem="A theorem."))
+
+        self.assertEqual(context.exception.error_info.error_type, PROVIDER_BAD_RESPONSE)
+        self.assertFalse(context.exception.error_info.retryable)
 
     def test_prompt_hash_and_version_are_recorded(self) -> None:
         provider = MockLLMProvider()
