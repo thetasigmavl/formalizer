@@ -145,6 +145,13 @@
   Lean, or theorem validation failure. Failed provider calls still reject the
   task, produce no Lean candidate, and do not bypass Lean checking or human
   review trust boundaries.
+- P2A formalization timing trace is implemented for latency diagnosis. Each
+  task response and persisted task record now includes numeric stage timings
+  for canonicalization, normalization, retrieval, formalization, Lean check,
+  validation, and final persistence. The frontend shows a compact Task Result
+  diagnostics section with total latency and the slowest stage. This is
+  observability only: it does not optimize, skip, or weaken LLM generation,
+  Lean checking, semantic validation, or human-review trusted writes.
 
 ## Current
 
@@ -218,6 +225,10 @@
   `/formalize`. It protects the provider/Lean-costly start-work endpoint from
   burst abuse while preserving the long timeout needed by legitimate
   formalization requests.
+- Current latency hypothesis: public formalization can take about five minutes,
+  and a prior cold direct Lean/Mathlib check took about 454 seconds on the VPS.
+  Lean/Mathlib cold or warm behavior is suspected, but the P2A timing trace
+  should be inspected before any optimization or timeout changes.
 
 ## Deferred
 

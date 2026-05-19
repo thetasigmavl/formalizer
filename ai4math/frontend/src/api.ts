@@ -68,6 +68,19 @@ export interface PipelineError {
   [key: string]: unknown;
 }
 
+export interface TimingStage {
+  name: string;
+  duration_ms: number;
+  skipped?: boolean;
+  [key: string]: unknown;
+}
+
+export interface TimingTrace {
+  total_ms: number;
+  stages: TimingStage[];
+  [key: string]: unknown;
+}
+
 export interface FormalizationTask {
   task_id: string;
   status: string;
@@ -86,6 +99,7 @@ export interface FormalizationTask {
   max_candidates?: number;
   llm_calls?: unknown[];
   errors?: PipelineError[];
+  timings?: TimingTrace | null;
   [key: string]: unknown;
 }
 

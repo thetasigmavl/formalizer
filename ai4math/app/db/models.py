@@ -50,6 +50,11 @@ class FormalizationTaskModel(Base):
         nullable=False,
         default=list,
     )
+    timings: Mapped[dict[str, Any]] = mapped_column(
+        SAJSON,
+        nullable=False,
+        default=dict,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utc_now,

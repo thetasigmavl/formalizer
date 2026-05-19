@@ -309,6 +309,7 @@ class SqlAlchemyFormalizationRepository:
                 best_candidate_id=task.get("best_candidate_id"),
                 errors=list(task.get("errors") or []),
                 llm_calls=list(task.get("llm_calls") or []),
+                timings=dict(task.get("timings") or {}),
             )
             session.add(model)
             session.commit()
@@ -627,6 +628,7 @@ def _apply_task_updates(task: FormalizationTaskModel, updates: Mapping[str, Any]
         "best_candidate_id",
         "errors",
         "llm_calls",
+        "timings",
     }
     for key in field_names:
         if key in updates:
@@ -655,6 +657,7 @@ def _base_task_record(task: Mapping[str, Any]) -> JsonDict:
         "validation_verdict": task.get("validation_verdict"),
         "errors": copy.deepcopy(list(task.get("errors") or [])),
         "llm_calls": copy.deepcopy(list(task.get("llm_calls") or [])),
+        "timings": copy.deepcopy(dict(task.get("timings") or {})),
     }
 
 
@@ -757,6 +760,7 @@ def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
         "validation_verdict": validation_verdict,
         "errors": copy.deepcopy(task.errors or []),
         "llm_calls": copy.deepcopy(task.llm_calls or []),
+        "timings": copy.deepcopy(task.timings or {}),
         "created_at": _datetime_to_timestamp(task.created_at),
         "updated_at": _datetime_to_timestamp(task.updated_at),
     }

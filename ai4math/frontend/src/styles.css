@@ -436,6 +436,51 @@ form,
   gap: 10px;
 }
 
+.timing-summary {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.7fr) minmax(180px, 1.3fr);
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.timing-list {
+  display: grid;
+  gap: 6px;
+}
+
+.timing-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 9px;
+  border: 1px solid #d9e1ec;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.timing-row span {
+  min-width: 0;
+  color: #334155;
+  font-size: 0.82rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.timing-row strong {
+  color: #18202f;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.timing-row.skipped {
+  background: #f8fafc;
+}
+
+.timing-row.skipped strong {
+  color: #64748b;
+}
+
 .info-block {
   min-width: 0;
 }
@@ -790,6 +835,7 @@ code {
   .connection-panel,
   .form-grid,
   .summary-grid,
+  .timing-summary,
   .metric-row,
   .validation-grid {
     grid-template-columns: 1fr;

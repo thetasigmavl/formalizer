@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from numbers import Number
 import socket
 import unittest
 from unittest.mock import patch
@@ -128,6 +129,18 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
         self.assertGreaterEqual(payload["validation_score"], 0.88)
         self.assertIn("roundtrip", payload["validation_report"])
+        self.assert_timing_trace(
+            payload["timings"],
+            [
+                "canonicalize",
+                "normalize",
+                "retrieval",
+                "formalize",
+                "lean_check",
+                "validation",
+                "persistence",
+            ],
+        )
 
     def test_get_formalize_returns_same_task(self) -> None:
         import asyncio
@@ -267,6 +280,29 @@ class FormalizeApiTests(unittest.TestCase):
         )
         self.assertEqual(payload["errors"][0]["error_type"], PROVIDER_AUTH_ERROR)
         self.assertFalse(payload["errors"][0]["retryable"])
+        self.assert_timing_trace(
+            payload["timings"],
+            [
+                "canonicalize",
+                "normalize",
+                "retrieval",
+                "formalize",
+                "lean_check",
+                "validation",
+                "persistence",
+            ],
+        )
+        stage_by_name = {
+            stage["name"]: stage
+            for stage in payload["timings"]["stages"]
+        }
+        self.assertFalse(stage_by_name["canonicalize"].get("skipped", False))
+        self.assertTrue(stage_by_name["normalize"]["skipped"])
+        self.assertTrue(stage_by_name["retrieval"]["skipped"])
+        self.assertTrue(stage_by_name["formalize"]["skipped"])
+        self.assertTrue(stage_by_name["lean_check"]["skipped"])
+        self.assertTrue(stage_by_name["validation"]["skipped"])
+        self.assertTrue(stage_by_name["persistence"]["skipped"])
 
     def test_provider_quota_failure_returns_structured_rejected_task(self) -> None:
         import asyncio
@@ -323,6 +359,12 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(error["details"]["provider_error_type"], PROVIDER_QUOTA_EXCEEDED)
         self.assertEqual(error["details"]["provider_status_code"], 429)
         self.assertEqual(error["details"]["provider_error_code"], "DAILY_LIMIT_EXCEEDED")
+        stage_by_name = {
+            stage["name"]: stage
+            for stage in payload["timings"]["stages"]
+        }
+        self.assertFalse(stage_by_name["canonicalize"].get("skipped", False))
+        self.assertTrue(stage_by_name["lean_check"]["skipped"])
 
     def test_provider_auth_timeout_network_and_bad_response_are_classified(self) -> None:
         import asyncio
@@ -479,6 +521,22 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(payload["lean_check_result"]["classification"], "TYPE_MISMATCH")
         self.assertIn("No generated Lean candidate passed", payload["errors"][0]["message"])
         self.assertEqual(payload["validation_verdict"], "REJECTED")
+
+    def assert_timing_trace(
+        self,
+        timings: dict,
+        expected_stage_names: list[str],
+    ) -> None:
+        self.assertIsInstance(timings, dict)
+        self.assertIsInstance(timings.get("total_ms"), Number)
+        self.assertGreaterEqual(timings["total_ms"], 0)
+        stages = timings.get("stages")
+        self.assertIsInstance(stages, list)
+        stage_names = [stage.get("name") for stage in stages]
+        self.assertEqual(stage_names, expected_stage_names)
+        for stage in stages:
+            self.assertIsInstance(stage.get("duration_ms"), Number)
+            self.assertGreaterEqual(stage["duration_ms"], 0)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from numbers import Number
 import tempfile
 import unittest
 from pathlib import Path
@@ -134,6 +135,9 @@ class DatabasePersistenceTests(unittest.TestCase):
                 self.assertTrue(
                     candidate.validation_runs[0].report["lean_check_result"]["passed"]
                 )
+                self.assert_timing_trace(task_row.timings)
+
+            self.assert_timing_trace(payload["timings"])
 
     def test_get_task_works_from_new_repository_and_pipeline_instance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -157,6 +161,7 @@ class DatabasePersistenceTests(unittest.TestCase):
             )
             self.assertTrue(fetched.lean_check_result["passed"])
             self.assertEqual(fetched.validation_verdict, "HIGH_CONFIDENCE")
+            self.assert_timing_trace(fetched.timings)
 
     def test_pipeline_does_not_write_accepted_formalizations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -228,6 +233,72 @@ class DatabasePersistenceTests(unittest.TestCase):
                     validation_row.report["lean_check_result"]["classification"],
                     "TYPE_MISMATCH",
                 )
+
+    def test_sqlite_task_round_trips_timing_trace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, _session_factory = self.make_repository(tmp_dir)
+            pipeline = self.make_pipeline(repository)
+            task = pipeline.run(
+                FormalizationInput(problem="The sum of the first n odd numbers is n squared.")
+            )
+
+            fetched_record = repository.get_task(task.task_id)
+            self.assertIsNotNone(fetched_record)
+            assert fetched_record is not None
+            self.assert_timing_trace(fetched_record["timings"])
+
+            fetched_task = pipeline.get_task(task.task_id)
+            self.assertIsNotNone(fetched_task)
+            assert fetched_task is not None
+            self.assert_timing_trace(fetched_task.timings)
+
+    def test_init_db_adds_timings_column_to_existing_sqlite_task_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            engine = create_database_engine(
+                f"sqlite:///{Path(tmp_dir) / 'old-schema.sqlite3'}"
+            )
+            with engine.begin() as connection:
+                connection.exec_driver_sql(
+                    """
+                    CREATE TABLE formalization_tasks (
+                        id VARCHAR(36) PRIMARY KEY,
+                        original_problem TEXT NOT NULL,
+                        status VARCHAR(64) NOT NULL
+                    )
+                    """
+                )
+
+            init_db(engine)
+
+            with engine.connect() as connection:
+                columns = {
+                    row[1]
+                    for row in connection.exec_driver_sql(
+                        "PRAGMA table_info(formalization_tasks)"
+                    ).fetchall()
+                }
+            self.assertIn("timings", columns)
+
+    def assert_timing_trace(self, timings: Mapping[str, Any]) -> None:
+        self.assertIsInstance(timings.get("total_ms"), Number)
+        self.assertGreaterEqual(timings["total_ms"], 0)
+        stages = timings.get("stages")
+        self.assertIsInstance(stages, list)
+        self.assertEqual(
+            [stage.get("name") for stage in stages],
+            [
+                "canonicalize",
+                "normalize",
+                "retrieval",
+                "formalize",
+                "lean_check",
+                "validation",
+                "persistence",
+            ],
+        )
+        for stage in stages:
+            self.assertIsInstance(stage.get("duration_ms"), Number)
+            self.assertGreaterEqual(stage["duration_ms"], 0)
 
 
 class SpyRepository(InMemoryFormalizationRepository):

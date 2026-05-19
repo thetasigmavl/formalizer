@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, is_dataclass
 from threading import Lock
 from typing import Any, Callable, Mapping, Protocol
@@ -32,6 +33,15 @@ from app.validation import SemanticValidationInput, SemanticValidator
 
 JsonDict = dict[str, Any]
 LeanCheckerCallable = Callable[[str], LeanCheckResult | Mapping[str, Any]]
+TIMING_STAGE_NAMES = (
+    "canonicalize",
+    "normalize",
+    "retrieval",
+    "formalize",
+    "lean_check",
+    "validation",
+    "persistence",
+)
 
 
 class FormalizationRepository(Protocol):
@@ -208,6 +218,7 @@ class FormalizationTask:
     validation_verdict: str | None = None
     llm_calls: list[JsonDict] = field(default_factory=list)
     errors: list[JsonDict] = field(default_factory=list)
+    timings: JsonDict = field(default_factory=lambda: _empty_timings())
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -275,6 +286,7 @@ class FormalizationTask:
             ),
             llm_calls=[dict(item) for item in data.get("llm_calls") or []],
             errors=[dict(item) for item in data.get("errors") or []],
+            timings=_coerce_timings(data.get("timings")),
             created_at=float(data.get("created_at") or time.time()),
             updated_at=float(data.get("updated_at") or time.time()),
         )
@@ -304,6 +316,22 @@ class FormalizationTask:
         self.errors.append(error_record)
         self.updated_at = time.time()
 
+    def add_missing_timing_stages(self) -> None:
+        completed_stage_names = {
+            stage.get("name")
+            for stage in self.timings.get("stages", [])
+            if isinstance(stage, Mapping)
+        }
+        for name in _skipped_timing_stage_names(completed_stage_names):
+            self.timings.setdefault("stages", []).append(
+                {
+                    "name": name,
+                    "duration_ms": 0.0,
+                    "skipped": True,
+                }
+            )
+        self.updated_at = time.time()
+
     def to_dict(self) -> JsonDict:
         return {
             "task_id": self.task_id,
@@ -325,6 +353,7 @@ class FormalizationTask:
             "max_candidates": self.max_candidates,
             "llm_calls": self.llm_calls,
             "errors": self.errors,
+            "timings": self.timings,
         }
 
     def to_repository_record(self) -> JsonDict:
@@ -354,7 +383,75 @@ class FormalizationTask:
             "validation_verdict": self.validation_verdict,
             "errors": self.errors,
             "llm_calls": self.llm_calls,
+            "timings": self.timings,
         }
+
+
+class TimingTrace:
+    """Record pipeline stage durations using a monotonic clock."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._started_at = self._clock()
+        self._finished_at: float | None = None
+        self._open_stage: TimingStage | None = None
+        self._stages: list[JsonDict] = []
+
+    def stage(self, name: str) -> "TimingStage":
+        return TimingStage(self, name)
+
+    def finish(self) -> None:
+        if self._open_stage is not None:
+            self._open_stage.stop()
+        if self._finished_at is None:
+            self._finished_at = self._clock()
+
+    def snapshot(self) -> JsonDict:
+        if self._open_stage is not None:
+            self._open_stage.stop()
+        end = self._finished_at if self._finished_at is not None else self._clock()
+        return {
+            "total_ms": _duration_ms(self._started_at, end),
+            "stages": [dict(stage) for stage in self._stages],
+        }
+
+    def _append_stage(self, name: str, started_at: float, ended_at: float) -> None:
+        self._stages.append(
+            {
+                "name": name,
+                "duration_ms": _duration_ms(started_at, ended_at),
+            }
+        )
+
+
+class TimingStage(AbstractContextManager["TimingStage"]):
+    def __init__(self, trace: TimingTrace, name: str) -> None:
+        self._trace = trace
+        self._name = name
+        self._started_at: float | None = None
+        self._stopped = False
+
+    def __enter__(self) -> "TimingStage":
+        if self._trace._open_stage is not None:
+            raise RuntimeError("A timing stage is already active")
+        self._started_at = self._trace._clock()
+        self._trace._open_stage = self
+        return self
+
+    def stop(self) -> None:
+        if self._stopped:
+            return
+        if self._started_at is None:
+            raise RuntimeError("Timing stage was stopped before it started")
+        ended_at = self._trace._clock()
+        self._trace._append_stage(self._name, self._started_at, ended_at)
+        self._stopped = True
+        if self._trace._open_stage is self:
+            self._trace._open_stage = None
+
+    def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
+        self.stop()
+        return None
 
 
 class InMemoryTaskStore:
@@ -529,44 +626,54 @@ class FormalizationPipeline:
             domain_hint=request.domain_hint,
             max_candidates=request.max_candidates,
         )
+        timing = TimingTrace()
+        task.timings = timing.snapshot()
         self.store.create_task(task.to_repository_record())
 
         try:
-            canonicalized = self.llm_client.canonicalize(
-                CanonicalizerRequest(
-                    problem=request.problem,
-                    language_hint=request.language_hint,
+            with timing.stage("canonicalize"):
+                canonicalized = self.llm_client.canonicalize(
+                    CanonicalizerRequest(
+                        problem=request.problem,
+                        language_hint=request.language_hint,
+                    )
                 )
-            )
             task.canonical_english = canonicalized.data.canonical_english
             task.llm_calls.append(_record_to_dict(canonicalized.record))
             task.set_status(TaskStatus.CANONICALIZED)
+            task.timings = timing.snapshot()
             self._persist_task(task)
 
-            normalized = self.llm_client.normalize(
-                NormalizerRequest(
-                    canonical_english=task.canonical_english,
-                    domain_hint=request.domain_hint,
+            with timing.stage("normalize"):
+                normalized = self.llm_client.normalize(
+                    NormalizerRequest(
+                        canonical_english=task.canonical_english,
+                        domain_hint=request.domain_hint,
+                    )
                 )
-            )
             task.normalized_intent = normalized.data.to_dict()
             task.llm_calls.append(_record_to_dict(normalized.record))
             task.set_status(TaskStatus.NORMALIZED)
             self.store.save_normalized_intent(task.task_id, task.normalized_intent)
+            task.timings = timing.snapshot()
             self._persist_task(task)
 
-            self.retrieve_context(task)
+            with timing.stage("retrieval"):
+                self.retrieve_context(task, persist=False)
+            task.timings = timing.snapshot()
+            self._persist_task(task)
 
-            formalized = self.llm_client.formalize(
-                FormalizerRequest(
-                    original_problem=request.problem,
-                    canonical_english=task.canonical_english,
-                    normalized_intent=normalized.data,
-                    retrieved_candidates=_compress_retrieved_candidates(
-                        task.retrieved_candidates
+            with timing.stage("formalize"):
+                formalized = self.llm_client.formalize(
+                    FormalizerRequest(
+                        original_problem=request.problem,
+                        canonical_english=task.canonical_english,
+                        normalized_intent=normalized.data,
+                        retrieved_candidates=_compress_retrieved_candidates(
+                            task.retrieved_candidates
+                        ),
                     ),
                 )
-            )
             task.llm_calls.append(_record_to_dict(formalized.record))
             formalizer_provenance = _candidate_provenance(formalized.record)
             task.candidates = [
@@ -583,6 +690,7 @@ class FormalizationPipeline:
                     formalizer_provenance,
                 )
             task.set_status(TaskStatus.GENERATED)
+            task.timings = timing.snapshot()
             self._persist_task(task)
         except LLMProviderCallError as exc:
             error_info = getattr(exc, "error_info", None)
@@ -605,6 +713,9 @@ class FormalizationPipeline:
                 ),
             )
             task.set_status(TaskStatus.REJECTED)
+            timing.finish()
+            task.timings = timing.snapshot()
+            task.add_missing_timing_stages()
             self._persist_task(task)
             return task
         except LLMResponseError as exc:
@@ -628,19 +739,35 @@ class FormalizationPipeline:
                 ),
             )
             task.set_status(TaskStatus.REJECTED)
+            timing.finish()
+            task.timings = timing.snapshot()
+            task.add_missing_timing_stages()
             self._persist_task(task)
             return task
 
-        self.check_lean_candidates(task)
-        self.validate_candidates(task)
-        self.rank_candidates(task)
+        with timing.stage("lean_check"):
+            self.check_lean_candidates(task, persist=False)
+        task.timings = timing.snapshot()
+        self._persist_task(task)
+
+        with timing.stage("validation"):
+            self.validate_candidates(task, persist=False)
+        task.timings = timing.snapshot()
+        self._persist_task(task)
+
+        with timing.stage("persistence") as final_stage:
+            self.rank_candidates(task, persist=False)
+            final_stage.stop()
+            timing.finish()
+            task.timings = timing.snapshot()
+            self._persist_task(task)
         return task
 
     def get_task(self, task_id: str) -> FormalizationTask | None:
         record = self.store.get_task(task_id)
         return FormalizationTask.from_dict(record) if record is not None else None
 
-    def retrieve_context(self, task: FormalizationTask) -> None:
+    def retrieve_context(self, task: FormalizationTask, *, persist: bool = True) -> None:
         try:
             result = self.retrieval_service.retrieve(
                 RetrievalRequest(
@@ -684,9 +811,10 @@ class FormalizationPipeline:
             )
 
         task.set_status(TaskStatus.RETRIEVED)
-        self._persist_task(task)
+        if persist:
+            self._persist_task(task)
 
-    def check_lean_candidates(self, task: FormalizationTask) -> None:
+    def check_lean_candidates(self, task: FormalizationTask, *, persist: bool = True) -> None:
         for candidate in task.candidates:
             try:
                 result = self.lean_checker(candidate.lean_code)
@@ -695,9 +823,10 @@ class FormalizationPipeline:
                 candidate.lean_check_result = _exception_lean_result(exc)
 
         task.set_status(TaskStatus.LEAN_CHECKED)
-        self._persist_task(task)
+        if persist:
+            self._persist_task(task)
 
-    def validate_candidates(self, task: FormalizationTask) -> None:
+    def validate_candidates(self, task: FormalizationTask, *, persist: bool = True) -> None:
         for candidate in task.candidates:
             try:
                 validation = self.validator.validate(
@@ -732,9 +861,10 @@ class FormalizationPipeline:
             candidate.validation_verdict = validation_run.get("verdict")
 
         task.set_status(TaskStatus.VALIDATED)
-        self._persist_task(task)
+        if persist:
+            self._persist_task(task)
 
-    def rank_candidates(self, task: FormalizationTask) -> None:
+    def rank_candidates(self, task: FormalizationTask, *, persist: bool = True) -> None:
         reviewable = [
             candidate for candidate in task.candidates if candidate.passed_validation
         ]
@@ -751,7 +881,8 @@ class FormalizationPipeline:
             task.validation_score = task.best_candidate.validation_score
             task.validation_verdict = task.best_candidate.validation_verdict
             task.set_status(TaskStatus.HUMAN_REVIEW)
-            self._persist_task(task)
+            if persist:
+                self._persist_task(task)
             return
 
         task.best_candidate = None
@@ -779,7 +910,8 @@ class FormalizationPipeline:
             details={"candidate_count": len(task.candidates)},
         )
         task.set_status(TaskStatus.REJECTED)
-        self._persist_task(task)
+        if persist:
+            self._persist_task(task)
 
     def _persist_task(self, task: FormalizationTask) -> None:
         self.store.update_task(
@@ -799,6 +931,7 @@ class FormalizationPipeline:
                 ),
                 "errors": task.errors,
                 "llm_calls": task.llm_calls,
+                "timings": task.timings,
             },
         )
 
@@ -821,6 +954,51 @@ def _retrieval_service_settings(settings: AppSettings | None = None) -> Retrieva
 
 def _record_to_dict(record: LLMCallRecord) -> JsonDict:
     return record.to_dict()
+
+
+def _duration_ms(started_at: float, ended_at: float) -> float:
+    return round(max(0.0, ended_at - started_at) * 1000, 3)
+
+
+def _empty_timings() -> JsonDict:
+    return {
+        "total_ms": 0.0,
+        "stages": [],
+    }
+
+
+def _coerce_timings(value: Any) -> JsonDict:
+    if not isinstance(value, Mapping):
+        return _empty_timings()
+    stages: list[JsonDict] = []
+    for stage in value.get("stages") or []:
+        if not isinstance(stage, Mapping):
+            continue
+        name = stage.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        duration = _optional_float(stage.get("duration_ms"))
+        stage_record = {
+            "name": name,
+            "duration_ms": round(max(0.0, duration or 0.0), 3),
+        }
+        if stage.get("skipped") is True:
+            stage_record["skipped"] = True
+        stages.append(stage_record)
+    total = _optional_float(value.get("total_ms"))
+    if total is None:
+        total = sum(stage["duration_ms"] for stage in stages)
+    return {
+        "total_ms": round(max(0.0, total), 3),
+        "stages": stages,
+    }
+
+
+def _skipped_timing_stage_names(completed_stage_names: set[Any]) -> list[str]:
+    for index, stage_name in enumerate(TIMING_STAGE_NAMES):
+        if stage_name not in completed_stage_names:
+            return list(TIMING_STAGE_NAMES[index:])
+    return []
 
 
 def _compress_retrieved_candidates(candidates: list[Mapping[str, Any]]) -> list[JsonDict]:

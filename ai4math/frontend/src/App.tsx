@@ -23,6 +23,7 @@ import {
   FormalizationTask,
   ReviewResponse,
   RetrievedCandidate,
+  TimingTrace,
   acceptCandidate,
   formalize,
   getCandidate,
@@ -528,8 +529,53 @@ function TaskOverview({
           <ErrorList errors={task.errors ?? []} />
         </InfoBlock>
       </div>
+      <TimingDiagnostics timings={task.timings ?? null} />
       <RawJson label="Raw task JSON" value={task} />
     </div>
+  );
+}
+
+function TimingDiagnostics({ timings }: { timings: TimingTrace | null }) {
+  const stages = timings?.stages ?? [];
+  if (!timings || stages.length === 0) {
+    return (
+      <InfoBlock title="Timing diagnostics">
+        <p>No timing trace returned.</p>
+      </InfoBlock>
+    );
+  }
+
+  const slowest = stages
+    .filter((stage) => !stage.skipped)
+    .reduce<TimingTrace["stages"][number] | null>((current, stage) => {
+      if (!current || stage.duration_ms > current.duration_ms) {
+        return stage;
+      }
+      return current;
+    }, null);
+
+  return (
+    <InfoBlock title="Timing diagnostics">
+      <div className="timing-summary">
+        <Metric label="Total" value={formatDurationMs(timings.total_ms)} />
+        <Metric
+          label="Slowest stage"
+          value={slowest ? `${stageLabel(slowest.name)} ${formatDurationMs(slowest.duration_ms)}` : "n/a"}
+          tone="warn"
+        />
+      </div>
+      <div className="timing-list">
+        {stages.map((stage) => (
+          <div
+            className={`timing-row${stage.skipped ? " skipped" : ""}`}
+            key={stage.name}
+          >
+            <span>{stageLabel(stage.name)}</span>
+            <strong>{stage.skipped ? "skipped" : formatDurationMs(stage.duration_ms)}</strong>
+          </div>
+        ))}
+      </div>
+    </InfoBlock>
   );
 }
 
@@ -1357,6 +1403,23 @@ function formatScore(value?: number | null) {
     return "n/a";
   }
   return value <= 1 ? value.toFixed(3) : value.toFixed(1);
+}
+
+function formatDurationMs(value?: number | null) {
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    return "n/a";
+  }
+  if (value >= 1000) {
+    return `${(value / 1000).toFixed(value >= 10000 ? 1 : 2)}s`;
+  }
+  return `${Math.round(value)}ms`;
+}
+
+function stageLabel(value: string) {
+  return value
+    .split("_")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

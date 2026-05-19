@@ -63,6 +63,21 @@ tail -n 50 /opt/ai4math/backups/healthcheck.log
 Routine health checks remain limited to `/health`; do not use `/formalize` for
 cron or uptime monitoring.
 
+## Formalization Timing Diagnostics
+
+Each `/formalize` task includes a structured `timings` trace with numeric
+durations for the main pipeline stages: canonicalization, normalization,
+retrieval, formalization, Lean check, validation, and persistence. The trace is
+for latency diagnosis only. It does not change Lean checking, semantic
+validation, failure handling, or the human-review boundary for trusted writes.
+
+When investigating the public deployment's roughly five-minute formalization
+latency, inspect `timings.total_ms` and the slowest entry in `timings.stages`
+before changing timeouts or optimizing code. The current hypothesis is that
+Lean/Mathlib cold or warm behavior may dominate latency; a prior cold direct
+Lean check on the VPS took about 454 seconds, but per-stage timing should guide
+the next action.
+
 ## P1A Ingress Verification
 
 The P1A ingress guard was verified with non-live public checks only. These

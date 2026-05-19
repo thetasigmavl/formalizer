@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from pathlib import Path
 
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import load_settings
 from app.db.models import Base
+
+
+SQLITE_MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations" / "sqlite"
 
 
 def create_database_engine(database_url: str | None = None) -> Engine:
@@ -34,6 +38,7 @@ def init_db(engine: Engine) -> None:
     """
 
     Base.metadata.create_all(engine)
+    _apply_sqlite_migrations(engine)
 
 
 def session_scope(session_factory: sessionmaker[Session]) -> Generator[Session, None, None]:
@@ -47,3 +52,19 @@ def session_scope(session_factory: sessionmaker[Session]) -> Generator[Session, 
     finally:
         session.close()
 
+
+def _apply_sqlite_migrations(engine: Engine) -> None:
+    if engine.dialect.name != "sqlite":
+        return
+
+    with engine.begin() as connection:
+        columns = {
+            row[1]
+            for row in connection.exec_driver_sql(
+                "PRAGMA table_info(formalization_tasks)"
+            ).fetchall()
+        }
+        if "timings" in columns:
+            return
+        migration_path = SQLITE_MIGRATIONS_DIR / "0001_add_task_timings.sql"
+        connection.exec_driver_sql(migration_path.read_text(encoding="utf-8"))
