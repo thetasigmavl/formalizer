@@ -9,6 +9,7 @@ services:
     env_file:
       - ${AI4MATH_ENV_FILE:-.env.production.example}
     environment:
+      PATH: /opt/elan/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       AI4MATH_DATABASE_URL: sqlite:////data/ai4math.db
       AI4MATH_LEAN_PROJECT_DIR: /lean-project
     volumes:
