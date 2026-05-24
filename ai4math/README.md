@@ -14,6 +14,12 @@ Lean -> validation returned `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about
 `docs/vps-deployment.md` for domain, DNS, HTTPS, smoke-check details, and
 remaining hardening work.
 
+P2B Lean runtime profiling shows that public Lean-backed requests on the
+verified 2 vCPU / 4 GB VPS can take 5-7 minutes because per-request Lean
+startup plus `import Mathlib` dominates runtime, even with the Mathlib cache
+present. Short-term this is accepted MVP behavior; the next technical focus is
+P2C Lean checker runtime architecture while keeping Lean hard gates intact.
+
 The live-validated setup used backend-owned provider credentials
 (`AI4MATH_LLM_PROVIDER=openai`, `AI4MATH_OPENAI_MODEL=gpt-5.5`, and an
 OpenAI-compatible `AI4MATH_OPENAI_BASE_URL`), product API key auth through
@@ -376,11 +382,12 @@ python3 -m uvicorn app.main:app --reload
 ```
 
 `AI4MATH_LEAN_TIMEOUT_SECONDS` must be a positive number and defaults to `30`.
-For live provider smoke tests that import Mathlib, use `120` or `180`.
-The first `import Mathlib` check may exceed 30 seconds while Lean/Mathlib
-loads or warms caches. On WSL, projects under `/mnt/d` can be noticeably
-slower than the Linux filesystem; if checks remain slow, keep the Lean
-project/cache under a Linux path such as `$HOME/ai4math-lean-project`.
+For live provider smoke tests that import Mathlib, use a timeout sized for the
+machine. The current verified public VPS baseline is `600` seconds: direct
+`import Mathlib` smoke runs took about 488, 448, and 422 seconds even with the
+cache present. On WSL, projects under `/mnt/d` can be noticeably slower than
+the Linux filesystem; if checks remain slow, keep the Lean project/cache under
+a Linux path such as `$HOME/ai4math-lean-project`.
 `AI4MATH_LEAN_PROJECT_DIR` must point to an existing Lake project directory
 with `lean-toolchain`, `lake-manifest.json`, and either `lakefile.toml` or
 `lakefile.lean`. This only changes the checker project location and does not

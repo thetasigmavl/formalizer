@@ -54,6 +54,54 @@ This milestone does not expand scope. Lean checking remains mandatory and only
 data. Frontend, proof generation, PostgreSQL/Alembic, pgvector/embeddings,
 larger benchmark datasets, and deployment hardening remain deferred.
 
+## P2B Runtime Conclusion And P2C/P3 Roadmap
+
+P2B Lean runtime profiling on the public VPS recorded that the deployment is a
+2 vCPU / 4 GB RAM / 80 GB SSD machine with a present Lean/Mathlib cache:
+`/lean-project/.lake` is about 7.0G,
+`/lean-project/.lake/packages/mathlib/.lake/build` is about 6.1G, and the
+`.olean` count is about 8240. P2A timing diagnostics are deployed and
+production SQLite has the `timings` column. Direct Lean smoke checks with no
+LLM and no `/formalize` used `import Mathlib`, a simple theorem statement with
+`by sorry`, and `lake env lean /tmp/...`; observed elapsed times were about
+488 seconds first, then about 448 and 422 seconds on later warm runs. Docker
+stats showed active CPU and memory around 1.5G-2.6G out of 3.824GiB during
+Lean work.
+
+Conclusion: the 5-7 minute public `/formalize` latency is dominated by
+Lean/Mathlib runtime cost, especially per-request Lean process startup plus
+`import Mathlib` loading/checking. It is not primarily DNS, HTTPS, Nginx,
+frontend, LLM provider, product key, or a missing Mathlib cache. Keep-warm or
+preheat alone is unlikely to make requests finish in seconds because repeated
+warm direct runs still took several minutes. Short-term MVP behavior is
+acceptable if the public site works and Lean-backed requests take several
+minutes. The next technical phase is P2C Lean checker runtime architecture:
+investigate a long-lived Lean checker worker/server or other runtime design
+while preserving the hard requirement that Lean failures reject candidates.
+
+The ARIA paper, arXiv 2510.04520, "ARIA: An Agent for Retrieval and Iterative
+Auto-Formalization via Dependency Graph", supports the current AI4Math
+direction. It targets theorem statement auto-formalization rather than proof
+generation, and combines dependency/concept graph decomposition, Lean/Mathlib
+retrieval, iterative compiler feedback, and a semantic scorer. The main lesson
+for this project is that compile/pass-with-sorry is necessary but not
+sufficient: final semantic correctness needs Mathlib-grounded validation.
+
+Roadmap order after P2B:
+
+1. P2C Lean runtime architecture first.
+2. P3A Mathlib-grounded semantic validation / lightweight AriaScorer: extract
+   Lean/Mathlib terms from generated theorem statements, retrieve their actual
+   Mathlib definitions/types/docs, feed that grounded context into the
+   semantic critic, and detect hidden assumptions, type/term mismatches,
+   parameter mistakes, or misleading compile-pass statements.
+3. P3B concept/dependency graph diagnostics.
+4. P3C benchmark final semantic accuracy labels.
+
+Do not implement proof generation, automatic new-definition synthesis, or
+multi-round reflection/repair loops now. Multi-round approaches would multiply
+Lean checks while current Lean runtime is too slow for that cost profile.
+
 ## Frontend Phase 1: Local Workbench
 
 Implemented after the live-validated backend MVP. The frontend is a

@@ -96,6 +96,24 @@ Local search may include:
 
 Local search should not block the pipeline indefinitely.
 
+## Mathlib Grounding Roadmap
+
+After P2C Lean runtime work, retrieval should also support validation, not only
+candidate generation. The P3A target is a lightweight ARIA-style scorer:
+
+- extract Lean/Mathlib terms from generated theorem statements
+- retrieve each term's actual Mathlib definition, type, namespace, and useful
+  documentation or declaration metadata
+- compress the result into grounded context for the semantic critic
+- surface warnings for hidden assumptions, type/term mismatches, parameter
+  mistakes, model drift, and misleading compile-pass statements
+
+This should be Mathlib-grounded evidence for validation, not automatic trust.
+The final trusted write boundary remains human review. Concept/dependency
+graph diagnostics are useful later as P3B, but broad multi-round repair loops
+should wait until Lean runtime is faster because each loop can multiply Lean
+checks.
+
 ## Matching and Warnings
 
 The retriever can flag possible mismatches, but validation owns final judgment.
@@ -112,4 +130,3 @@ Useful warnings:
 Backtranslated or synthetic examples may help retrieval experiments, but only
 human-accepted examples are trusted. Synthetic examples should be visibly marked
 and lower priority.
-

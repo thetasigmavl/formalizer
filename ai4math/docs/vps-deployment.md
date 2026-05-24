@@ -228,7 +228,8 @@ AI4MATH_FRONTEND_HOST_PORT=8080
 ```
 
 `AI4MATH_LEAN_TIMEOUT_SECONDS=600` is the current VPS baseline. On the
-verified 2 vCPU / 4 GB VPS, a cold direct Lean smoke took about 454 seconds.
+verified 2 vCPU / 4 GB / 80 GB SSD VPS, direct `import Mathlib` smoke runs
+took about 488, 448, and 422 seconds even with the Mathlib cache present.
 
 ## Lean Project And Cache
 
@@ -314,6 +315,22 @@ Expected:
 The `/lean-project` mount should point at `/opt/ai4math/lean-project` and
 contain `lean-toolchain`, `lakefile.toml` or `lakefile.lean`,
 `lake-manifest.json`, and a prepared `.lake` directory.
+
+P2B runtime profiling found that the prepared cache was present:
+`/lean-project/.lake` was about 7.0G,
+`/lean-project/.lake/packages/mathlib/.lake/build` was about 6.1G, and the
+`.olean` count was about 8240. Direct Lean smoke checks with no LLM and no
+`/formalize` still took about 488, 448, and 422 seconds. Docker stats showed
+active CPU and memory around 1.5G-2.6G out of 3.824GiB during Lean work.
+
+Conclusion: the public 5-7 minute `/formalize` latency is dominated by
+Lean/Mathlib runtime cost, specifically per-request Lean process startup plus
+`import Mathlib` loading/checking. It is not primarily DNS, HTTPS, Nginx,
+frontend, LLM provider, product key, or missing Mathlib cache. Keep-warm or
+preheat alone is unlikely to reduce latency to seconds. Preserve
+`AI4MATH_LEAN_TIMEOUT_SECONDS=600` for the current small VPS baseline until
+P2C Lean checker runtime architecture, such as a long-lived checker
+worker/server, is designed and verified.
 
 ## Start Containers
 

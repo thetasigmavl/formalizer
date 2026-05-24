@@ -152,6 +152,24 @@
   diagnostics section with total latency and the slowest stage. This is
   observability only: it does not optimize, skip, or weaken LLM generation,
   Lean checking, semantic validation, or human-review trusted writes.
+- P2B Lean runtime profiling is recorded. On the verified public VPS
+  baseline, the machine is 2 vCPU / 4 GB RAM / 80 GB SSD, P2A timing
+  diagnostics are deployed, and production SQLite has been patched with the
+  `timings` column. The Lean/Mathlib cache is present:
+  `/lean-project/.lake` is about 7.0G,
+  `/lean-project/.lake/packages/mathlib/.lake/build` is about 6.1G, and the
+  `.olean` count is about 8240. Direct Lean smoke checks, with no LLM and no
+  `/formalize`, used `import Mathlib`, a simple theorem statement with
+  `by sorry`, and `lake env lean /tmp/...`. Observed direct/warm Lean elapsed
+  times were about 488 seconds for the first direct run, then about 448 and
+  422 seconds on later warm runs. Docker stats during profiling showed memory
+  around 1.5G-2.6G out of 3.824GiB and active CPU during Lean work. Conclusion:
+  the 5-7 minute public `/formalize` latency is dominated by Lean/Mathlib
+  runtime cost, specifically per-request Lean process startup plus
+  `import Mathlib` loading/checking. It is not primarily DNS, HTTPS, Nginx,
+  frontend, LLM provider, product key, or missing Mathlib cache. Keep-warm or
+  preheat alone is unlikely to reduce latency to seconds because repeated warm
+  runs still took several minutes.
 
 ## Current
 
@@ -161,9 +179,10 @@
   review -> trusted retrieval`.
 - Live provider/key setup is not the current blocker. Lean setup remains an
   independent local requirement: use a prepared Linux-filesystem Lake project
-  and a live smoke timeout such as `AI4MATH_LEAN_TIMEOUT_SECONDS=180`. On the
-  verified 2 vCPU / 4 GB VPS, a cold direct Lean smoke took about 454 seconds,
-  so `AI4MATH_LEAN_TIMEOUT_SECONDS=600` is the current VPS baseline.
+  and a timeout sized for the deployment machine. On the verified 2 vCPU /
+  4 GB VPS, direct `import Mathlib` smoke runs took about 488, 448, and
+  422 seconds, so `AI4MATH_LEAN_TIMEOUT_SECONDS=600` is the current VPS
+  baseline.
 - Lean hard gates remain strict. Only `PASS_WITH_SORRY` passes; `TIMEOUT`,
   `SYNTAX_ERROR`, and other Lean failures still reject the candidate.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
@@ -225,13 +244,35 @@
   `/formalize`. It protects the provider/Lean-costly start-work endpoint from
   burst abuse while preserving the long timeout needed by legitimate
   formalization requests.
-- Current latency hypothesis: public formalization can take about five minutes,
-  and a prior cold direct Lean/Mathlib check took about 454 seconds on the VPS.
-  Lean/Mathlib cold or warm behavior is suspected, but the P2A timing trace
-  should be inspected before any optimization or timeout changes.
+- Current latency conclusion: public Lean-backed requests can take 5-7 minutes
+  on the verified small VPS because Lean/Mathlib runtime dominates. Short-term
+  acceptable MVP behavior is that the public site works but Lean-backed request
+  latency is several minutes. The next technical direction is P2C Lean checker
+  runtime architecture, likely a long-lived Lean checker worker/server or
+  another runtime design that avoids per-request startup where possible while
+  preserving Lean hard gates.
+- ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
+  Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
+  theorem statement auto-formalization rather than proof generation. Its useful
+  ideas for AI4Math are dependency/concept graph decomposition, retrieval from
+  Lean/Mathlib, iterative compiler feedback, and a semantic scorer grounded in
+  Mathlib definitions. The main lesson is aligned with the current design:
+  compile/pass-with-sorry is necessary but not sufficient; final semantic
+  correctness needs Mathlib-grounded validation plus human review.
 
 ## Deferred
 
+- P2C Lean checker runtime architecture: investigate a long-lived Lean checker
+  worker/server or equivalent runtime design to reduce per-request
+  Lean/Mathlib startup cost without weakening Lean hard gates.
+- P3A Mathlib-grounded semantic validation / lightweight AriaScorer: extract
+  Lean/Mathlib terms from generated theorem statements, retrieve their actual
+  Mathlib definitions/types/docs, feed that grounded context into the semantic
+  critic, and detect hidden assumptions, type/term mismatches, parameter
+  mistakes, or misleading compile-pass statements.
+- P3B concept/dependency graph diagnostics inspired by ARIA-style decomposition.
+- P3C benchmark final semantic accuracy labels after grounded validation is in
+  place.
 - Provider key rotation/load balancing and persistent/distributed provider rate
   limiting.
 - Offsite backups and restore drills beyond local 14-day VPS retention.

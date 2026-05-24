@@ -73,10 +73,34 @@ validation, failure handling, or the human-review boundary for trusted writes.
 
 When investigating the public deployment's roughly five-minute formalization
 latency, inspect `timings.total_ms` and the slowest entry in `timings.stages`
-before changing timeouts or optimizing code. The current hypothesis is that
-Lean/Mathlib cold or warm behavior may dominate latency; a prior cold direct
-Lean check on the VPS took about 454 seconds, but per-stage timing should guide
-the next action.
+before changing timeouts or optimizing code.
+
+P2B profiling conclusion:
+
+- The verified VPS baseline is 2 vCPU / 4 GB RAM / 80 GB SSD.
+- P2A timing diagnostics are deployed and production SQLite has the `timings`
+  column.
+- The Lean/Mathlib cache is present: `/lean-project/.lake` is about 7.0G,
+  `/lean-project/.lake/packages/mathlib/.lake/build` is about 6.1G, and the
+  `.olean` count is about 8240.
+- Direct Lean smoke checks used no LLM and no `/formalize`: only
+  `import Mathlib`, a simple theorem statement with `by sorry`, and
+  `lake env lean /tmp/...`.
+- Observed direct/warm Lean elapsed times were about 488 seconds, 448 seconds,
+  and 422 seconds.
+- Docker stats during profiling showed memory around 1.5G-2.6G out of
+  3.824GiB and active CPU during Lean work.
+
+Conclusion: the 5-7 minute public `/formalize` latency is dominated by
+Lean/Mathlib runtime cost, specifically per-request Lean process startup plus
+`import Mathlib` loading/checking. It is not primarily DNS, HTTPS, Nginx,
+frontend, LLM provider, product key, or missing Mathlib cache. Keep-warm or
+preheat alone is unlikely to reduce latency to seconds because repeated warm
+runs still took several minutes. Short-term MVP behavior is acceptable if the
+public site works while Lean-backed requests take several minutes. The next
+technical direction is P2C Lean checker runtime architecture, likely a
+long-lived Lean checker worker/server or similar runtime design, while
+preserving Lean hard gates.
 
 ## P1A Ingress Verification
 

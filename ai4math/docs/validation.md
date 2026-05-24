@@ -242,6 +242,31 @@ normalized_score < 0.55       -> REJECTED
 If hard gates fail, the verdict is `REJECTED`. If the critic returns `FAIL`,
 the final verdict must not be `HIGH_CONFIDENCE`.
 
+## P3A Mathlib-Grounded Semantic Validation
+
+P3A should add a lightweight ARIA-style semantic scorer after P2C Lean runtime
+work. The goal is not to prove the theorem. The goal is to make the semantic
+critic less dependent on surface text by grounding generated Lean terms in
+actual Mathlib context.
+
+Planned flow:
+
+1. Extract Lean/Mathlib terms, typeclass names, functions, namespaces, and
+   notation-sensitive constructs from the generated theorem statement.
+2. Retrieve their actual Mathlib definitions, types, and relevant docs or
+   local declaration metadata.
+3. Compress that grounded context into a reviewer-readable validation payload.
+4. Feed the grounded context, canonical English, normalized intent, and Lean
+   statement into the semantic critic.
+5. Flag hidden assumptions, type/term mismatches, parameter mistakes,
+   indexing/model drift, stronger typeclass assumptions, and statements that
+   compile with `by sorry` while saying the wrong thing.
+
+This reinforces the existing rule: Lean type-checking and `PASS_WITH_SORRY`
+are necessary but not sufficient. `TIMEOUT`, `SYNTAX_ERROR`, and other Lean
+failures still reject candidates. A high semantic score still cannot write to
+the trusted layer without human review.
+
 ## Human Review Rule
 
 No validation verdict promotes a candidate to trusted status automatically.
