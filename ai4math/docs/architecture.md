@@ -80,6 +80,32 @@ flowchart TB
 | Benchmarks | `benchmarks` | Statement formalization benchmark data and metrics |
 | Docs | `docs` | Architecture and implementation documentation |
 
+## Lean Runtime Boundary
+
+The current Lean checker is a subprocess backend: each candidate is sanitized,
+written to `.ai4math_tmp/candidate_*/Candidate.lean`, and checked with
+`lake env lean ...` inside the configured Lake project. Only
+`PASS_WITH_SORRY` passes the Lean hard gate.
+
+P2C keeps the same architecture boundary but designs a faster backend:
+
+```mermaid
+flowchart LR
+    PIPE["Pipeline<br/>check_lean_candidates"] --> APIB["Lean checker backend interface"]
+    APIB --> SUB["Subprocess backend<br/>lake env lean per candidate"]
+    APIB -. future .-> SVC["Lean checker service / worker<br/>bounded queue"]
+    SVC -. future .-> WARM["Long-lived warm Lean runtime<br/>Mathlib loaded once if proven"]
+    SUB --> RESULT["LeanCheckResult"]
+    WARM --> RESULT
+    RESULT --> VAL["Validation hard gates<br/>PASS_WITH_SORRY only"]
+```
+
+The backend choice must not change validation semantics. `TIMEOUT`,
+`SYNTAX_ERROR`, import errors, unknown identifiers, type errors, and checker
+crashes remain failures. Any long-lived worker must isolate candidates so that
+declarations, options, namespaces, or diagnostics from one request cannot
+affect another. See `docs/lean-runtime-architecture.md` for the P2C design.
+
 ## Boundary Rules
 
 The dependency direction should be:
@@ -132,4 +158,3 @@ The MVP does not guarantee:
 - Complete semantic certainty.
 - Coverage of all mathematical domains.
 - Full support for highly ambiguous graph theory or combinatorics statements.
-

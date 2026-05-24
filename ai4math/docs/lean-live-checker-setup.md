@@ -23,9 +23,10 @@ relax the rule that only `PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`,
 and other Lean failures remain failed hard gates.
 
 The public VPS deployment has also passed the Lean part of the full live
-smoke through the Docker backend container. On the verified 2 vCPU / 4 GB VPS,
-a cold direct Lean smoke took about 454 seconds, so the current VPS baseline
-is:
+smoke through the Docker backend container. P2B profiling on the verified
+2 vCPU / 4 GB RAM / 80 GB SSD VPS found that the Mathlib cache was present but
+direct `import Mathlib` checks still took about 488, 448, and 422 seconds. The
+current VPS timeout baseline is:
 
 ```dotenv
 AI4MATH_LEAN_PROJECT_DIR=/lean-project
@@ -185,7 +186,31 @@ docker compose --env-file .env.production -f docker-compose.example.yml \
 ```
 
 This direct smoke passed on the verified VPS. The measured cold runtime was
-about 454 seconds, which is why the documented VPS timeout is 600 seconds.
+about 488 seconds, with later warm runs about 448 and 422 seconds, which is
+why the documented VPS timeout is 600 seconds.
+
+## P2C Runtime Architecture Direction
+
+The current checker starts a new Lean process for each candidate:
+
+```text
+sanitize candidate
+  -> write .ai4math_tmp/candidate_*/Candidate.lean
+  -> lake env lean .ai4math_tmp/candidate_*/Candidate.lean
+```
+
+P2C is design-only until implemented behind an explicit flag. The intended
+direction is a checker backend abstraction, then an experimental long-lived
+Lean checker worker or service that can keep Mathlib warm if a local Lean
+interface proves safe on the pinned Lean/Mathlib version. The subprocess
+checker remains the default and rollback path.
+
+Any future worker must preserve the same result semantics: only
+`PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`, import errors, unknown
+identifiers, type errors, crashes, and protocol failures remain failed hard
+gates. Worker checks must isolate candidates so previous declarations, options,
+namespaces, or diagnostics cannot affect later requests. See
+`docs/lean-runtime-architecture.md` for the design.
 
 ## Troubleshooting
 

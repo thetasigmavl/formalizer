@@ -102,6 +102,42 @@ Do not implement proof generation, automatic new-definition synthesis, or
 multi-round reflection/repair loops now. Multi-round approaches would multiply
 Lean checks while current Lean runtime is too slow for that cost profile.
 
+## P2C Lean Checker Runtime Architecture
+
+P2C design is documented in `docs/lean-runtime-architecture.md`. The current
+runtime path is:
+
+```text
+CandidateResult.lean_code
+  -> sanitize_lean_candidate
+  -> .ai4math_tmp/candidate_*/Candidate.lean
+  -> lake env lean .ai4math_tmp/candidate_*/Candidate.lean
+  -> LeanCheckResult
+  -> validation hard gates
+```
+
+The recommended implementation is conservative:
+
+1. P2C.1 add an explicit checker backend abstraction while keeping the current
+   subprocess checker as the default and rollback path.
+2. P2C.2 implement an experimental long-lived worker behind an environment
+   flag only after the abstraction exists.
+3. P2C.3 add non-live tests for backend selection, worker result mapping,
+   timeout/crash handling, sanitizer bypass prevention, and no stale state
+   leakage.
+4. P2C.4 run operator-approved VPS direct checker smoke, not live provider or
+   public `/formalize`, and verify rollback to subprocess mode.
+5. P2C.5 enable in production only after parity, bounded memory, deterministic
+   timeout handling, and real latency improvement are proven.
+
+The preferred production target is a separate Lean checker service/container
+with a bounded queue and a long-lived warm Lean runtime inside it, if a local
+Lean interface can be proven for the pinned Lean/Mathlib version. A worker
+that still shells out to `lake env lean` per request is not expected to solve
+the P2B bottleneck. Narrow imports and language-server/REPL-style approaches
+are possible later experiments, but must not be assumed correct without local
+parity tests against the subprocess checker.
+
 ## Frontend Phase 1: Local Workbench
 
 Implemented after the live-validated backend MVP. The frontend is a

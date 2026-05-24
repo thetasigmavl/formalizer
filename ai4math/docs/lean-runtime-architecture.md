@@ -1,0 +1,499 @@
+# Lean Runtime Architecture
+
+## Purpose
+
+P2C is a design phase for reducing Lean check latency without weakening any
+AI4Math correctness boundary. P2B profiling showed that the public VPS has a
+prepared Mathlib cache, but direct `lake env lean` checks that import Mathlib
+still take about 422-488 seconds on the verified 2 vCPU / 4 GB RAM machine.
+
+The bottleneck is per-request Lean process startup plus `import Mathlib`
+loading/checking. It is not primarily DNS, HTTPS, Nginx, frontend, LLM
+provider, product API key, or a missing Mathlib cache.
+
+This document is design-only. It does not implement a worker, a checker
+service, proof generation, or any relaxation of Lean hard gates.
+
+## Current Runtime Path
+
+Current path for a normal `/formalize` task:
+
+```text
+LLM formalizer
+  -> LeanCandidateDraft.lean_code
+  -> CandidateResult.lean_code
+  -> repository save_lean_candidate
+  -> FormalizationPipeline.check_lean_candidates
+  -> configured lean_checker callable
+  -> app.lean.checker.check_lean_candidate
+  -> LeanChecker.check
+  -> sanitize_lean_candidate
+  -> .ai4math_tmp/candidate_*/Candidate.lean
+  -> lake env lean .ai4math_tmp/candidate_*/Candidate.lean
+  -> LeanCheckResult
+  -> SemanticValidator hard gates
+  -> rank for HUMAN_REVIEW or REJECTED
+```
+
+### Where Lean Code Is Created
+
+`app/core/pipeline.py` calls `llm_client.formalize(...)` after
+canonicalization, normalization, and retrieval. The formalizer returns
+`LeanCandidateDraft` objects. Each draft contains:
+
+- `theorem_name`
+- `lean_code`
+- `imports`
+- `formalization_notes`
+- `possible_issues`
+- `confidence`
+
+The pipeline converts drafts to `CandidateResult` objects and persists each
+candidate through `save_lean_candidate`. At this point the Lean code is still
+the generated candidate text. The checker later sanitizes and normalizes it.
+
+### How Lean Is Invoked
+
+`FormalizationPipeline.__init__` builds the default checker from
+`AppSettings` when no test checker is injected:
+
+```text
+check_lean_candidate(
+  lean_code,
+  project_dir=settings.lean_project_dir,
+  timeout_seconds=settings.lean_timeout_seconds,
+)
+```
+
+`check_lean_candidate` constructs `LeanChecker`. `LeanChecker` resolves the
+project directory from the explicit argument, then
+`AI4MATH_LEAN_PROJECT_DIR`, then `app/lean/project`. It validates that the
+directory exists and contains:
+
+- `lean-toolchain`
+- `lake-manifest.json`
+- `lakefile.toml` or `lakefile.lean`
+
+`LeanChecker.check` then:
+
+1. runs `sanitize_lean_candidate`
+2. creates `<project>/.ai4math_tmp/candidate_*/Candidate.lean`
+3. writes the sanitized Lean code
+4. invokes:
+
+   ```text
+   lake env lean .ai4math_tmp/candidate_*/Candidate.lean
+   ```
+
+5. captures stdout, stderr, return code, elapsed time, command, timeout, the
+   project directory, candidate path, and sanitized code
+
+The subprocess runner is `subprocess.run(..., capture_output=True, text=True,
+check=False, timeout=timeout_seconds)`.
+
+### Sanitizer Contract
+
+The checker rejects forbidden candidates before Lean runs. The sanitizer:
+
+- strips Markdown fences
+- rejects `axiom`, `constant`, `constants`, `unsafe`, and `opaque`
+- rejects `example`
+- rejects custom declarations such as `def`, `abbrev`, `inductive`,
+  `structure`, `class`, and `instance`
+- requires exactly one `theorem`
+- requires the theorem body to be exactly placeholder style:
+
+  ```lean
+  := by
+    sorry
+  ```
+
+- inserts `import Mathlib` if there is no import
+- inserts `set_option autoImplicit false` if missing
+
+P2C must preserve this static gate or a stricter equivalent before any warm
+checker path runs.
+
+### Timeout And Classification
+
+Timeout is configured by `AI4MATH_LEAN_TIMEOUT_SECONDS`, validated as a
+positive number in `app/core/config.py`, and passed to the checker. The local
+default is 30 seconds. The current small VPS baseline is 600 seconds.
+
+Current normalized statuses are:
+
+```text
+PASS_WITH_SORRY
+SYNTAX_ERROR
+UNKNOWN_IDENTIFIER
+TYPE_MISMATCH
+INSTANCE_SYNTHESIS_FAILED
+IMPORT_ERROR
+TIMEOUT
+OTHER_ERROR
+```
+
+Only `PASS_WITH_SORRY` sets `passed = true`. `TIMEOUT`, `SYNTAX_ERROR`, and
+every other status set `passed = false`.
+
+Subprocess timeout raises `subprocess.TimeoutExpired`; the checker converts it
+to `LeanCheckStatus.TIMEOUT`, `passed = false`, `returncode = None`, and
+message `Lean check timed out`.
+
+### Pipeline Consumption
+
+`FormalizationPipeline.check_lean_candidates` calls the checker for each
+candidate and stores `candidate.lean_check_result`. Unexpected checker
+exceptions are converted to `OTHER_ERROR` with `passed = false`.
+
+`SemanticValidator` receives the `lean_check_result`. The deterministic hard
+gate in `app/validation/hard_gates.py` passes Lean type-check only when:
+
+```text
+lean_check_result.passed is true
+and classification is PASS_WITH_SORRY
+```
+
+If all generated candidates fail Lean, ranking records a `lean_check` error and
+the task becomes `REJECTED`. A validation verdict of `HIGH_CONFIDENCE` still
+does not write trusted data; only human review acceptance can write the
+trusted layer.
+
+## P2C Requirements
+
+Any faster runtime must preserve:
+
+- exact statement-level Lean checking semantics for accepted candidates
+- theorem statements only, with `by sorry`; no proof generation
+- `TIMEOUT`, `SYNTAX_ERROR`, import errors, unknown identifiers, type errors,
+  and checker crashes as failed hard gates
+- the existing `LeanCheckResult` shape or a backward-compatible superset
+- deterministic error classification, elapsed time, timeout, command/backend
+  metadata, stdout, stderr, and sanitized code in reports
+- per-request isolation enough that declarations, options, namespaces, opened
+  scopes, or errors from one candidate cannot affect the next candidate
+- no trusted-boundary leaks: accepted formalizations still require human
+  review, and checker state cannot promote data to trusted storage
+- bounded queue length, memory use, worker lifetime, and process growth
+- explicit timeout and cancellation semantics per candidate
+- Docker/VPS deployability on the current public website architecture
+- compatibility with public mode where users submit only math problems and do
+  not provide product or provider keys
+- simple rollback to the current subprocess checker
+
+## Candidate Designs
+
+### A. Keep Current Subprocess Checker
+
+Description: keep spawning `lake env lean Candidate.lean` per candidate.
+
+Expected latency impact: none. On the verified small VPS, direct
+`import Mathlib` checks remain about 422-488 seconds.
+
+Implementation complexity: none.
+
+Correctness risk: lowest, because this is the current validated path.
+
+Operational risk: low, but public requests remain slow and occupy the API
+worker for several minutes.
+
+Docker/VPS impact: no change. Keep `AI4MATH_LEAN_TIMEOUT_SECONDS=600` and the
+long exact `/formalize` reverse-proxy timeout.
+
+Testing requirements: existing mocked tests plus periodic operator-owned
+direct Lean smoke checks.
+
+Assessment: acceptable short-term MVP fallback and rollback target, but not a
+latency solution.
+
+### B. Larger VPS Only
+
+Description: move the current subprocess checker to a machine with more CPU,
+RAM, faster storage, or all three.
+
+Expected latency impact: possibly meaningful, but uncertain without direct
+measurement. It may reduce minutes, but it still pays per-request Lean startup
+and `import Mathlib`.
+
+Implementation complexity: low in code, moderate in operations.
+
+Correctness risk: low. The checker semantics stay the same.
+
+Operational risk: medium. Cost increases, capacity planning changes, and the
+slow architecture remains.
+
+Docker/VPS impact: no app architecture change; may need revised Compose
+resource limits, timeout baseline, and monitoring expectations.
+
+Testing requirements: repeat direct Lean smoke, public non-live checks, and one
+operator-approved live smoke if production behavior must be confirmed.
+
+Assessment: useful capacity mitigation, not the preferred P2C architecture.
+
+### C. Long-Lived Worker With Warm Lean Runtime
+
+Description: introduce a worker that accepts sanitized Lean snippets and checks
+them through a Lean runtime that has already loaded Mathlib. The worker may be
+a Python supervisor around a local Lean adapter or a native Lean executable
+using Lean APIs, but the exact local interface must be proven against the
+pinned Lean/Mathlib version before production use.
+
+Expected latency impact: potentially high if Mathlib can be loaded once and
+each candidate can be checked in a fresh elaboration context. It must be
+measured; a worker that merely calls `lake env lean` internally will mostly
+reproduce the current latency.
+
+Implementation complexity: high. It needs backend abstraction, worker
+protocol, request isolation, timeout/cancellation, restart behavior, and
+result normalization.
+
+Correctness risk: medium to high until isolation is proven. The main risk is
+stale Lean environment state: previous declarations, options, namespaces, open
+scopes, or diagnostics affecting later checks.
+
+Operational risk: medium. A warm worker may leak memory, wedge on a hard
+candidate, or need periodic recycling.
+
+Docker/VPS impact: can start as an experimental backend inside the API
+container, but production should prefer a bounded worker process or sidecar so
+the API can restart or fall back independently.
+
+Testing requirements:
+
+- parity tests against the subprocess checker on controlled snippets
+- pass, syntax error, unknown identifier, type mismatch, import error, and
+  timeout cases
+- repeated checks proving no stale declaration leakage
+- worker restart and timeout tests
+- memory growth tests over repeated requests
+
+Assessment: promising, but only if a true warm Lean interface is locally
+validated.
+
+### D. Separate Lean Checker Service Or Container
+
+Description: run Lean checking behind a local service boundary with a bounded
+queue. The service owns the warm worker pool and exposes a small internal API
+or local IPC protocol to the FastAPI pipeline.
+
+Expected latency impact: same potential as C if the service uses a real warm
+Lean runtime; no benefit if it still shells out per request.
+
+Implementation complexity: highest. It adds service lifecycle, health/readiness
+checks, queue limits, deployment wiring, and rollback.
+
+Correctness risk: medium. The service boundary can improve isolation if each
+job gets a fresh Lean context or if workers are recycled aggressively.
+
+Operational risk: medium to high, but more manageable than embedding all warm
+state in the API process. Operators can restart the checker without restarting
+the frontend or API, and can fall back to subprocess mode.
+
+Docker/VPS impact: adds an optional `ai4math-lean-checker` service/container,
+likely bound to localhost or a private Compose network. On the current 2 vCPU /
+4 GB VPS, default concurrency should be 1 until profiling supports more.
+
+Testing requirements:
+
+- all C tests
+- service health/readiness tests
+- queue full behavior
+- API fallback behavior when the checker service is unavailable
+- Compose smoke with no live provider and no `/formalize`
+
+Assessment: recommended production target, implemented only after a small
+abstraction and local worker spike.
+
+### E. Narrow Imports Or Import Minimization
+
+Description: generate or infer smaller imports instead of always importing all
+of Mathlib.
+
+Expected latency impact: potentially large for statements whose dependencies
+fit in small modules. Impact is statement-dependent.
+
+Implementation complexity: medium to high. It requires reliable import
+selection, fallback behavior, and validation that a narrower import does not
+change accepted semantics or create false failures.
+
+Correctness risk: medium. Missing imports can create false Lean failures.
+Over-aggressive import changes can also obscure whether a term is available
+from intended Mathlib context.
+
+Operational risk: low to medium. It does not add a long-lived process, but it
+can increase repair loops and Lean checks if guessed imports fail.
+
+Docker/VPS impact: no new service. The checker still runs in the same project.
+
+Testing requirements:
+
+- import minimization tests per target domain
+- fallback to `import Mathlib`
+- validation that `IMPORT_ERROR` remains a failure
+- timing comparisons for common number theory and group theory statements
+
+Assessment: useful later and complementary to P3A Mathlib grounding, but not
+the first P2C fix because bad guesses can multiply expensive checks.
+
+### F. Lean Language-Server Or REPL-Style Adapter
+
+Description: use a Lean language-server, REPL, or editor-style process that
+can keep Mathlib warm and check changing snippets.
+
+Expected latency impact: potentially high if it reuses imported modules and
+supports fast document checks.
+
+Implementation complexity: high and currently unverified in this repo. The
+interface, lifecycle, diagnostics, and cancellation behavior must be proven
+locally for Lean 4.29.1 and the pinned Mathlib revision.
+
+Correctness risk: medium to high until proven. Editor-style diagnostics may
+not map one-to-one to `lake env lean` output, and document state can persist
+unless carefully reset.
+
+Operational risk: medium. Long-lived editor-style processes can wedge or leak
+memory, and tooling interfaces may change.
+
+Docker/VPS impact: similar to D if wrapped as a checker service.
+
+Testing requirements:
+
+- local proof-of-concept only; do not rely on undocumented assumptions
+- classification parity against subprocess results
+- cancellation and timeout parity
+- repeated isolation tests
+
+Assessment: acceptable as an experimental implementation path for C/D, not as
+a committed production design until locally proven.
+
+## Recommendation
+
+Use a staged D-over-C plan: keep the subprocess checker as the default and
+rollback path, add an abstraction first, then experiment with a long-lived warm
+checker worker, and only promote it through a separate checker service after
+parity and operational tests pass.
+
+The key design rule is that the public API should not know whether Lean was
+checked by subprocess or worker. It should receive the same normalized
+`LeanCheckResult`, and validation should continue to accept only
+`PASS_WITH_SORRY`.
+
+## Staged Implementation Plan
+
+### P2C.1 Checker Backend Abstraction
+
+Add an explicit checker backend boundary without changing default behavior.
+
+Planned shape:
+
+```text
+LeanCheckerBackend.check(lean_code: str) -> LeanCheckResult
+SubprocessLeanCheckerBackend  # current behavior
+```
+
+Configuration should be explicit and default to subprocess:
+
+```text
+AI4MATH_LEAN_CHECKER_BACKEND=subprocess
+```
+
+Future values can include `worker` or `service`, but they must be disabled
+unless implemented and tested.
+
+Acceptance:
+
+- existing API and tests keep using the subprocess backend by default
+- `LeanCheckResult` remains backward compatible
+- all hard-gate validation behavior is unchanged
+- timing stage remains `lean_check`
+
+### P2C.2 Experimental Worker Behind Env Flag
+
+Implement a local experimental worker only after P2C.1. It must remain disabled
+by default.
+
+Required worker behavior:
+
+- load or prepare Mathlib once at startup if the local Lean interface supports
+  it
+- run the same sanitizer before checking
+- check each candidate in a fresh Lean context or prove equivalent isolation
+- enforce per-job timeout
+- return deterministic normalized classifications
+- kill and restart the worker on timeout, crash, protocol error, or excessive
+  memory growth
+- expose readiness that only passes after the warm checker is actually ready
+- keep concurrency at 1 on the current small VPS until measurements justify
+  more
+
+### P2C.3 Non-Live Tests
+
+Tests should not require live OpenAI, Loogle, or public `/formalize`.
+
+Minimum tests:
+
+- backend factory selects subprocess by default
+- worker backend is selected only by explicit env flag
+- mock worker pass, syntax error, type mismatch, unknown identifier, timeout,
+  and crash responses map to current `LeanCheckResult` fields
+- sanitizer rejection does not reach the worker
+- repeated checks do not leak declarations or options across requests
+- timeout remains failed and does not pass validation
+- API tests with injected fake checker still behave as today
+
+Optional controlled Lean tests can be marked slow/manual and run only against a
+local prepared Lean project.
+
+### P2C.4 VPS Direct Smoke And Rollback Plan
+
+Before production enablement, run only operator-approved, non-provider Lean
+checks:
+
+1. deploy with subprocess backend unchanged
+2. start the checker service disabled or in shadow mode
+3. check readiness without submitting `/formalize`
+4. run direct controlled snippets through the checker service, not through live
+   provider calls
+5. compare pass/fail classifications with subprocess on the same snippets
+6. record latency, memory, CPU, timeout, restart, and queue behavior
+
+Rollback must be one environment change plus restart:
+
+```text
+AI4MATH_LEAN_CHECKER_BACKEND=subprocess
+```
+
+Keep `AI4MATH_LEAN_TIMEOUT_SECONDS=600` and the current Nginx long timeout
+until the worker path is proven.
+
+### P2C.5 Production Enablement
+
+Enable the worker/service in production only after:
+
+- parity tests pass
+- VPS direct smoke shows a real latency improvement
+- memory growth is bounded or workers recycle predictably
+- timeout and crash handling are deterministic
+- rollback has been tested
+- public website mode still works without exposing product or provider keys
+
+Even after enablement:
+
+- `TIMEOUT`, `SYNTAX_ERROR`, and other Lean failures remain failed hard gates
+- `PASS_WITH_SORRY` is still necessary but not sufficient
+- semantic validation still runs
+- human review remains the only trusted write boundary
+- proof generation remains out of scope
+
+## Open Design Questions
+
+- Which local Lean interface can safely check snippets against a preloaded
+  Mathlib environment on Lean 4.29.1?
+- Can the worker create a fresh environment per candidate without re-importing
+  Mathlib?
+- What is the reliable cancellation primitive when a candidate hangs?
+- What worker restart frequency bounds memory growth on the 2 vCPU / 4 GB VPS?
+- Should production use a sidecar container from the first worker release, or
+  start with an API-owned child process for simpler rollout?
+- Should import minimization wait for P3A Mathlib grounding, or can a safe
+  fallback-to-Mathlib experiment run earlier?

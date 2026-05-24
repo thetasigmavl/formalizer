@@ -170,6 +170,15 @@
   frontend, LLM provider, product key, or missing Mathlib cache. Keep-warm or
   preheat alone is unlikely to reduce latency to seconds because repeated warm
   runs still took several minutes.
+- P2C Lean checker runtime architecture is documented as design-only in
+  `docs/lean-runtime-architecture.md`. The current checker path is traced from
+  `CandidateResult.lean_code` through sanitizer, temporary candidate file,
+  `lake env lean`, `LeanCheckResult`, semantic hard gates, and ranking. The
+  recommended plan is a checker backend abstraction first, then an
+  experimental long-lived worker behind an environment flag, non-live parity
+  and isolation tests, VPS direct checker smoke with rollback, and only then
+  production enablement. No worker, proof generation, Lean weakening, or
+  trusted-review boundary change has been implemented.
 
 ## Current
 
@@ -247,10 +256,10 @@
 - Current latency conclusion: public Lean-backed requests can take 5-7 minutes
   on the verified small VPS because Lean/Mathlib runtime dominates. Short-term
   acceptable MVP behavior is that the public site works but Lean-backed request
-  latency is several minutes. The next technical direction is P2C Lean checker
-  runtime architecture, likely a long-lived Lean checker worker/server or
-  another runtime design that avoids per-request startup where possible while
-  preserving Lean hard gates.
+  latency is several minutes. P2C design recommends keeping the subprocess
+  checker as default/rollback, then testing a long-lived Lean checker
+  worker/service with bounded queue, strict timeout, fresh per-candidate
+  context, and unchanged Lean hard gates.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -262,9 +271,10 @@
 
 ## Deferred
 
-- P2C Lean checker runtime architecture: investigate a long-lived Lean checker
-  worker/server or equivalent runtime design to reduce per-request
-  Lean/Mathlib startup cost without weakening Lean hard gates.
+- P2C implementation: add checker backend abstraction, then an experimental
+  long-lived Lean worker/service behind an environment flag, with parity,
+  isolation, timeout, memory-bound, VPS smoke, and rollback tests before any
+  production enablement.
 - P3A Mathlib-grounded semantic validation / lightweight AriaScorer: extract
   Lean/Mathlib terms from generated theorem statements, retrieve their actual
   Mathlib definitions/types/docs, feed that grounded context into the semantic

@@ -156,10 +156,10 @@ public proxy should serve the frontend and proxy only the intended public API
 routes, such as `/health`, `/formalize`, and `/candidates/`, to
 `http://127.0.0.1:8000`.
 
-Configure long proxy timeouts for `/formalize`; a cold Lean run on the verified
-small VPS took about 454 seconds, so an Nginx timeout such as `900s` is
-appropriate. Do not treat proxy timeout, Lean `TIMEOUT`, or Lean
-`SYNTAX_ERROR` as a successful check.
+Configure long proxy timeouts for `/formalize`; P2B direct Lean smoke runs on
+the verified small VPS took about 488, 448, and 422 seconds, so an Nginx
+timeout such as `900s` is appropriate. Do not treat proxy timeout, Lean
+`TIMEOUT`, or Lean `SYNTAX_ERROR` as a successful check.
 
 Use HTTPS before transmitting controlled-mode product API keys from a browser.
 For pure public mode, HTTPS is still required before real public exposure to

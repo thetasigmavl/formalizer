@@ -102,6 +102,15 @@ technical direction is P2C Lean checker runtime architecture, likely a
 long-lived Lean checker worker/server or similar runtime design, while
 preserving Lean hard gates.
 
+P2C operational design is documented in `docs/lean-runtime-architecture.md`.
+Until implemented and proven, keep the subprocess checker as the production
+default and rollback path. A future worker/service must have bounded queue
+length, per-job timeout, readiness after warm startup, memory/process recycling,
+deterministic failure reporting, and a one-step rollback to subprocess mode.
+Do not use routine health checks or cron to call `/formalize`; direct checker
+smoke for a future worker must be operator-approved and must not run live
+OpenAI or Loogle requests.
+
 ## P1A Ingress Verification
 
 The P1A ingress guard was verified with non-live public checks only. These

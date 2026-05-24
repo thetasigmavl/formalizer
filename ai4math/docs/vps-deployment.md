@@ -332,6 +332,13 @@ preheat alone is unlikely to reduce latency to seconds. Preserve
 P2C Lean checker runtime architecture, such as a long-lived checker
 worker/server, is designed and verified.
 
+P2C design now recommends a staged checker backend abstraction and future
+optional checker worker/service. Production remains on the subprocess checker
+until parity, timeout, memory, isolation, and rollback tests pass. If a future
+`ai4math-lean-checker` service is added, bind it only to localhost or the
+private Compose network, keep default concurrency at 1 on this small VPS until
+profiling supports more, and preserve the current fallback to subprocess mode.
+
 ## Start Containers
 
 Start or rebuild the MVP containers:
