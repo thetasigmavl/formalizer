@@ -187,6 +187,21 @@
   `subprocess`, and unknown backend names fail closed. No long-lived worker,
   checker service, async queue, proof generation, Lean weakening, public API
   response change, or trusted-review boundary change is included.
+- P2D async formalize queue design and API compatibility review is recorded.
+  Current behavior is synchronous: `POST /formalize` calls
+  `FormalizationPipeline.run(...)` and returns only after LLM generation, Lean
+  checking, semantic validation, and ranking finish. The system is already
+  close to an async task model because responses and persisted records contain
+  `task_id`, `GET /formalize/{task_id}` returns the full task/result shape,
+  SQLite stores status/errors/timings/candidates/validation runs, the frontend
+  already has `getTask(...)` plus manual refresh, and `/health` is a lightweight
+  secret-free handler. P2D.1 should add an in-process bounded queue,
+  `PENDING`/`RUNNING` statuses, default public concurrency 1, small configurable
+  queue size, queue-overflow rejection before LLM/Lean work, frontend polling,
+  and documented restart-loss semantics for queued/running work. No queue,
+  runtime code, proof generation, Lean weakening, provider/Loogle call, live
+  `/formalize` call, or trusted-review boundary change is included in this
+  design review.
 
 ## Current
 
@@ -264,14 +279,18 @@
 - Current public ingress posture includes the P1A Nginx abuse/cost guard for
   `/formalize`. It protects the provider/Lean-costly start-work endpoint from
   burst abuse while preserving the long timeout needed by legitimate
-  formalization requests.
+  synchronous formalization requests. P2D.1 should make exact
+  `POST /formalize` a fast enqueue route while keeping rate limiting and queue
+  capacity guards; `GET /formalize/{task_id}` remains the read/polling route.
 - Current latency conclusion: public Lean-backed requests can take 5-7 minutes
   on the verified small VPS because Lean/Mathlib runtime dominates. Short-term
   acceptable MVP behavior is that the public site works but Lean-backed request
   latency is several minutes. P2C design recommends keeping the subprocess
   checker as default/rollback, then testing a long-lived Lean checker
   worker/service with bounded queue, strict timeout, fresh per-candidate
-  context, and unchanged Lean hard gates.
+  context, and unchanged Lean hard gates. P2D async queue does not make Lean
+  faster; it is an API availability fix so long formalization work does not
+  block public health and polling routes.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -286,9 +305,12 @@
 - P2C.2+ implementation: add an experimental long-lived Lean worker/service
   behind an environment flag, with parity, isolation, timeout, memory-bound,
   VPS smoke, and rollback tests before any production enablement.
-- P2D async formalize queue. Recent public long `/formalize` requests have
-  shown why the API needs background task handling, but P2C.1 does not
-  implement that queue.
+- P2D.1 async formalize queue implementation: in-process queue MVP only, no
+  Redis/Postgres migration yet; default public max concurrent formalizations
+  should be 1, queue size should be bounded and configurable, overflow should
+  return `429` or `503` with a clear error, `/health` must remain fast, worker
+  exceptions must persist structured task errors and mark the task `REJECTED`,
+  and frontend polling should use existing `GET /formalize/{task_id}`.
 - P3A Mathlib-grounded semantic validation / lightweight AriaScorer: extract
   Lean/Mathlib terms from generated theorem statements, retrieve their actual
   Mathlib definitions/types/docs, feed that grounded context into the semantic

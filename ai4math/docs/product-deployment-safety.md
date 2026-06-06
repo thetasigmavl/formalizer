@@ -156,10 +156,18 @@ public proxy should serve the frontend and proxy only the intended public API
 routes, such as `/health`, `/formalize`, and `/candidates/`, to
 `http://127.0.0.1:8000`.
 
-Configure long proxy timeouts for `/formalize`; P2B direct Lean smoke runs on
-the verified small VPS took about 488, 448, and 422 seconds, so an Nginx
-timeout such as `900s` is appropriate. Do not treat proxy timeout, Lean
-`TIMEOUT`, or Lean `SYNTAX_ERROR` as a successful check.
+Current synchronous behavior still needs long proxy timeouts for exact
+`POST /formalize`; P2B direct Lean smoke runs on the verified small VPS took
+about 488, 448, and 422 seconds, so an Nginx timeout such as `900s` is
+appropriate before P2D. Do not treat proxy timeout, Lean `TIMEOUT`, or Lean
+`SYNTAX_ERROR` as a successful check.
+
+P2D.1 should replace this long blocking request pattern with a fast enqueue
+response and frontend polling through `GET /formalize/{task_id}`. After that
+change, exact `POST /formalize` should still have request-size, rate-limit,
+and queue-capacity guards, but it should no longer need to hold the public HTTP
+request open while Lean runs. `/health` must remain fast and independent of
+the queue and Lean runtime.
 
 Use HTTPS before transmitting controlled-mode product API keys from a browser.
 For pure public mode, HTTPS is still required before real public exposure to
@@ -176,11 +184,15 @@ protect user-submitted problem text and reduce downgrade or injection risk.
 - Keep backend port `8000` and frontend port `8080` bound to `127.0.0.1`; send
   public traffic through the reverse proxy.
 - Do not expose `/review/` publicly without an admin/operator protection layer.
-- Set a long reverse-proxy timeout for `/formalize`, for example `900s`.
+- Until P2D async queue is enabled, set a long reverse-proxy timeout for
+  `/formalize`, for example `900s`. After P2D.1, exact `POST /formalize`
+  should become a fast enqueue route, while `GET /formalize/{task_id}` is the
+  polling/result route.
 - Do not use `.env.local` for production. `.env.local` is a local developer
   convenience and must not be read, printed, summarized, or committed by
   automation.
 - Keep `AI4MATH_LLM_PROVIDER=mock` for offline demos and tests.
 - Keep external retrieval disabled unless deliberately testing it.
 - Productization Phase A does not implement proof generation, OAuth, billing,
-  Redis/distributed rate limiting, or live provider smoke tests.
+  Redis/distributed rate limiting, async formalize queue, or live provider
+  smoke tests.

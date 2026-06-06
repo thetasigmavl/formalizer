@@ -90,6 +90,8 @@ Deferred:
 - live Loogle enablement
 - offsite backups, alerts, and structured production observability
 - protected admin/operator review UI before exposing review actions publicly
+- P2D in-process async formalize queue
+- durable async queue beyond the planned P2D in-process MVP
 
 ## Prerequisites
 
@@ -338,6 +340,13 @@ until parity, timeout, memory, isolation, and rollback tests pass. If a future
 `ai4math-lean-checker` service is added, bind it only to localhost or the
 private Compose network, keep default concurrency at 1 on this small VPS until
 profiling supports more, and preserve the current fallback to subprocess mode.
+
+P2D is a separate API availability improvement. The next implementation should
+make exact `POST /formalize` create a persisted task and enqueue background
+work quickly, while clients poll `GET /formalize/{task_id}`. That does not
+reduce Lean runtime cost by itself, but it should stop a single long
+formalization request from tying up the public HTTP request path and affecting
+`/health`.
 
 ## Start Containers
 
@@ -661,6 +670,21 @@ location /review/ {
     return 404;
 }
 ```
+
+P2D target after the async queue lands:
+
+- exact `/formalize` remains the expensive start-work route, but should return
+  quickly after enqueueing a task
+- keep rate limiting, request-body size limits, and queue-overflow handling on
+  exact `/formalize`
+- queue overflow should return a clear `429` or `503` before any LLM or Lean
+  work starts
+- `/formalize/` remains the task polling/read path
+- `/health` must stay independent from queue depth and Lean runtime
+- the in-process queue MVP can lose queued/running work on container restart;
+  durable recovery is a later phase
+- Lean `TIMEOUT`, `SYNTAX_ERROR`, and other checker failures remain failed
+  hard gates, and human review remains the only trusted write path
 
 ## Security Checklist
 

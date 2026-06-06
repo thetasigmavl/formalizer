@@ -2,7 +2,7 @@
 
 ## Stage Order
 
-Use these task statuses consistently:
+Current synchronous stage statuses are:
 
 ```text
 CREATED
@@ -17,7 +17,25 @@ HUMAN_ACCEPTED
 REJECTED
 ```
 
+P2D.1 should add explicit queue lifecycle statuses before the existing stage
+statuses:
+
+```text
+PENDING
+RUNNING
+```
+
+`PENDING` means the request has been accepted, persisted, and queued, but the
+pipeline worker has not started it. `RUNNING` means a worker has started the
+task and it has not yet reached a more specific stage such as
+`CANONICALIZED`. Once the current pipeline stage transitions begin, the
+existing stage statuses continue to make failures reproducible.
+
 ## Sequence
+
+The current implementation is synchronous from the HTTP caller's perspective:
+`POST /formalize` calls the pipeline directly and returns only after LLM
+generation, Lean checking, semantic validation, and ranking finish.
 
 ```mermaid
 sequenceDiagram
@@ -66,6 +84,66 @@ sequenceDiagram
     API->>DB: save human_review
     API->>DB: trusted insert only on accept
 ```
+
+## P2D Async Queue Plan
+
+P2D.1 should change the public HTTP behavior without changing the mathematical
+pipeline semantics:
+
+```mermaid
+sequenceDiagram
+    participant User as User
+    participant API as Backend API
+    participant Queue as In-process Queue
+    participant Worker as Background Worker
+    participant Pipe as Pipeline
+    participant DB as Database
+
+    User->>API: POST /formalize
+    API->>DB: create formalization_task status=PENDING
+    API->>Queue: enqueue task_id + request
+    API-->>User: task_id + PENDING/RUNNING task shape
+
+    Worker->>Queue: dequeue
+    Worker->>DB: update status=RUNNING
+    Worker->>Pipe: run existing pipeline stages for task_id
+    Pipe->>DB: persist stage outputs, errors, timings
+
+    User->>API: GET /formalize/{task_id}
+    API->>DB: read persisted task result
+    API-->>User: current or final task shape
+```
+
+Implementation constraints for P2D.1:
+
+- use an in-process queue only; do not add Redis, Celery, RQ, Dramatiq,
+  PostgreSQL, or Alembic work yet
+- keep successful `POST /formalize` responses shaped like a task response,
+  with `task_id`, `status`, empty/partial result fields while queued, and the
+  same final fields later through `GET /formalize/{task_id}`
+- keep `GET /formalize/{task_id}` as the task result/polling endpoint; no new
+  `/tasks/{id}` route is required for the MVP
+- reject queue overflow before starting LLM or Lean work, preferably with
+  `503 Service Unavailable`, a clear `detail`, and `Retry-After`
+- keep `/health` fast and independent of the queue and Lean runtime
+- keep `TIMEOUT`, `SYNTAX_ERROR`, nonzero Lean exits, and checker crashes as
+  failed hard gates
+- persist worker exceptions as structured task errors and mark the task
+  `REJECTED`; do not create trusted records from worker failures
+- document that queued/running in-memory work can be lost on server restart in
+  the MVP
+
+Recommended P2D.1 configuration:
+
+```text
+AI4MATH_FORMALIZE_EXECUTION_MODE=async
+AI4MATH_FORMALIZE_MAX_CONCURRENT=1
+AI4MATH_FORMALIZE_QUEUE_SIZE=3
+```
+
+The public deployment default should use one worker on the current small VPS.
+A sync execution mode can remain as an operator rollback/local-test mode if it
+does not complicate the implementation.
 
 ## Stage Contracts
 

@@ -27,7 +27,8 @@ flowchart TB
     U["User input<br/>Chinese or English theorem"] --> FE["Review UI / Web App"]
 
     FE --> API["Backend API<br/>FastAPI"]
-    API --> ORCH["Pipeline Orchestrator"]
+    API --> Q["Formalize Queue<br/>planned P2D in-process MVP"]
+    Q --> ORCH["Pipeline Orchestrator"]
 
     ORCH --> LANG["Language Detector"]
     LANG --> CANON["Canonicalizer<br/>standard English theorem"]
@@ -108,6 +109,36 @@ crashes remain failures. `AI4MATH_LEAN_CHECKER_BACKEND` defaults to
 must isolate candidates so that declarations, options, namespaces, or
 diagnostics from one request cannot affect another. See
 `docs/lean-runtime-architecture.md` for the P2C design.
+
+## Formalize Queue Boundary
+
+Current behavior is synchronous: `POST /formalize` calls
+`FormalizationPipeline.run(...)` and returns only after LLM calls, Lean
+checking, semantic validation, and ranking finish. The response already
+contains a stable `task_id`, and `GET /formalize/{task_id}` already returns
+the persisted task/result shape, so the API is close to an async task model.
+
+P2D.1 should introduce a bounded in-process queue without changing the
+mathematical pipeline semantics:
+
+```mermaid
+flowchart LR
+    POST["POST /formalize"] --> AUTH["Access control<br/>product key + rate limit"]
+    AUTH --> CREATE["Create task<br/>status=PENDING"]
+    CREATE --> ENQ["Bounded in-process queue"]
+    ENQ --> FAST["Return task_id quickly"]
+    ENQ --> WORKER["Background worker<br/>max concurrency default 1"]
+    WORKER --> PIPE["Existing pipeline stages"]
+    PIPE --> DB["Persisted task state<br/>status/errors/timings/candidates"]
+    GET["GET /formalize/{task_id}"] --> DB
+    HEALTH["GET /health"] -. fast, independent .-> API["FastAPI"]
+```
+
+The queue layer must not generate proofs, skip Lean checking, treat
+`TIMEOUT` or `SYNTAX_ERROR` as passes, or write trusted examples. Human review
+acceptance remains the only trusted write path. The public deployment default
+should use `max_concurrent=1` and a small bounded queue. Queue overflow should
+return a clear `429` or `503` before any LLM or Lean work starts.
 
 ## Boundary Rules
 

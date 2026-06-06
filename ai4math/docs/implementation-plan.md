@@ -138,6 +138,97 @@ the P2B bottleneck. Narrow imports and language-server/REPL-style approaches
 are possible later experiments, but must not be assumed correct without local
 parity tests against the subprocess checker.
 
+## P2D Async Formalize Queue
+
+P2D design review found that the current API and persistence are already close
+to an async task model:
+
+- `POST /formalize` already returns a task-shaped JSON object with `task_id`
+- `GET /formalize/{task_id}` already returns the full persisted task/result
+- SQLite persistence already stores task status, errors, timings, retrieved
+  candidates, Lean candidates, validation runs, and best-candidate linkage
+- the frontend already has `getTask(...)` and a manual refresh button
+- `/health` is a lightweight public handler returning `{"status":"ok"}`
+- access control and rate limiting already wrap exact `POST /formalize` and
+  `GET /formalize/{task_id}` consistently
+
+Current blocker: `POST /formalize` is still synchronous and calls
+`FormalizationPipeline.run(...)` directly, so a public Lean-backed request can
+hold the HTTP request for several minutes and occupy backend worker capacity.
+
+### P2D.1 Implementation Surface
+
+Implement the smallest in-process async queue:
+
+1. Add `PENDING` and `RUNNING` task statuses.
+2. Add a queue manager owned by FastAPI app state.
+3. Change `POST /formalize` to validate/auth/rate-limit as today, create a
+   persisted task with `PENDING`, enqueue the request, and return immediately
+   with the same task response shape.
+4. Reuse `GET /formalize/{task_id}` as the polling/result endpoint; do not add
+   `/tasks/{id}` for the MVP.
+5. Run the existing pipeline stages in a background worker, updating the same
+   status/errors/timings/candidate records currently used by synchronous
+   execution.
+6. Keep public deployment defaults conservative:
+
+   ```text
+   AI4MATH_FORMALIZE_EXECUTION_MODE=async
+   AI4MATH_FORMALIZE_MAX_CONCURRENT=1
+   AI4MATH_FORMALIZE_QUEUE_SIZE=3
+   ```
+
+7. On queue overflow, return a clear `503 Service Unavailable` or `429 Too
+   Many Requests` before any LLM or Lean work starts. Include `Retry-After`
+   when possible.
+8. Keep `/health` independent from the queue and Lean runtime.
+
+Schema changes are not required for P2D.1. Existing `created_at`,
+`updated_at`, `status`, `errors`, and `timings` are enough for the MVP. If
+operator UX later needs precise queue latency, add persisted
+`queued_at`/`started_at`/`completed_at` through a migration in a later phase.
+
+### P2D.1 Compatibility Rules
+
+- Keep `POST /formalize` response JSON backward-compatible as a task object;
+  early async responses simply have partial result fields.
+- Existing clients that read only `task_id` and `status` should continue to
+  work.
+- Existing clients that expect `best_candidate` immediately must switch to
+  polling `GET /formalize/{task_id}` until a terminal/review status appears.
+- The frontend should auto-poll while status is `PENDING`, `RUNNING`,
+  `CREATED`, `CANONICALIZED`, `NORMALIZED`, `RETRIEVED`, `GENERATED`,
+  `LEAN_CHECKED`, or `VALIDATED`, then stop at `HUMAN_REVIEW`,
+  `HUMAN_ACCEPTED`, or `REJECTED`.
+- Candidate detail and human review controls should remain disabled until a
+  candidate exists.
+- Client disconnect must not cancel or corrupt a queued/running task.
+- Server restart may lose in-memory queued/running work in the MVP; document
+  this clearly and mark recovery as a later durable-queue phase.
+
+### P2D.1 Test Plan
+
+Use mocked/offline components only:
+
+- `POST /formalize` returns quickly with `task_id` and `PENDING` or `RUNNING`
+  while a mock slow pipeline is blocked
+- `GET /formalize/{task_id}` returns the final result after the worker
+  completes
+- `/health` responds while a mock formalization is running
+- queue full returns the expected `429` or `503` and does not start LLM/Lean
+- worker exception persists a structured task error and marks the task
+  `REJECTED`
+- missing or wrong product key is still rejected in controlled mode before
+  enqueue
+- public mode still needs no product key, and rate limiting still applies
+- task not found still returns `404`
+- `TIMEOUT`, `SYNTAX_ERROR`, nonzero Lean exits, and checker exceptions remain
+  failed hard gates through the existing validation path
+
+P2D.1 must not call live OpenAI, Loogle, public `/formalize`, or real Lean in
+unit tests. It must not implement proof generation or weaken the human-review
+trusted write boundary.
+
 ## Frontend Phase 1: Local Workbench
 
 Implemented after the live-validated backend MVP. The frontend is a
