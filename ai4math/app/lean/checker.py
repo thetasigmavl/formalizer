@@ -10,7 +10,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Protocol, Sequence
 
 from app.lean.parser import LeanCheckStatus, classify_lean_output
 from app.lean.sanitizer import SanitizationError, sanitize_lean_candidate
@@ -18,6 +18,9 @@ from app.lean.sanitizer import SanitizationError, sanitize_lean_candidate
 
 PROJECT_DIR = Path(__file__).resolve().parent / "project"
 LEAN_PROJECT_DIR_ENV = "AI4MATH_LEAN_PROJECT_DIR"
+LEAN_CHECKER_BACKEND_ENV = "AI4MATH_LEAN_CHECKER_BACKEND"
+DEFAULT_LEAN_CHECKER_BACKEND = "subprocess"
+SUPPORTED_LEAN_CHECKER_BACKENDS = frozenset({DEFAULT_LEAN_CHECKER_BACKEND})
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
 CommandRunner = Callable[[Sequence[str], Path, float], subprocess.CompletedProcess[str]]
@@ -51,8 +54,19 @@ class LeanCheckResult:
         return data
 
 
-class LeanChecker:
-    """Check a single Lean theorem candidate through `lake env lean`."""
+class LeanCheckerBackend(Protocol):
+    """Backend contract for checking a single Lean theorem candidate."""
+
+    name: str
+
+    def check(self, lean_code: str) -> LeanCheckResult:
+        """Return the normalized Lean check result for one candidate."""
+
+
+class SubprocessLeanCheckerBackend:
+    """Check one Lean theorem candidate through `lake env lean`."""
+
+    name = DEFAULT_LEAN_CHECKER_BACKEND
 
     def __init__(
         self,
@@ -156,18 +170,87 @@ class LeanChecker:
             )
 
 
+class LeanChecker:
+    """Facade for the configured Lean checker backend."""
+
+    def __init__(
+        self,
+        *,
+        project_dir: Path | str | None = None,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        runner: CommandRunner | None = None,
+        backend_name: str | None = None,
+        backend: LeanCheckerBackend | None = None,
+    ) -> None:
+        self.backend = backend or create_lean_checker_backend(
+            backend_name,
+            project_dir=project_dir,
+            timeout_seconds=timeout_seconds,
+            runner=runner,
+        )
+        self.backend_name = self.backend.name
+
+        if isinstance(self.backend, SubprocessLeanCheckerBackend):
+            self.project_dir = self.backend.project_dir
+            self.timeout_seconds = self.backend.timeout_seconds
+            self.runner = self.backend.runner
+
+    def check(self, lean_code: str) -> LeanCheckResult:
+        return self.backend.check(lean_code)
+
+
 def check_lean_candidate(
     lean_code: str,
     *,
     project_dir: Path | str | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     runner: CommandRunner | None = None,
+    backend_name: str | None = None,
 ) -> LeanCheckResult:
     return LeanChecker(
         project_dir=project_dir,
         timeout_seconds=timeout_seconds,
         runner=runner,
+        backend_name=backend_name,
     ).check(lean_code)
+
+
+def create_lean_checker_backend(
+    backend_name: str | None = None,
+    *,
+    project_dir: Path | str | None = None,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    runner: CommandRunner | None = None,
+) -> LeanCheckerBackend:
+    resolved_backend = _resolve_backend_name(backend_name)
+    if resolved_backend == DEFAULT_LEAN_CHECKER_BACKEND:
+        return SubprocessLeanCheckerBackend(
+            project_dir=project_dir,
+            timeout_seconds=timeout_seconds,
+            runner=runner,
+        )
+
+    raise ValueError(
+        f"{LEAN_CHECKER_BACKEND_ENV} must be one of "
+        f"{sorted(SUPPORTED_LEAN_CHECKER_BACKENDS)}, got {resolved_backend!r}"
+    )
+
+
+def _resolve_backend_name(backend_name: str | None = None) -> str:
+    raw_backend = backend_name
+    if raw_backend is None:
+        raw_backend = os.environ.get(LEAN_CHECKER_BACKEND_ENV)
+
+    normalized = (raw_backend or DEFAULT_LEAN_CHECKER_BACKEND).strip().lower()
+    if not normalized:
+        normalized = DEFAULT_LEAN_CHECKER_BACKEND
+
+    if normalized not in SUPPORTED_LEAN_CHECKER_BACKENDS:
+        raise ValueError(
+            f"{LEAN_CHECKER_BACKEND_ENV} must be one of "
+            f"{sorted(SUPPORTED_LEAN_CHECKER_BACKENDS)}, got {normalized!r}"
+        )
+    return normalized
 
 
 def _resolve_project_dir(project_dir: Path | str | None = None) -> Path:
@@ -236,6 +319,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=f"Path to the Lean Lake project. Defaults to ${LEAN_PROJECT_DIR_ENV} or {PROJECT_DIR}.",
     )
     cli.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, help="Timeout in seconds.")
+    cli.add_argument(
+        "--backend",
+        default=None,
+        help=f"Lean checker backend. Defaults to ${LEAN_CHECKER_BACKEND_ENV} or subprocess.",
+    )
     args = cli.parse_args(argv)
 
     if args.file:
@@ -249,6 +337,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         lean_code,
         project_dir=args.project_dir,
         timeout_seconds=args.timeout,
+        backend_name=args.backend,
     )
     print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
     return 0 if result.passed else 1

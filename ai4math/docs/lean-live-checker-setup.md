@@ -31,6 +31,7 @@ current VPS timeout baseline is:
 ```dotenv
 AI4MATH_LEAN_PROJECT_DIR=/lean-project
 AI4MATH_LEAN_TIMEOUT_SECONDS=600
+AI4MATH_LEAN_CHECKER_BACKEND=subprocess
 ```
 
 The host directory `/opt/ai4math/lean-project` is mounted into the backend
@@ -199,11 +200,13 @@ sanitize candidate
   -> lake env lean .ai4math_tmp/candidate_*/Candidate.lean
 ```
 
-P2C is design-only until implemented behind an explicit flag. The intended
-direction is a checker backend abstraction, then an experimental long-lived
-Lean checker worker or service that can keep Mathlib warm if a local Lean
-interface proves safe on the pinned Lean/Mathlib version. The subprocess
-checker remains the default and rollback path.
+P2C.1 implements the checker backend abstraction only. The default and only
+implemented backend remains `AI4MATH_LEAN_CHECKER_BACKEND=subprocess`; unknown
+backend values fail closed. No long-lived worker, checker service, or async
+formalization queue is enabled by this setting yet. The intended next direction
+is an experimental long-lived Lean checker worker or service that can keep
+Mathlib warm if a local Lean interface proves safe on the pinned Lean/Mathlib
+version. The subprocess checker remains the default and rollback path.
 
 Any future worker must preserve the same result semantics: only
 `PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`, import errors, unknown

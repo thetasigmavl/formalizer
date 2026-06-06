@@ -170,15 +170,23 @@
   frontend, LLM provider, product key, or missing Mathlib cache. Keep-warm or
   preheat alone is unlikely to reduce latency to seconds because repeated warm
   runs still took several minutes.
-- P2C Lean checker runtime architecture is documented as design-only in
+- P2C Lean checker runtime architecture is documented in
   `docs/lean-runtime-architecture.md`. The current checker path is traced from
   `CandidateResult.lean_code` through sanitizer, temporary candidate file,
   `lake env lean`, `LeanCheckResult`, semantic hard gates, and ranking. The
-  recommended plan is a checker backend abstraction first, then an
-  experimental long-lived worker behind an environment flag, non-live parity
-  and isolation tests, VPS direct checker smoke with rollback, and only then
-  production enablement. No worker, proof generation, Lean weakening, or
-  trusted-review boundary change has been implemented.
+  staged plan remains: backend abstraction first, then an experimental
+  long-lived worker behind an environment flag, non-live parity and isolation
+  tests, VPS direct checker smoke with rollback, and only then production
+  enablement. No worker, proof generation, Lean weakening, or trusted-review
+  boundary change has been implemented.
+- P2C.1 Lean checker backend abstraction is implemented as a
+  behavior-preserving refactor. `LeanChecker` now delegates to a
+  `LeanCheckerBackend`; `SubprocessLeanCheckerBackend` contains the existing
+  sanitizer, temp-file, `lake env lean`, timeout, stdout/stderr capture, and
+  result classification behavior. `AI4MATH_LEAN_CHECKER_BACKEND` defaults to
+  `subprocess`, and unknown backend names fail closed. No long-lived worker,
+  checker service, async queue, proof generation, Lean weakening, public API
+  response change, or trusted-review boundary change is included.
 
 ## Current
 
@@ -194,6 +202,10 @@
   baseline.
 - Lean hard gates remain strict. Only `PASS_WITH_SORRY` passes; `TIMEOUT`,
   `SYNTAX_ERROR`, and other Lean failures still reject the candidate.
+- Lean checker backend selection is currently conservative:
+  `AI4MATH_LEAN_CHECKER_BACKEND=subprocess` is the default and only implemented
+  value. The selector exists for later P2D async queue and P2C.2 experimental
+  worker work; it does not enable a worker/server today.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
   `sqlite:///./ai4math.db`.
 - Unit tests use fake external retrieval clients only and do not access the
@@ -271,10 +283,12 @@
 
 ## Deferred
 
-- P2C implementation: add checker backend abstraction, then an experimental
-  long-lived Lean worker/service behind an environment flag, with parity,
-  isolation, timeout, memory-bound, VPS smoke, and rollback tests before any
-  production enablement.
+- P2C.2+ implementation: add an experimental long-lived Lean worker/service
+  behind an environment flag, with parity, isolation, timeout, memory-bound,
+  VPS smoke, and rollback tests before any production enablement.
+- P2D async formalize queue. Recent public long `/formalize` requests have
+  shown why the API needs background task handling, but P2C.1 does not
+  implement that queue.
 - P3A Mathlib-grounded semantic validation / lightweight AriaScorer: extract
   Lean/Mathlib terms from generated theorem statements, retrieve their actual
   Mathlib definitions/types/docs, feed that grounded context into the semantic

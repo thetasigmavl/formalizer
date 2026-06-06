@@ -30,6 +30,7 @@ class AppSettings:
     llm_timeout_seconds: float = 60.0
     lean_project_dir: str | None = None
     lean_timeout_seconds: float = 30.0
+    lean_checker_backend: str = "subprocess"
     database_url: str = "sqlite:///./ai4math.db"
     enable_external_retrieval: bool = False
     retrieval_timeout_seconds: float = 5.0
@@ -45,6 +46,13 @@ class AppSettings:
     def __post_init__(self) -> None:
         normalized_keys = _normalize_api_keys(self.product_api_keys)
         object.__setattr__(self, "product_api_keys", normalized_keys)
+        normalized_backend = self.lean_checker_backend.strip().lower()
+        if normalized_backend not in {"subprocess"}:
+            raise ConfigurationError(
+                "AI4MATH_LEAN_CHECKER_BACKEND must be one of "
+                f"{['subprocess']}, got {normalized_backend!r}"
+            )
+        object.__setattr__(self, "lean_checker_backend", normalized_backend)
         if self.require_api_key and not normalized_keys:
             raise ConfigurationError(
                 "AI4MATH_REQUIRE_API_KEY=true requires AI4MATH_API_KEYS to include "
@@ -88,6 +96,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
     lean_project_dir = _optional_existing_directory(
         env_map.get("AI4MATH_LEAN_PROJECT_DIR"),
         "AI4MATH_LEAN_PROJECT_DIR",
+    )
+    lean_checker_backend = _choice_env(
+        env_map,
+        "AI4MATH_LEAN_CHECKER_BACKEND",
+        default="subprocess",
+        choices={"subprocess"},
     )
     database_url = _optional_str(env_map.get("AI4MATH_DATABASE_URL")) or "sqlite:///./ai4math.db"
     enable_external_retrieval = _bool_env(
@@ -165,6 +179,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         llm_timeout_seconds=llm_timeout_seconds,
         lean_project_dir=lean_project_dir,
         lean_timeout_seconds=lean_timeout_seconds,
+        lean_checker_backend=lean_checker_backend,
         database_url=database_url,
         enable_external_retrieval=enable_external_retrieval,
         retrieval_timeout_seconds=retrieval_timeout_seconds,
@@ -286,3 +301,22 @@ def _bool_env(
     raise ConfigurationError(
         f"{name} must be a boolean value like true/false, got {raw_value!r}"
     )
+
+
+def _choice_env(
+    env: Mapping[str, str],
+    name: str,
+    *,
+    default: str,
+    choices: set[str],
+) -> str:
+    raw_value = env.get(name)
+    if raw_value is None or not raw_value.strip():
+        return default
+
+    normalized = raw_value.strip().lower()
+    if normalized not in choices:
+        raise ConfigurationError(
+            f"{name} must be one of {sorted(choices)}, got {normalized!r}"
+        )
+    return normalized

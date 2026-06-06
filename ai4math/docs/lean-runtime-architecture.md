@@ -11,7 +11,9 @@ The bottleneck is per-request Lean process startup plus `import Mathlib`
 loading/checking. It is not primarily DNS, HTTPS, Nginx, frontend, LLM
 provider, product API key, or a missing Mathlib cache.
 
-This document is design-only. It does not implement a worker, a checker
+P2C.1 has implemented the backend abstraction described here while preserving
+the current subprocess behavior. This document still treats worker/server
+runtime designs as future work. It does not implement a worker, a checker
 service, proof generation, or any relaxation of Lean hard gates.
 
 ## Current Runtime Path
@@ -55,17 +57,24 @@ the generated candidate text. The checker later sanitizes and normalizes it.
 ### How Lean Is Invoked
 
 `FormalizationPipeline.__init__` builds the default checker from
-`AppSettings` when no test checker is injected:
+`AppSettings` when no test checker is injected. P2C.1 adds an explicit backend
+selector, but the default and only implemented backend remains `subprocess`:
 
 ```text
 check_lean_candidate(
   lean_code,
   project_dir=settings.lean_project_dir,
   timeout_seconds=settings.lean_timeout_seconds,
+  backend_name=settings.lean_checker_backend,
 )
 ```
 
-`check_lean_candidate` constructs `LeanChecker`. `LeanChecker` resolves the
+`AI4MATH_LEAN_CHECKER_BACKEND` defaults to `subprocess`. Unknown backend names
+fail closed at settings load or checker construction time; they do not fall
+back to an unimplemented or unsafe runtime.
+
+`check_lean_candidate` constructs `LeanChecker`, which delegates to a
+`LeanCheckerBackend`. The current `SubprocessLeanCheckerBackend` resolves the
 project directory from the explicit argument, then
 `AI4MATH_LEAN_PROJECT_DIR`, then `app/lean/project`. It validates that the
 directory exists and contains:
@@ -74,7 +83,7 @@ directory exists and contains:
 - `lake-manifest.json`
 - `lakefile.toml` or `lakefile.lean`
 
-`LeanChecker.check` then:
+`SubprocessLeanCheckerBackend.check` then:
 
 1. runs `sanitize_lean_candidate`
 2. creates `<project>/.ai4math_tmp/candidate_*/Candidate.lean`
@@ -382,9 +391,11 @@ checked by subprocess or worker. It should receive the same normalized
 
 ### P2C.1 Checker Backend Abstraction
 
-Add an explicit checker backend boundary without changing default behavior.
+Implemented as a behavior-preserving backend boundary. It does not add a
+worker, service, async queue, proof generation, import optimization, or Lean
+weakening.
 
-Planned shape:
+Current shape:
 
 ```text
 LeanCheckerBackend.check(lean_code: str) -> LeanCheckResult
@@ -398,7 +409,8 @@ AI4MATH_LEAN_CHECKER_BACKEND=subprocess
 ```
 
 Future values can include `worker` or `service`, but they must be disabled
-unless implemented and tested.
+unless implemented and tested. In P2C.1, unknown backend names fail closed
+during settings load or checker construction.
 
 Acceptance:
 

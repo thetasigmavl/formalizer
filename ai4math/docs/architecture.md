@@ -82,8 +82,9 @@ flowchart TB
 
 ## Lean Runtime Boundary
 
-The current Lean checker is a subprocess backend: each candidate is sanitized,
-written to `.ai4math_tmp/candidate_*/Candidate.lean`, and checked with
+The current Lean checker uses an explicit backend interface. The default and
+only implemented backend is `subprocess`: each candidate is sanitized, written
+to `.ai4math_tmp/candidate_*/Candidate.lean`, and checked with
 `lake env lean ...` inside the configured Lake project. Only
 `PASS_WITH_SORRY` passes the Lean hard gate.
 
@@ -102,9 +103,11 @@ flowchart LR
 
 The backend choice must not change validation semantics. `TIMEOUT`,
 `SYNTAX_ERROR`, import errors, unknown identifiers, type errors, and checker
-crashes remain failures. Any long-lived worker must isolate candidates so that
-declarations, options, namespaces, or diagnostics from one request cannot
-affect another. See `docs/lean-runtime-architecture.md` for the P2C design.
+crashes remain failures. `AI4MATH_LEAN_CHECKER_BACKEND` defaults to
+`subprocess`; unknown backend values fail closed. Any future long-lived worker
+must isolate candidates so that declarations, options, namespaces, or
+diagnostics from one request cannot affect another. See
+`docs/lean-runtime-architecture.md` for the P2C design.
 
 ## Boundary Rules
 

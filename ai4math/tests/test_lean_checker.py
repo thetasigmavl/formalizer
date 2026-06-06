@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Sequence
 from unittest.mock import patch
 
-from app.lean.checker import LeanCheckResult, LeanChecker
+from app.lean.checker import (
+    LeanCheckResult,
+    LeanChecker,
+    SubprocessLeanCheckerBackend,
+    create_lean_checker_backend,
+)
 from app.lean.parser import LeanCheckStatus
 
 
@@ -76,6 +81,30 @@ class FakeLeanRunner:
                 ),
             )
 
+        if "syntax_error_test" in candidate:
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:5:8: error: syntax error",
+            )
+
+        if "timeout_test" in candidate:
+            raise subprocess.TimeoutExpired(
+                list(command_tuple),
+                timeout_seconds,
+                output=b"partial stdout",
+                stderr=b"partial stderr",
+            )
+
+        if "other_error_test" in candidate:
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:5:8: error: unexpected checker failure",
+            )
+
         return subprocess.CompletedProcess(
             list(command_tuple),
             0,
@@ -91,6 +120,19 @@ class LeanCheckerTests(unittest.TestCase):
             write_minimal_lake_project(project_dir)
             result = LeanChecker(project_dir=project_dir, runner=runner).check(lean_code)
         return result, runner
+
+    def test_default_backend_is_subprocess(self) -> None:
+        runner = FakeLeanRunner()
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            backend = create_lean_checker_backend(project_dir=project_dir, runner=runner)
+
+        self.assertIsInstance(backend, SubprocessLeanCheckerBackend)
+        self.assertEqual(backend.name, "subprocess")
+
+    def test_unknown_backend_fails_closed(self) -> None:
+        with self.assertRaisesRegex(ValueError, "AI4MATH_LEAN_CHECKER_BACKEND"):
+            create_lean_checker_backend("worker", runner=FakeLeanRunner())
 
     def test_valid_theorem_with_sorry_passes(self) -> None:
         result, runner = self.check_with_fake_runner(VALID_THEOREM)
@@ -212,6 +254,60 @@ theorem type_mismatch_test : (1 : Nat) = (1 : Int) := by
         self.assertEqual(len(runner.calls), 1)
         self.assertFalse(result.passed)
         self.assertEqual(result.status, LeanCheckStatus.TYPE_MISMATCH)
+
+    def test_syntax_error_is_classified_as_failed(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem syntax_error_test : True := by
+  sorry
+"""
+        )
+
+        self.assertEqual(len(runner.calls), 1)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.SYNTAX_ERROR)
+        self.assertEqual(result.returncode, 1)
+
+    def test_timeout_is_classified_as_failed(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem timeout_test : True := by
+  sorry
+"""
+        )
+
+        self.assertEqual(len(runner.calls), 1)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.TIMEOUT)
+        self.assertIsNone(result.returncode)
+        self.assertEqual(result.stdout, "partial stdout")
+        self.assertEqual(result.stderr, "partial stderr")
+        self.assertEqual(result.message, "Lean check timed out")
+
+    def test_nonzero_unclassified_error_is_failed(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem other_error_test : True := by
+  sorry
+"""
+        )
+
+        self.assertEqual(len(runner.calls), 1)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertEqual(result.returncode, 1)
 
 
 if __name__ == "__main__":

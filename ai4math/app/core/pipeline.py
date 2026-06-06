@@ -591,10 +591,12 @@ class FormalizationPipeline:
                 resolved_settings = load_settings()
             lean_timeout_seconds = resolved_settings.lean_timeout_seconds
             lean_project_dir = resolved_settings.lean_project_dir
+            lean_checker_backend = resolved_settings.lean_checker_backend
             self.lean_checker = lambda lean_code: check_lean_candidate(
                 lean_code,
                 project_dir=lean_project_dir,
                 timeout_seconds=lean_timeout_seconds,
+                backend_name=lean_checker_backend,
             )
         else:
             self.lean_checker = lean_checker

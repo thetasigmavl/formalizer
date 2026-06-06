@@ -112,6 +112,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
         self.assertFalse(settings.enable_external_retrieval)
         self.assertIsNone(settings.lean_project_dir)
         self.assertEqual(settings.lean_timeout_seconds, 30.0)
+        self.assertEqual(settings.lean_checker_backend, "subprocess")
         self.assertEqual(settings.retrieval_timeout_seconds, 5.0)
         self.assertEqual(settings.external_retrieval_top_k, 5)
         self.assertEqual(settings.external_retrieval_max_top_k, 20)
@@ -155,6 +156,20 @@ class LLMProviderSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_TIMEOUT_SECONDS"):
             load_settings({"AI4MATH_LEAN_TIMEOUT_SECONDS": "0"})
 
+    def test_lean_checker_backend_defaults_to_subprocess(self) -> None:
+        settings = load_settings({})
+
+        self.assertEqual(settings.lean_checker_backend, "subprocess")
+
+    def test_lean_checker_backend_config_reads_environment(self) -> None:
+        settings = load_settings({"AI4MATH_LEAN_CHECKER_BACKEND": "subprocess"})
+
+        self.assertEqual(settings.lean_checker_backend, "subprocess")
+
+    def test_lean_checker_backend_config_rejects_unknown_backend(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_CHECKER_BACKEND"):
+            load_settings({"AI4MATH_LEAN_CHECKER_BACKEND": "worker"})
+
     def test_default_pipeline_passes_configured_lean_settings_to_checker(self) -> None:
         calls: list[dict[str, object]] = []
 
@@ -163,8 +178,15 @@ class LLMProviderSelectionTests(unittest.TestCase):
             *,
             project_dir: str | None,
             timeout_seconds: float,
+            backend_name: str,
         ) -> dict[str, object]:
-            calls.append({"project_dir": project_dir, "timeout_seconds": timeout_seconds})
+            calls.append(
+                {
+                    "project_dir": project_dir,
+                    "timeout_seconds": timeout_seconds,
+                    "backend_name": backend_name,
+                }
+            )
             return {
                 "status": LeanCheckStatus.PASS_WITH_SORRY.value,
                 "classification": LeanCheckStatus.PASS_WITH_SORRY.value,
@@ -189,6 +211,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "AI4MATH_LLM_PROVIDER": "mock",
                     "AI4MATH_LEAN_PROJECT_DIR": project_dir,
                     "AI4MATH_LEAN_TIMEOUT_SECONDS": "180",
+                    "AI4MATH_LEAN_CHECKER_BACKEND": "subprocess",
                     "AI4MATH_DATABASE_URL": "sqlite:///:memory:",
                 },
                 clear=True,
@@ -207,7 +230,13 @@ class LLMProviderSelectionTests(unittest.TestCase):
 
         self.assertEqual(
             calls,
-            [{"project_dir": str(Path(project_dir)), "timeout_seconds": 180.0}],
+            [
+                {
+                    "project_dir": str(Path(project_dir)),
+                    "timeout_seconds": 180.0,
+                    "backend_name": "subprocess",
+                }
+            ],
         )
 
     def test_external_retrieval_config_caps_top_k(self) -> None:
