@@ -7,7 +7,7 @@ import httpx
 
 from app.core.config import AppSettings, ConfigurationError, load_settings
 from app.main import create_app
-from tests.test_formalize_api import build_test_client
+from tests.test_formalize_api import build_test_client, wait_for_terminal_task
 
 
 PRODUCT_KEY = "unit-product-key"
@@ -68,6 +68,11 @@ class ApiAccessControlTests(unittest.TestCase):
                     json={"problem": "The sum of the first n odd numbers is n squared."},
                 )
             ).json()
+            created = await wait_for_terminal_task(
+                client,
+                created["task_id"],
+                headers={"X-AI4Math-API-Key": PRODUCT_KEY},
+            )
             task_id = created["task_id"]
             candidate_id = created["best_candidate"]["candidate_id"]
             task_without_key = await client.get(f"/formalize/{task_id}")
@@ -333,6 +338,11 @@ class ApiAccessControlTests(unittest.TestCase):
                     json={"problem": "The sum of the first n odd numbers is n squared."},
                 )
             ).json()
+            created = await wait_for_terminal_task(
+                client,
+                created["task_id"],
+                headers={"X-AI4Math-API-Key": PRODUCT_KEY},
+            )
             candidate_id = created["best_candidate"]["candidate_id"]
             missing = await client.post(
                 f"/review/{candidate_id}/accept",
@@ -350,6 +360,11 @@ class ApiAccessControlTests(unittest.TestCase):
                     json={"problem": "The sum of the first n odd numbers is n squared."},
                 )
             ).json()
+            accepted_task = await wait_for_terminal_task(
+                client,
+                accepted_task["task_id"],
+                headers={"X-AI4Math-API-Key": PRODUCT_KEY},
+            )
             accepted_candidate_id = accepted_task["best_candidate"]["candidate_id"]
             valid_accept = await client.post(
                 f"/review/{accepted_candidate_id}/accept",

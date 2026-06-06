@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from app.core.formalize_queue import FormalizeQueueFullError, FormalizeQueueService
 from app.core.pipeline import FormalizationInput, FormalizationPipeline
 
 
@@ -24,17 +25,31 @@ def get_pipeline(request: Request) -> FormalizationPipeline:
     return request.app.state.pipeline
 
 
+def get_formalize_queue(request: Request) -> FormalizeQueueService | None:
+    return request.app.state.formalize_queue
+
+
 @router.post("/formalize")
 async def formalize(request_body: FormalizeRequest, request: Request) -> dict[str, Any]:
-    pipeline = get_pipeline(request)
-    task = pipeline.run(
-        FormalizationInput(
-            problem=request_body.problem,
-            language_hint=request_body.language_hint,
-            domain_hint=request_body.domain_hint,
-            max_candidates=request_body.max_candidates,
-        )
+    formalization_input = FormalizationInput(
+        problem=request_body.problem,
+        language_hint=request_body.language_hint,
+        domain_hint=request_body.domain_hint,
+        max_candidates=request_body.max_candidates,
     )
+    queue = get_formalize_queue(request)
+    if queue is not None:
+        try:
+            return await queue.submit(formalization_input)
+        except FormalizeQueueFullError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="The formalization queue is full. Please try again later.",
+                headers={"Retry-After": "30"},
+            ) from exc
+
+    pipeline = get_pipeline(request)
+    task = pipeline.run(formalization_input)
     return task.to_dict()
 
 

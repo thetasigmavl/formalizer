@@ -27,7 +27,7 @@ flowchart TB
     U["User input<br/>Chinese or English theorem"] --> FE["Review UI / Web App"]
 
     FE --> API["Backend API<br/>FastAPI"]
-    API --> Q["Formalize Queue<br/>planned P2D in-process MVP"]
+    API --> Q["Formalize Queue<br/>P2D.1 in-process MVP"]
     Q --> ORCH["Pipeline Orchestrator"]
 
     ORCH --> LANG["Language Detector"]
@@ -112,14 +112,12 @@ diagnostics from one request cannot affect another. See
 
 ## Formalize Queue Boundary
 
-Current behavior is synchronous: `POST /formalize` calls
-`FormalizationPipeline.run(...)` and returns only after LLM calls, Lean
-checking, semantic validation, and ranking finish. The response already
-contains a stable `task_id`, and `GET /formalize/{task_id}` already returns
-the persisted task/result shape, so the API is close to an async task model.
-
-P2D.1 should introduce a bounded in-process queue without changing the
-mathematical pipeline semantics:
+`POST /formalize` now uses the P2D.1 bounded in-process queue without changing
+the mathematical pipeline semantics. The route creates and persists a task,
+enqueues background work, and returns the normal task-shaped payload quickly.
+`GET /formalize/{task_id}` returns the latest persisted result and is the
+frontend polling endpoint. Direct `FormalizationPipeline.run(...)` remains
+synchronous for internal callers.
 
 ```mermaid
 flowchart LR
@@ -134,11 +132,17 @@ flowchart LR
     HEALTH["GET /health"] -. fast, independent .-> API["FastAPI"]
 ```
 
-The queue layer must not generate proofs, skip Lean checking, treat
-`TIMEOUT` or `SYNTAX_ERROR` as passes, or write trusted examples. Human review
+The queue layer does not generate proofs, skip Lean checking, treat `TIMEOUT`
+or `SYNTAX_ERROR` as passes, or write trusted examples. Human review
 acceptance remains the only trusted write path. The public deployment default
-should use `max_concurrent=1` and a small bounded queue. Queue overflow should
-return a clear `429` or `503` before any LLM or Lean work starts.
+uses `AI4MATH_FORMALIZE_MAX_CONCURRENT=1` and
+`AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2`. Queue overflow returns `503` before any
+LLM or Lean work starts.
+
+P2D.1 is single-process only. Multiple uvicorn workers have independent
+queues, so production should run one worker for this MVP. Container or server
+restart can lose in-memory queued/running work; durable queue recovery is
+future work.
 
 ## Boundary Rules
 

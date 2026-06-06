@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from numbers import Number
 import socket
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -58,6 +61,57 @@ def failing_lean_checker(lean_code: str) -> LeanCheckResult:
     )
 
 
+def syntax_error_lean_checker(lean_code: str) -> LeanCheckResult:
+    return LeanCheckResult(
+        status=LeanCheckStatus.SYNTAX_ERROR,
+        passed=False,
+        stdout="",
+        stderr="Candidate.lean:5:10: error: syntax error",
+        command=("lake", "env", "lean", "Candidate.lean"),
+        timeout_seconds=30.0,
+        returncode=1,
+        elapsed_seconds=0.01,
+        project_dir="/fake/lean/project",
+        candidate_path="Candidate.lean",
+        sanitized_code=lean_code,
+        message=LeanCheckStatus.SYNTAX_ERROR.value,
+    )
+
+
+def timeout_lean_checker(lean_code: str) -> LeanCheckResult:
+    return LeanCheckResult(
+        status=LeanCheckStatus.TIMEOUT,
+        passed=False,
+        stdout="",
+        stderr="Lean timed out",
+        command=("lake", "env", "lean", "Candidate.lean"),
+        timeout_seconds=30.0,
+        returncode=None,
+        elapsed_seconds=30.0,
+        project_dir="/fake/lean/project",
+        candidate_path="Candidate.lean",
+        sanitized_code=lean_code,
+        message=LeanCheckStatus.TIMEOUT.value,
+    )
+
+
+def nonzero_lean_checker(lean_code: str) -> LeanCheckResult:
+    return LeanCheckResult(
+        status=LeanCheckStatus.OTHER_ERROR,
+        passed=False,
+        stdout="",
+        stderr="Lean exited nonzero",
+        command=("lake", "env", "lean", "Candidate.lean"),
+        timeout_seconds=30.0,
+        returncode=2,
+        elapsed_seconds=0.01,
+        project_dir="/fake/lean/project",
+        candidate_path="Candidate.lean",
+        sanitized_code=lean_code,
+        message=LeanCheckStatus.OTHER_ERROR.value,
+    )
+
+
 def build_test_client(
     *,
     provider: MockLLMProvider | None = None,
@@ -75,6 +129,52 @@ def build_test_client(
     return httpx.AsyncClient(transport=transport, base_url="http://testserver"), provider
 
 
+TERMINAL_STATUSES = {
+    TaskStatus.HUMAN_REVIEW.value,
+    TaskStatus.HUMAN_ACCEPTED.value,
+    TaskStatus.REJECTED.value,
+}
+
+
+async def wait_for_terminal_task(
+    client: httpx.AsyncClient,
+    task_id: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout_seconds: float = 3.0,
+    wait_for_queue_idle: bool = True,
+) -> dict:
+    deadline = time.monotonic() + timeout_seconds
+    last_payload: dict | None = None
+    while time.monotonic() < deadline:
+        response = await client.get(f"/formalize/{task_id}", headers=headers)
+        if response.status_code != 200:
+            raise AssertionError(
+                f"GET /formalize/{task_id} returned {response.status_code}: {response.text}"
+            )
+        last_payload = response.json()
+        if last_payload["status"] in TERMINAL_STATUSES:
+            queue = getattr(client._transport.app.state, "formalize_queue", None)
+            if wait_for_queue_idle and queue is not None:
+                await queue.wait_until_idle()
+            return last_payload
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"Task {task_id} did not finish; last payload={last_payload}")
+
+
+async def wait_for_threading_event(
+    event: threading.Event,
+    *,
+    timeout_seconds: float = 1.0,
+) -> bool:
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if event.is_set():
+            return True
+        await asyncio.sleep(0.01)
+    return event.is_set()
+
+
 class ClassifiedProviderError(Exception):
     def __init__(
         self,
@@ -90,15 +190,14 @@ class ClassifiedProviderError(Exception):
 
 
 class FormalizeApiTests(unittest.TestCase):
-    def test_post_formalize_returns_task_id_and_best_candidate(self) -> None:
-        import asyncio
-
+    def test_post_formalize_returns_task_quickly_and_get_returns_best_candidate(self) -> None:
         asyncio.run(self._test_post_formalize_returns_task_id_and_best_candidate())
 
     async def _test_post_formalize_returns_task_id_and_best_candidate(self) -> None:
         client, _provider = build_test_client()
 
         async with client:
+            started_at = time.monotonic()
             response = await client.post(
                 "/formalize",
                 json={
@@ -108,29 +207,38 @@ class FormalizeApiTests(unittest.TestCase):
                     "max_candidates": 1,
                 },
             )
+            elapsed = time.monotonic() - started_at
+            payload = response.json()
+            final_payload = await wait_for_terminal_task(client, payload["task_id"])
 
         self.assertEqual(response.status_code, 200)
-        payload = response.json()
+        self.assertLess(elapsed, 0.5)
         self.assertTrue(payload["task_id"])
-        self.assertEqual(payload["status"], TaskStatus.HUMAN_REVIEW.value)
-        self.assertIn("natural number n", payload["canonical_english"])
-        self.assertEqual(payload["normalized_intent"]["domain"], "number_theory")
-        self.assertEqual(len(payload["candidates"]), 1)
-        self.assertIsNotNone(payload["best_candidate"])
-        self.assertIn("theorem ", payload["best_candidate"]["lean_code"])
-        self.assertIn("(n : Nat)", payload["best_candidate"]["lean_code"])
+        self.assertIn(
+            payload["status"],
+            {TaskStatus.PENDING.value, TaskStatus.RUNNING.value},
+        )
+        self.assertIsNone(payload["best_candidate"])
+        self.assertEqual(final_payload["task_id"], payload["task_id"])
+        self.assertEqual(final_payload["status"], TaskStatus.HUMAN_REVIEW.value)
+        self.assertIn("natural number n", final_payload["canonical_english"])
+        self.assertEqual(final_payload["normalized_intent"]["domain"], "number_theory")
+        self.assertEqual(len(final_payload["candidates"]), 1)
+        self.assertIsNotNone(final_payload["best_candidate"])
+        self.assertIn("theorem ", final_payload["best_candidate"]["lean_code"])
+        self.assertIn("(n : Nat)", final_payload["best_candidate"]["lean_code"])
         self.assertIn(
             "(Finset.range n).sum (fun k => 2 * k + 1)",
-            payload["best_candidate"]["lean_code"],
+            final_payload["best_candidate"]["lean_code"],
         )
-        self.assertNotIn("∑", payload["best_candidate"]["lean_code"])
-        self.assertNotIn("ℕ", payload["best_candidate"]["lean_code"])
-        self.assertTrue(payload["lean_check_result"]["passed"])
-        self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
-        self.assertGreaterEqual(payload["validation_score"], 0.88)
-        self.assertIn("roundtrip", payload["validation_report"])
+        self.assertNotIn("∑", final_payload["best_candidate"]["lean_code"])
+        self.assertNotIn("ℕ", final_payload["best_candidate"]["lean_code"])
+        self.assertTrue(final_payload["lean_check_result"]["passed"])
+        self.assertEqual(final_payload["validation_verdict"], "HIGH_CONFIDENCE")
+        self.assertGreaterEqual(final_payload["validation_score"], 0.88)
+        self.assertIn("roundtrip", final_payload["validation_report"])
         self.assert_timing_trace(
-            payload["timings"],
+            final_payload["timings"],
             [
                 "canonicalize",
                 "normalize",
@@ -143,8 +251,6 @@ class FormalizeApiTests(unittest.TestCase):
         )
 
     def test_get_formalize_returns_same_task(self) -> None:
-        import asyncio
-
         asyncio.run(self._test_get_formalize_returns_same_task())
 
     async def _test_get_formalize_returns_same_task(self) -> None:
@@ -157,17 +263,16 @@ class FormalizeApiTests(unittest.TestCase):
                     json={"problem": "The sum of the first n odd numbers is n squared."},
                 )
             ).json()
+            final_created = await wait_for_terminal_task(client, created["task_id"])
 
             response = await client.get(f"/formalize/{created['task_id']}")
 
         self.assertEqual(response.status_code, 200)
         fetched = response.json()
         self.assertEqual(fetched["task_id"], created["task_id"])
-        self.assertEqual(fetched["best_candidate"], created["best_candidate"])
+        self.assertEqual(fetched["best_candidate"], final_created["best_candidate"])
 
     def test_get_candidate_returns_candidate_with_validation(self) -> None:
-        import asyncio
-
         asyncio.run(self._test_get_candidate_returns_candidate_with_validation())
 
     async def _test_get_candidate_returns_candidate_with_validation(self) -> None:
@@ -180,21 +285,20 @@ class FormalizeApiTests(unittest.TestCase):
                     json={"problem": "The sum of the first n odd numbers is n squared."},
                 )
             ).json()
-            candidate_id = created["best_candidate"]["candidate_id"]
+            final_created = await wait_for_terminal_task(client, created["task_id"])
+            candidate_id = final_created["best_candidate"]["candidate_id"]
 
             response = await client.get(f"/candidates/{candidate_id}")
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertEqual(payload["candidate_id"], candidate_id)
-        self.assertEqual(payload["task_id"], created["task_id"])
+        self.assertEqual(payload["task_id"], final_created["task_id"])
         self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
         self.assertTrue(payload["validation_runs"])
         self.assertIn("lean_code", payload)
 
     def test_get_candidate_missing_returns_404(self) -> None:
-        import asyncio
-
         asyncio.run(self._test_get_candidate_missing_returns_404())
 
     async def _test_get_candidate_missing_returns_404(self) -> None:
@@ -207,8 +311,6 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(response.json()["detail"], "Lean candidate not found")
 
     def test_mock_llm_is_used_without_network(self) -> None:
-        import asyncio
-
         asyncio.run(self._test_mock_llm_is_used_without_network())
 
     async def _test_mock_llm_is_used_without_network(self) -> None:
@@ -220,6 +322,8 @@ class FormalizeApiTests(unittest.TestCase):
                     "/formalize",
                     json={"problem": "The sum of the first n odd numbers is n squared."},
                 )
+                payload = response.json()
+                await wait_for_terminal_task(client, payload["task_id"])
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -234,8 +338,6 @@ class FormalizeApiTests(unittest.TestCase):
         )
 
     def test_provider_failure_returns_rejected_task_not_500(self) -> None:
-        import asyncio
-
         asyncio.run(self._test_provider_failure_returns_rejected_task_not_500())
 
     async def _test_provider_failure_returns_rejected_task_not_500(self) -> None:
@@ -269,9 +371,10 @@ class FormalizeApiTests(unittest.TestCase):
                 "/formalize",
                 json={"problem": "The sum of the first n odd numbers is n squared."},
             )
+            queued_payload = response.json()
+            payload = await wait_for_terminal_task(client, queued_payload["task_id"])
 
         self.assertEqual(response.status_code, 200)
-        payload = response.json()
         self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
         self.assertEqual(payload["errors"][0]["stage"], "llm")
         self.assertEqual(
@@ -305,8 +408,6 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertTrue(stage_by_name["persistence"]["skipped"])
 
     def test_provider_quota_failure_returns_structured_rejected_task(self) -> None:
-        import asyncio
-
         asyncio.run(self._test_provider_quota_failure_returns_structured_rejected_task())
 
     async def _test_provider_quota_failure_returns_structured_rejected_task(self) -> None:
@@ -344,9 +445,10 @@ class FormalizeApiTests(unittest.TestCase):
                 "/formalize",
                 json={"problem": "The sum of the first n odd numbers is n squared."},
             )
+            queued_payload = response.json()
+            payload = await wait_for_terminal_task(client, queued_payload["task_id"])
 
         self.assertEqual(response.status_code, 200)
-        payload = response.json()
         self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
         self.assertEqual(payload["candidates"], [])
         self.assertIsNone(payload["lean_check_result"])
@@ -367,8 +469,6 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertTrue(stage_by_name["lean_check"]["skipped"])
 
     def test_provider_auth_timeout_network_and_bad_response_are_classified(self) -> None:
-        import asyncio
-
         asyncio.run(self._test_provider_auth_timeout_network_and_bad_response_are_classified())
 
     async def _test_provider_auth_timeout_network_and_bad_response_are_classified(self) -> None:
@@ -428,8 +528,9 @@ class FormalizeApiTests(unittest.TestCase):
                     "/formalize",
                     json={"problem": "The sum of the first n odd numbers is n squared."},
                 )
+                queued_payload = response.json()
+                payload = await wait_for_terminal_task(client, queued_payload["task_id"])
 
-            payload = response.json()
             error = payload["errors"][0]
             self.assertEqual(response.status_code, 200)
             self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
@@ -446,8 +547,9 @@ class FormalizeApiTests(unittest.TestCase):
                 "/formalize",
                 json={"problem": "The sum of the first n odd numbers is n squared."},
             )
+            queued_payload = response.json()
+            payload = await wait_for_terminal_task(client, queued_payload["task_id"])
 
-        payload = response.json()
         error = payload["errors"][0]
         self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
         self.assertEqual(error["error_type"], PROVIDER_BAD_RESPONSE)
@@ -455,8 +557,6 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertFalse(error["retryable"])
 
     def test_max_candidates_above_hard_cap_returns_422(self) -> None:
-        import asyncio
-
         asyncio.run(self._test_max_candidates_above_hard_cap_returns_422())
 
     async def _test_max_candidates_above_hard_cap_returns_422(self) -> None:
@@ -474,9 +574,225 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertEqual(provider.calls, [])
 
-    def test_bad_lean_candidate_is_rejected_with_error(self) -> None:
-        import asyncio
+    def test_get_formalize_missing_task_returns_404(self) -> None:
+        asyncio.run(self._test_get_formalize_missing_task_returns_404())
 
+    async def _test_get_formalize_missing_task_returns_404(self) -> None:
+        client, _provider = build_test_client()
+
+        async with client:
+            response = await client.get("/formalize/missing-task")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["detail"], "Formalization task not found")
+
+    def test_health_responds_while_formalize_worker_is_running(self) -> None:
+        asyncio.run(self._test_health_responds_while_formalize_worker_is_running())
+
+    async def _test_health_responds_while_formalize_worker_is_running(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_lean_checker(lean_code: str) -> LeanCheckResult:
+            started.set()
+            release.wait(timeout=2.0)
+            return passing_lean_checker(lean_code)
+
+        client, _provider = build_test_client(lean_checker=slow_lean_checker)
+
+        async with client:
+            created = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+            self.assertEqual(created.status_code, 200)
+            self.assertTrue(await wait_for_threading_event(started))
+
+            health = await client.get("/health")
+
+            release.set()
+            final_payload = await wait_for_terminal_task(
+                client,
+                created.json()["task_id"],
+            )
+
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.json(), {"status": "ok"})
+        self.assertEqual(final_payload["status"], TaskStatus.HUMAN_REVIEW.value)
+
+    def test_queue_full_returns_503_without_starting_rejected_work(self) -> None:
+        asyncio.run(self._test_queue_full_returns_503_without_starting_rejected_work())
+
+    async def _test_queue_full_returns_503_without_starting_rejected_work(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        lean_calls = 0
+        lean_lock = threading.Lock()
+
+        def slow_lean_checker(lean_code: str) -> LeanCheckResult:
+            nonlocal lean_calls
+            with lean_lock:
+                lean_calls += 1
+                call_number = lean_calls
+            started.set()
+            if call_number == 1:
+                release.wait(timeout=2.0)
+            return passing_lean_checker(lean_code)
+
+        client, _provider = build_test_client(
+            lean_checker=slow_lean_checker,
+            settings=AppSettings(
+                formalize_max_concurrent=1,
+                formalize_queue_max_size=1,
+            ),
+        )
+
+        async with client:
+            first = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+            self.assertEqual(first.status_code, 200)
+            self.assertTrue(await wait_for_threading_event(started))
+
+            second = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+            third = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+
+            self.assertEqual(second.status_code, 200)
+            self.assertEqual(third.status_code, 503)
+            self.assertEqual(
+                third.json()["detail"],
+                "The formalization queue is full. Please try again later.",
+            )
+            self.assertEqual(third.headers.get("Retry-After"), "30")
+            with lean_lock:
+                self.assertEqual(lean_calls, 1)
+
+            release.set()
+            await wait_for_terminal_task(
+                client,
+                first.json()["task_id"],
+                wait_for_queue_idle=False,
+            )
+            await wait_for_terminal_task(client, second.json()["task_id"])
+
+    def test_worker_exception_marks_task_rejected_with_structured_error(self) -> None:
+        asyncio.run(self._test_worker_exception_marks_task_rejected_with_structured_error())
+
+    async def _test_worker_exception_marks_task_rejected_with_structured_error(self) -> None:
+        class CrashingPipeline(FormalizationPipeline):
+            def run_existing_task(self, task):  # type: ignore[no-untyped-def]
+                raise RuntimeError("worker boom")
+
+        pipeline = CrashingPipeline(
+            store=InMemoryTaskStore(),
+            llm_client=LLMClient(MockLLMProvider()),
+            lean_checker=passing_lean_checker,
+        )
+        app = create_app(pipeline=pipeline, settings=AppSettings())
+        transport = httpx.ASGITransport(app=app)
+
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+        ) as client:
+            created = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+            payload = await wait_for_terminal_task(client, created.json()["task_id"])
+
+        self.assertEqual(created.status_code, 200)
+        self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
+        self.assertEqual(payload["errors"][0]["stage"], "worker")
+        self.assertEqual(payload["errors"][0]["error_type"], "worker_error")
+        self.assertEqual(payload["errors"][0]["details"]["error_class"], "RuntimeError")
+
+    def test_worker_running_transition_exception_marks_task_rejected(self) -> None:
+        asyncio.run(self._test_worker_running_transition_exception_marks_task_rejected())
+
+    async def _test_worker_running_transition_exception_marks_task_rejected(self) -> None:
+        class PersistFailingPipeline(FormalizationPipeline):
+            def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
+                super().__init__(**kwargs)
+                self.run_existing_called = False
+
+            def persist_task(self, task):  # type: ignore[no-untyped-def]
+                if task.status == TaskStatus.RUNNING:
+                    raise RuntimeError("running persist failed")
+                super().persist_task(task)
+
+            def run_existing_task(self, task):  # type: ignore[no-untyped-def]
+                self.run_existing_called = True
+                return super().run_existing_task(task)
+
+        pipeline = PersistFailingPipeline(
+            store=InMemoryTaskStore(),
+            llm_client=LLMClient(MockLLMProvider()),
+            lean_checker=passing_lean_checker,
+        )
+        app = create_app(pipeline=pipeline, settings=AppSettings())
+        transport = httpx.ASGITransport(app=app)
+
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+        ) as client:
+            created = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+            payload = await wait_for_terminal_task(client, created.json()["task_id"])
+
+        self.assertEqual(created.status_code, 200)
+        self.assertFalse(pipeline.run_existing_called)
+        self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
+        self.assertEqual(payload["errors"][0]["stage"], "worker")
+        self.assertEqual(payload["errors"][0]["error_type"], "worker_error")
+        self.assertEqual(payload["errors"][0]["details"]["error"], "running persist failed")
+
+    def test_lean_timeout_syntax_and_nonzero_stay_rejected(self) -> None:
+        asyncio.run(self._test_lean_timeout_syntax_and_nonzero_stay_rejected())
+
+    async def _test_lean_timeout_syntax_and_nonzero_stay_rejected(self) -> None:
+        cases = [
+            (timeout_lean_checker, LeanCheckStatus.TIMEOUT.value),
+            (syntax_error_lean_checker, LeanCheckStatus.SYNTAX_ERROR.value),
+            (nonzero_lean_checker, LeanCheckStatus.OTHER_ERROR.value),
+        ]
+
+        for lean_checker, expected_classification in cases:
+            with self.subTest(classification=expected_classification):
+                client, _provider = build_test_client(lean_checker=lean_checker)
+
+                async with client:
+                    response = await client.post(
+                        "/formalize",
+                        json={"problem": "The sum of the first n odd numbers is n squared."},
+                    )
+                    queued_payload = response.json()
+                    payload = await wait_for_terminal_task(
+                        client,
+                        queued_payload["task_id"],
+                    )
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
+                self.assertFalse(payload["lean_check_result"]["passed"])
+                self.assertEqual(
+                    payload["lean_check_result"]["classification"],
+                    expected_classification,
+                )
+                self.assertIsNone(payload["best_candidate"])
+                self.assertIn("No generated Lean candidate passed", payload["errors"][0]["message"])
+
+    def test_bad_lean_candidate_is_rejected_with_error(self) -> None:
         asyncio.run(self._test_bad_lean_candidate_is_rejected_with_error())
 
     async def _test_bad_lean_candidate_is_rejected_with_error(self) -> None:
@@ -512,9 +828,10 @@ class FormalizeApiTests(unittest.TestCase):
                 "/formalize",
                 json={"problem": "The sum of the first n odd numbers is n squared."},
             )
+            queued_payload = response.json()
+            payload = await wait_for_terminal_task(client, queued_payload["task_id"])
 
         self.assertEqual(response.status_code, 200)
-        payload = response.json()
         self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
         self.assertIsNone(payload["best_candidate"])
         self.assertFalse(payload["lean_check_result"]["passed"])

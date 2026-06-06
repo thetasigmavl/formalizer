@@ -170,6 +170,34 @@ class LLMProviderSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_CHECKER_BACKEND"):
             load_settings({"AI4MATH_LEAN_CHECKER_BACKEND": "worker"})
 
+    def test_async_formalize_queue_config_defaults_to_small_vps_settings(self) -> None:
+        settings = load_settings({})
+
+        self.assertTrue(settings.async_formalize_enabled)
+        self.assertEqual(settings.formalize_max_concurrent, 1)
+        self.assertEqual(settings.formalize_queue_max_size, 2)
+
+    def test_async_formalize_queue_config_reads_environment(self) -> None:
+        settings = load_settings(
+            {
+                "AI4MATH_ASYNC_FORMALIZE_ENABLED": "false",
+                "AI4MATH_FORMALIZE_MAX_CONCURRENT": "2",
+                "AI4MATH_FORMALIZE_QUEUE_MAX_SIZE": "5",
+            }
+        )
+
+        self.assertFalse(settings.async_formalize_enabled)
+        self.assertEqual(settings.formalize_max_concurrent, 2)
+        self.assertEqual(settings.formalize_queue_max_size, 5)
+
+    def test_async_formalize_queue_config_rejects_invalid_values(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_ASYNC_FORMALIZE_ENABLED"):
+            load_settings({"AI4MATH_ASYNC_FORMALIZE_ENABLED": "sometimes"})
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_FORMALIZE_MAX_CONCURRENT"):
+            load_settings({"AI4MATH_FORMALIZE_MAX_CONCURRENT": "0"})
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_FORMALIZE_QUEUE_MAX_SIZE"):
+            load_settings({"AI4MATH_FORMALIZE_QUEUE_MAX_SIZE": "0"})
+
     def test_default_pipeline_passes_configured_lean_settings_to_checker(self) -> None:
         calls: list[dict[str, object]] = []
 

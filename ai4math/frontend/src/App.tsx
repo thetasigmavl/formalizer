@@ -39,6 +39,7 @@ const PUBLIC_MODE = envFlag(import.meta.env.VITE_AI4MATH_PUBLIC_MODE);
 const STORAGE_BASE_URL = "ai4math.api_base_url";
 const STORAGE_PRODUCT_KEY = "ai4math.product_api_key";
 const STORAGE_REVIEWER = "ai4math.reviewer_id";
+const POLL_INTERVAL_MS = 2500;
 
 type LoadState = "idle" | "loading" | "success" | "error";
 
@@ -82,6 +83,7 @@ function App() {
   const [reviewNotes, setReviewNotes] = useState("");
   const [rejectReason, setRejectReason] = useState("");
   const [requestState, setRequestState] = useState<LoadState>("idle");
+  const [isPolling, setIsPolling] = useState(false);
   const [candidateState, setCandidateState] = useState<LoadState>("idle");
   const [reviewState, setReviewState] = useState<LoadState>("idle");
   const [reviewAction, setReviewAction] = useState<"accept" | "reject" | null>(null);
@@ -114,6 +116,27 @@ function App() {
     void checkHealth();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!task?.task_id || !isInProgressStatus(task.status)) {
+      setIsPolling(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsPolling(true);
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void refreshTask({ silent: true, fromPolling: true });
+      }
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiConfig, task?.task_id, task?.status]);
 
   async function checkHealth() {
     setHealth({ state: "loading", message: "Checking" });
@@ -155,11 +178,7 @@ function App() {
         max_candidates: PUBLIC_MODE ? 1 : clampMaxCandidates(maxCandidates)
       });
       setTask(response);
-      const nextCandidateId =
-        response.best_candidate?.candidate_id ??
-        response.candidates?.[0]?.candidate_id ??
-        null;
-      setSelectedCandidateId(nextCandidateId);
+      selectCandidateFromTask(response);
       setRequestState("success");
     } catch (error) {
       setAppError(toAppError(error));
@@ -167,19 +186,45 @@ function App() {
     }
   }
 
-  async function refreshTask() {
+  async function refreshTask(options: { silent?: boolean; fromPolling?: boolean } = {}) {
     if (!task?.task_id) {
       return;
     }
-    setRequestState("loading");
-    setAppError(null);
+    if (!options.silent) {
+      setRequestState("loading");
+      setAppError(null);
+    }
     try {
       const response = await getTask(apiConfig, task.task_id);
       setTask(response);
+      selectCandidateFromTask(response);
       setRequestState("success");
+      setIsPolling(isInProgressStatus(response.status));
     } catch (error) {
+      if (options.fromPolling) {
+        setIsPolling(false);
+      }
       setAppError(toAppError(error));
       setRequestState("error");
+    }
+  }
+
+  function selectCandidateFromTask(nextTask: FormalizationTask) {
+    const nextCandidateId =
+      nextTask.best_candidate?.candidate_id ??
+      nextTask.candidates?.[0]?.candidate_id ??
+      null;
+    setSelectedCandidateId((current) => {
+      if (
+        current &&
+        nextTask.candidates?.some((candidate) => candidate.candidate_id === current)
+      ) {
+        return current;
+      }
+      return nextCandidateId;
+    });
+    if (!nextCandidateId) {
+      setCandidateDetail(null);
     }
   }
 
@@ -387,8 +432,12 @@ function App() {
               onClick={() => void refreshTask()}
               disabled={!task || requestState === "loading"}
             >
-              <RefreshCw aria-hidden="true" />
-              Refresh
+              {isPolling ? (
+                <Loader2 className="spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw aria-hidden="true" />
+              )}
+              {isPolling ? "Polling" : "Refresh"}
             </button>
           </div>
 
@@ -1319,8 +1368,15 @@ function envFlag(value: unknown): boolean {
 
 function toAppError(error: unknown): AppError {
   if (error instanceof ApiError) {
+    const responseBody = asRecord(error.responseBody);
+    const detail = responseBody?.detail;
+    const isQueueFull =
+      typeof detail === "string" &&
+      detail.toLowerCase().includes("formalization queue is full");
     return {
-      message: error.message,
+      message: isQueueFull
+        ? "The formalization queue is full. Please try again later."
+        : error.message,
       status: error.status,
       retryAfter: error.retryAfter,
       body: error.responseBody
@@ -1396,6 +1452,21 @@ function statusTone(status?: unknown) {
     return "warn";
   }
   return "neutral";
+}
+
+function isInProgressStatus(status?: unknown) {
+  const value = String(status ?? "").toUpperCase();
+  return [
+    "PENDING",
+    "RUNNING",
+    "CREATED",
+    "CANONICALIZED",
+    "NORMALIZED",
+    "RETRIEVED",
+    "GENERATED",
+    "LEAN_CHECKED",
+    "VALIDATED"
+  ].includes(value);
 }
 
 function formatScore(value?: number | null) {

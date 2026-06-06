@@ -16,6 +16,12 @@ the current subprocess behavior. This document still treats worker/server
 runtime designs as future work. It does not implement a worker, a checker
 service, proof generation, or any relaxation of Lean hard gates.
 
+P2D.1 adds an API-level in-process formalize queue so `POST /formalize`
+returns quickly and a background worker runs the existing pipeline. This
+changes request scheduling only: the default Lean checker backend is still
+subprocess plus `lake env lean`, and `TIMEOUT`, `SYNTAX_ERROR`, nonzero exits,
+and checker crashes remain failed hard gates.
+
 ## Current Runtime Path
 
 Current path for a normal `/formalize` task:

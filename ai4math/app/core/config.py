@@ -42,6 +42,9 @@ class AppSettings:
     rate_limit_enabled: bool = False
     rate_limit_requests_per_minute: int = 30
     rate_limit_burst: int = 30
+    async_formalize_enabled: bool = True
+    formalize_max_concurrent: int = 1
+    formalize_queue_max_size: int = 2
 
     def __post_init__(self) -> None:
         normalized_keys = _normalize_api_keys(self.product_api_keys)
@@ -57,6 +60,14 @@ class AppSettings:
             raise ConfigurationError(
                 "AI4MATH_REQUIRE_API_KEY=true requires AI4MATH_API_KEYS to include "
                 "at least one product API key"
+            )
+        if self.formalize_max_concurrent < 1:
+            raise ConfigurationError(
+                "AI4MATH_FORMALIZE_MAX_CONCURRENT must be at least 1"
+            )
+        if self.formalize_queue_max_size < 1:
+            raise ConfigurationError(
+                "AI4MATH_FORMALIZE_QUEUE_MAX_SIZE must be at least 1"
             )
 
 
@@ -167,6 +178,23 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         default=30,
         minimum=1,
     )
+    async_formalize_enabled = _bool_env(
+        env_map,
+        "AI4MATH_ASYNC_FORMALIZE_ENABLED",
+        default=True,
+    )
+    formalize_max_concurrent = _int_env(
+        env_map,
+        "AI4MATH_FORMALIZE_MAX_CONCURRENT",
+        default=1,
+        minimum=1,
+    )
+    formalize_queue_max_size = _int_env(
+        env_map,
+        "AI4MATH_FORMALIZE_QUEUE_MAX_SIZE",
+        default=2,
+        minimum=1,
+    )
 
     return AppSettings(
         llm_provider=llm_provider,
@@ -191,6 +219,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         rate_limit_enabled=rate_limit_enabled,
         rate_limit_requests_per_minute=rate_limit_requests_per_minute,
         rate_limit_burst=rate_limit_burst,
+        async_formalize_enabled=async_formalize_enabled,
+        formalize_max_concurrent=formalize_max_concurrent,
+        formalize_queue_max_size=formalize_queue_max_size,
     )
 
 

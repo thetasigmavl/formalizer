@@ -23,6 +23,7 @@ from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider
 from app.main import create_app
+from tests.test_formalize_api import wait_for_terminal_task
 from app.retrieval import RetrievalRequest, RetrievalService
 
 
@@ -282,6 +283,7 @@ class TrustedRetrievalTests(unittest.TestCase):
                         },
                     )
                 ).json()
+                await wait_for_terminal_task(client, created["task_id"])
                 fetched = await client.get(f"/formalize/{created['task_id']}")
 
             self.assertEqual(fetched.status_code, 200)

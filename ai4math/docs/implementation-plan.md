@@ -152,13 +152,14 @@ to an async task model:
 - access control and rate limiting already wrap exact `POST /formalize` and
   `GET /formalize/{task_id}` consistently
 
-Current blocker: `POST /formalize` is still synchronous and calls
-`FormalizationPipeline.run(...)` directly, so a public Lean-backed request can
-hold the HTTP request for several minutes and occupy backend worker capacity.
+P2D.1 implementation status: the in-process async queue MVP is implemented.
+`POST /formalize` creates a persisted `PENDING` task and returns quickly;
+background work runs the existing pipeline and `GET /formalize/{task_id}`
+serves polling/result reads.
 
 ### P2D.1 Implementation Surface
 
-Implement the smallest in-process async queue:
+Implemented smallest in-process async queue:
 
 1. Add `PENDING` and `RUNNING` task statuses.
 2. Add a queue manager owned by FastAPI app state.
@@ -173,14 +174,13 @@ Implement the smallest in-process async queue:
 6. Keep public deployment defaults conservative:
 
    ```text
-   AI4MATH_FORMALIZE_EXECUTION_MODE=async
+   AI4MATH_ASYNC_FORMALIZE_ENABLED=true
    AI4MATH_FORMALIZE_MAX_CONCURRENT=1
-   AI4MATH_FORMALIZE_QUEUE_SIZE=3
+   AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2
    ```
 
-7. On queue overflow, return a clear `503 Service Unavailable` or `429 Too
-   Many Requests` before any LLM or Lean work starts. Include `Retry-After`
-   when possible.
+7. On queue overflow, return `503 Service Unavailable` before any LLM or Lean
+   work starts, with a clear `detail` and `Retry-After: 30`.
 8. Keep `/health` independent from the queue and Lean runtime.
 
 Schema changes are not required for P2D.1. Existing `created_at`,

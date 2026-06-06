@@ -2,7 +2,7 @@
 
 ## Stage Order
 
-Current synchronous stage statuses are:
+Pipeline stage/status values are:
 
 ```text
 CREATED
@@ -17,7 +17,7 @@ HUMAN_ACCEPTED
 REJECTED
 ```
 
-P2D.1 should add explicit queue lifecycle statuses before the existing stage
+P2D.1 adds explicit queue lifecycle statuses before the existing stage
 statuses:
 
 ```text
@@ -33,14 +33,17 @@ existing stage statuses continue to make failures reproducible.
 
 ## Sequence
 
-The current implementation is synchronous from the HTTP caller's perspective:
-`POST /formalize` calls the pipeline directly and returns only after LLM
-generation, Lean checking, semantic validation, and ranking finish.
+Direct `FormalizationPipeline.run(...)` remains synchronous for internal
+callers. Public `POST /formalize` now uses the P2D.1 queue described below, so
+HTTP callers receive a persisted task quickly and poll the result endpoint.
+The sequence below describes the pipeline stage execution once a task is
+running; for public HTTP requests these steps run in the background worker, not
+inside the POST request.
 
 ```mermaid
 sequenceDiagram
     participant User as User
-    participant API as Backend API
+    participant API as Backend API / Worker
     participant Pipe as Pipeline
     participant LLM as LLM Client
     participant Ret as Retriever
@@ -51,7 +54,7 @@ sequenceDiagram
 
     User->>API: POST /formalize
     API->>DB: create formalization_task
-    API->>Pipe: start pipeline
+    API->>Pipe: start pipeline for task
 
     Pipe->>LLM: canonicalize input
     LLM-->>Pipe: canonical English + ambiguities
@@ -78,16 +81,16 @@ sequenceDiagram
     end
 
     Pipe->>DB: update task with best candidate
-    API-->>User: task_id and status
+    API-->>User: task status through POST or polling GET
 
     Human->>API: accept or reject candidate
     API->>DB: save human_review
     API->>DB: trusted insert only on accept
 ```
 
-## P2D Async Queue Plan
+## P2D.1 Async Queue MVP
 
-P2D.1 should change the public HTTP behavior without changing the mathematical
+P2D.1 changes the public HTTP behavior without changing the mathematical
 pipeline semantics:
 
 ```mermaid
@@ -123,8 +126,8 @@ Implementation constraints for P2D.1:
   same final fields later through `GET /formalize/{task_id}`
 - keep `GET /formalize/{task_id}` as the task result/polling endpoint; no new
   `/tasks/{id}` route is required for the MVP
-- reject queue overflow before starting LLM or Lean work, preferably with
-  `503 Service Unavailable`, a clear `detail`, and `Retry-After`
+- reject queue overflow before starting LLM or Lean work with
+  `503 Service Unavailable`, a clear `detail`, and `Retry-After: 30`
 - keep `/health` fast and independent of the queue and Lean runtime
 - keep `TIMEOUT`, `SYNTAX_ERROR`, nonzero Lean exits, and checker crashes as
   failed hard gates
@@ -136,14 +139,19 @@ Implementation constraints for P2D.1:
 Recommended P2D.1 configuration:
 
 ```text
-AI4MATH_FORMALIZE_EXECUTION_MODE=async
+AI4MATH_ASYNC_FORMALIZE_ENABLED=true
 AI4MATH_FORMALIZE_MAX_CONCURRENT=1
-AI4MATH_FORMALIZE_QUEUE_SIZE=3
+AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2
 ```
 
-The public deployment default should use one worker on the current small VPS.
-A sync execution mode can remain as an operator rollback/local-test mode if it
-does not complicate the implementation.
+The public deployment default uses one background formalize task on the
+current small VPS. Setting `AI4MATH_ASYNC_FORMALIZE_ENABLED=false` is an
+operator rollback/local-test mode that restores the old synchronous POST route
+without changing direct `FormalizationPipeline.run(...)`.
+
+The queue is single-process only. Multiple uvicorn workers get independent
+queues, and container/server restart can lose in-memory queued or running
+work. Durable queue recovery is future work.
 
 ## Stage Contracts
 

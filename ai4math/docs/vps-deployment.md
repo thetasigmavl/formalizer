@@ -78,6 +78,8 @@ Included:
   cron with 14-day local retention, non-mutating `/health` monitor cron,
   Docker `json-file` log limits, and Nginx logrotate dry-run/debug check
 - installed P1A host Nginx ingress abuse/cost guard for public `/formalize`
+- P2D.1 in-process async formalize queue with max concurrency 1 and bounded
+  overflow rejection
 
 Deferred:
 
@@ -90,8 +92,7 @@ Deferred:
 - live Loogle enablement
 - offsite backups, alerts, and structured production observability
 - protected admin/operator review UI before exposing review actions publicly
-- P2D in-process async formalize queue
-- durable async queue beyond the planned P2D in-process MVP
+- durable async queue beyond the P2D.1 in-process MVP
 
 ## Prerequisites
 
@@ -189,6 +190,9 @@ AI4MATH_API_KEYS=
 AI4MATH_RATE_LIMIT_ENABLED=true
 AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE=30
 AI4MATH_RATE_LIMIT_BURST=30
+AI4MATH_ASYNC_FORMALIZE_ENABLED=true
+AI4MATH_FORMALIZE_MAX_CONCURRENT=1
+AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2
 
 AI4MATH_DATABASE_URL=sqlite:////data/ai4math.db
 AI4MATH_LEAN_PROJECT_DIR=/lean-project
@@ -341,12 +345,12 @@ until parity, timeout, memory, isolation, and rollback tests pass. If a future
 private Compose network, keep default concurrency at 1 on this small VPS until
 profiling supports more, and preserve the current fallback to subprocess mode.
 
-P2D is a separate API availability improvement. The next implementation should
-make exact `POST /formalize` create a persisted task and enqueue background
-work quickly, while clients poll `GET /formalize/{task_id}`. That does not
-reduce Lean runtime cost by itself, but it should stop a single long
+P2D.1 makes exact `POST /formalize` create a persisted task and enqueue
+background work quickly, while clients poll `GET /formalize/{task_id}`. This
+does not reduce Lean runtime cost by itself, but it stops a single long
 formalization request from tying up the public HTTP request path and affecting
-`/health`.
+`/health`. Run one uvicorn worker for this MVP; multiple workers have
+independent in-memory queues.
 
 ## Start Containers
 
@@ -671,14 +675,13 @@ location /review/ {
 }
 ```
 
-P2D target after the async queue lands:
+P2D.1 async queue behavior:
 
-- exact `/formalize` remains the expensive start-work route, but should return
+- exact `/formalize` remains the expensive start-work route, but returns
   quickly after enqueueing a task
 - keep rate limiting, request-body size limits, and queue-overflow handling on
   exact `/formalize`
-- queue overflow should return a clear `429` or `503` before any LLM or Lean
-  work starts
+- queue overflow returns a clear `503` before any LLM or Lean work starts
 - `/formalize/` remains the task polling/read path
 - `/health` must stay independent from queue depth and Lean runtime
 - the in-process queue MVP can lose queued/running work on container restart;

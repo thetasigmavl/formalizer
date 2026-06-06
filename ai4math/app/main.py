@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -9,6 +12,7 @@ from app.api.access_control import AccessControlMiddleware
 from app.api.formalize import router as formalize_router
 from app.api.review import router as review_router
 from app.core.config import AppSettings, load_settings
+from app.core.formalize_queue import FormalizeQueueConfig, FormalizeQueueService
 from app.core.pipeline import FormalizationPipeline, create_default_pipeline
 
 
@@ -25,9 +29,32 @@ def create_app(
     settings: AppSettings | None = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
-    app = FastAPI(title="AI4Math API", version="0.1.0")
+    pipeline_instance = pipeline or create_default_pipeline(resolved_settings)
+    formalize_queue = (
+        FormalizeQueueService(
+            pipeline_instance,
+            config=FormalizeQueueConfig(
+                max_concurrent=resolved_settings.formalize_max_concurrent,
+                queue_max_size=resolved_settings.formalize_queue_max_size,
+            ),
+        )
+        if resolved_settings.async_formalize_enabled
+        else None
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            queue = app.state.formalize_queue
+            if queue is not None:
+                await queue.shutdown()
+
+    app = FastAPI(title="AI4Math API", version="0.1.0", lifespan=lifespan)
     app.state.settings = resolved_settings
-    app.state.pipeline = pipeline or create_default_pipeline(resolved_settings)
+    app.state.pipeline = pipeline_instance
+    app.state.formalize_queue = formalize_queue
     app.add_middleware(AccessControlMiddleware, settings=resolved_settings)
     app.add_middleware(
         CORSMiddleware,

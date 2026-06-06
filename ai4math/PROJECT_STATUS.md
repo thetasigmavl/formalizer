@@ -187,21 +187,20 @@
   `subprocess`, and unknown backend names fail closed. No long-lived worker,
   checker service, async queue, proof generation, Lean weakening, public API
   response change, or trusted-review boundary change is included.
-- P2D async formalize queue design and API compatibility review is recorded.
-  Current behavior is synchronous: `POST /formalize` calls
-  `FormalizationPipeline.run(...)` and returns only after LLM generation, Lean
-  checking, semantic validation, and ranking finish. The system is already
-  close to an async task model because responses and persisted records contain
-  `task_id`, `GET /formalize/{task_id}` returns the full task/result shape,
-  SQLite stores status/errors/timings/candidates/validation runs, the frontend
-  already has `getTask(...)` plus manual refresh, and `/health` is a lightweight
-  secret-free handler. P2D.1 should add an in-process bounded queue,
-  `PENDING`/`RUNNING` statuses, default public concurrency 1, small configurable
-  queue size, queue-overflow rejection before LLM/Lean work, frontend polling,
-  and documented restart-loss semantics for queued/running work. No queue,
-  runtime code, proof generation, Lean weakening, provider/Loogle call, live
-  `/formalize` call, or trusted-review boundary change is included in this
-  design review.
+- P2D.1 async formalize queue MVP is implemented. `POST /formalize` now creates
+  and persists a task with `PENDING`, enqueues it in a bounded in-process queue,
+  and returns the normal task-shaped payload quickly. A background worker marks
+  the task `RUNNING` and executes the existing `FormalizationPipeline` stages;
+  `GET /formalize/{task_id}` remains the polling/result endpoint. Defaults are
+  conservative for the small VPS: `AI4MATH_ASYNC_FORMALIZE_ENABLED=true`,
+  `AI4MATH_FORMALIZE_MAX_CONCURRENT=1`, and
+  `AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2`. Queue overflow returns `503` with
+  `Retry-After: 30` before LLM or Lean work starts. `/health` remains a
+  lightweight secret-free handler independent of queue depth and Lean runtime.
+  This is single-process only; multiple uvicorn workers get independent queues,
+  and queued/running in-memory work can be lost on restart. No proof generation,
+  Lean weakening, provider/Loogle live call, live `/formalize` call, or
+  trusted-review boundary change is included.
 
 ## Current
 
@@ -221,6 +220,9 @@
   `AI4MATH_LEAN_CHECKER_BACKEND=subprocess` is the default and only implemented
   value. The selector exists for later P2D async queue and P2C.2 experimental
   worker work; it does not enable a worker/server today.
+- API `/formalize` execution is now async by default through the P2D.1
+  in-process queue. Direct `FormalizationPipeline.run(...)` remains
+  synchronous for internal callers and tests that use the pipeline directly.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
   `sqlite:///./ai4math.db`.
 - Unit tests use fake external retrieval clients only and do not access the
@@ -278,10 +280,9 @@
   and must not run live `/formalize`.
 - Current public ingress posture includes the P1A Nginx abuse/cost guard for
   `/formalize`. It protects the provider/Lean-costly start-work endpoint from
-  burst abuse while preserving the long timeout needed by legitimate
-  synchronous formalization requests. P2D.1 should make exact
-  `POST /formalize` a fast enqueue route while keeping rate limiting and queue
-  capacity guards; `GET /formalize/{task_id}` remains the read/polling route.
+  burst abuse. P2D.1 makes exact `POST /formalize` a fast enqueue route while
+  keeping rate limiting and queue capacity guards; `GET /formalize/{task_id}`
+  remains the read/polling route.
 - Current latency conclusion: public Lean-backed requests can take 5-7 minutes
   on the verified small VPS because Lean/Mathlib runtime dominates. Short-term
   acceptable MVP behavior is that the public site works but Lean-backed request
@@ -305,12 +306,10 @@
 - P2C.2+ implementation: add an experimental long-lived Lean worker/service
   behind an environment flag, with parity, isolation, timeout, memory-bound,
   VPS smoke, and rollback tests before any production enablement.
-- P2D.1 async formalize queue implementation: in-process queue MVP only, no
-  Redis/Postgres migration yet; default public max concurrent formalizations
-  should be 1, queue size should be bounded and configurable, overflow should
-  return `429` or `503` with a clear error, `/health` must remain fast, worker
-  exceptions must persist structured task errors and mark the task `REJECTED`,
-  and frontend polling should use existing `GET /formalize/{task_id}`.
+- Durable/distributed async formalize queue beyond P2D.1: persistent queued
+  work across restarts, Redis/Postgres/Celery/RQ-style workers if needed,
+  cross-process queue coordination, and richer queued/started/completed
+  timestamps through a migration.
 - P3A Mathlib-grounded semantic validation / lightweight AriaScorer: extract
   Lean/Mathlib terms from generated theorem statements, retrieve their actual
   Mathlib definitions/types/docs, feed that grounded context into the semantic

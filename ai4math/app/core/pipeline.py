@@ -235,6 +235,7 @@ class FormalizationTask:
         )
         if best_candidate is None and data.get("best_candidate") is not None:
             best_candidate = CandidateResult.from_dict(data["best_candidate"])
+        diagnostic_candidate = best_candidate or (candidates[0] if candidates else None)
         return cls(
             task_id=str(data["task_id"]),
             status=TaskStatus(str(data["status"])),
@@ -256,7 +257,12 @@ class FormalizationTask:
             lean_check_result=(
                 dict(data["lean_check_result"])
                 if data.get("lean_check_result") is not None
-                else None
+                else (
+                    dict(diagnostic_candidate.lean_check_result)
+                    if diagnostic_candidate is not None
+                    and diagnostic_candidate.lean_check_result is not None
+                    else None
+                )
             ),
             validation_report=(
                 dict(data["validation_report"])
@@ -264,7 +270,11 @@ class FormalizationTask:
                 else (
                     best_candidate.validation_report
                     if best_candidate is not None
-                    else None
+                    else (
+                        diagnostic_candidate.validation_report
+                        if diagnostic_candidate is not None
+                        else None
+                    )
                 )
             ),
             validation_score=_optional_float(
@@ -273,7 +283,11 @@ class FormalizationTask:
                 else (
                     best_candidate.validation_score
                     if best_candidate is not None
-                    else None
+                    else (
+                        diagnostic_candidate.validation_score
+                        if diagnostic_candidate is not None
+                        else None
+                    )
                 )
             ),
             validation_verdict=(
@@ -281,7 +295,11 @@ class FormalizationTask:
                 or (
                     best_candidate.validation_verdict
                     if best_candidate is not None
-                    else None
+                    else (
+                        diagnostic_candidate.validation_verdict
+                        if diagnostic_candidate is not None
+                        else None
+                    )
                 )
             ),
             llm_calls=[dict(item) for item in data.get("llm_calls") or []],
@@ -619,18 +637,36 @@ class FormalizationPipeline:
             )
         return self._retrieval_service
 
-    def run(self, request: FormalizationInput) -> FormalizationTask:
+    def create_task(
+        self,
+        request: FormalizationInput,
+        *,
+        status: TaskStatus = TaskStatus.CREATED,
+    ) -> FormalizationTask:
         task = FormalizationTask(
             task_id=str(uuid.uuid4()),
-            status=TaskStatus.CREATED,
+            status=status,
             original_problem=request.problem,
             language_hint=request.language_hint,
             domain_hint=request.domain_hint,
             max_candidates=request.max_candidates,
         )
+        self.store.create_task(task.to_repository_record())
+        return task
+
+    def run(self, request: FormalizationInput) -> FormalizationTask:
+        task = self.create_task(request, status=TaskStatus.CREATED)
+        return self.run_existing_task(task)
+
+    def run_existing_task(self, task: FormalizationTask) -> FormalizationTask:
+        request = FormalizationInput(
+            problem=task.original_problem,
+            language_hint=task.language_hint,
+            domain_hint=task.domain_hint,
+            max_candidates=task.max_candidates,
+        )
         timing = TimingTrace()
         task.timings = timing.snapshot()
-        self.store.create_task(task.to_repository_record())
 
         try:
             with timing.stage("canonicalize"):
@@ -768,6 +804,34 @@ class FormalizationPipeline:
     def get_task(self, task_id: str) -> FormalizationTask | None:
         record = self.store.get_task(task_id)
         return FormalizationTask.from_dict(record) if record is not None else None
+
+    def persist_task(self, task: FormalizationTask) -> None:
+        self._persist_task(task)
+
+    def mark_task_failed(
+        self,
+        task_id: str,
+        *,
+        stage: str,
+        message: str,
+        details: Mapping[str, Any] | None = None,
+        retryable: bool = False,
+        error_type: str | None = None,
+    ) -> FormalizationTask | None:
+        task = self.get_task(task_id)
+        if task is None:
+            return None
+        task.add_error(
+            stage=stage,
+            message=message,
+            details=details,
+            retryable=retryable,
+            error_type=error_type,
+        )
+        task.set_status(TaskStatus.REJECTED)
+        task.add_missing_timing_stages()
+        self._persist_task(task)
+        return task
 
     def retrieve_context(self, task: FormalizationTask, *, persist: bool = True) -> None:
         try:

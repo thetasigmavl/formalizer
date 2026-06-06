@@ -6,6 +6,8 @@ from enum import Enum
 
 
 class TaskStatus(str, Enum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
     CREATED = "CREATED"
     CANONICALIZED = "CANONICALIZED"
     NORMALIZED = "NORMALIZED"

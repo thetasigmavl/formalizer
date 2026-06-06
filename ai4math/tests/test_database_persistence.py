@@ -24,6 +24,7 @@ from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider
 from app.main import create_app
+from tests.test_formalize_api import wait_for_terminal_task
 
 
 def passing_lean_checker(lean_code: str) -> LeanCheckResult:
@@ -108,9 +109,13 @@ class DatabasePersistenceTests(unittest.TestCase):
                         "max_candidates": 1,
                     },
                 )
+                queued_payload = response.json()
+                payload = await wait_for_terminal_task(
+                    client,
+                    queued_payload["task_id"],
+                )
 
             self.assertEqual(response.status_code, 200)
-            payload = response.json()
 
             with session_factory() as session:
                 task_row = session.get(FormalizationTaskModel, payload["task_id"])
