@@ -40,6 +40,18 @@ const STORAGE_BASE_URL = "ai4math.api_base_url";
 const STORAGE_PRODUCT_KEY = "ai4math.product_api_key";
 const STORAGE_REVIEWER = "ai4math.reviewer_id";
 const POLL_INTERVAL_MS = 2500;
+const TERMINAL_TASK_STATUSES = new Set(["HUMAN_REVIEW", "HUMAN_ACCEPTED", "REJECTED"]);
+const IN_PROGRESS_TASK_STATUSES = new Set([
+  "PENDING",
+  "RUNNING",
+  "CREATED",
+  "CANONICALIZED",
+  "NORMALIZED",
+  "RETRIEVED",
+  "GENERATED",
+  "LEAN_CHECKED",
+  "VALIDATED"
+]);
 
 type LoadState = "idle" | "loading" | "success" | "error";
 
@@ -88,6 +100,7 @@ function App() {
   const [reviewState, setReviewState] = useState<LoadState>("idle");
   const [reviewAction, setReviewAction] = useState<"accept" | "reject" | null>(null);
   const [appError, setAppError] = useState<AppError | null>(null);
+  const [pollingError, setPollingError] = useState<AppError | null>(null);
   const [reviewError, setReviewError] = useState<AppError | null>(null);
 
   const apiConfig = useMemo<ApiConfig>(
@@ -118,22 +131,61 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!task?.task_id || !isInProgressStatus(task.status)) {
+    const taskId = task?.task_id;
+    if (!taskId || isTerminalStatus(task.status) || !isInProgressStatus(task.status)) {
       setIsPolling(false);
       return;
     }
+    const activeTaskId: string = taskId;
 
     let cancelled = false;
+    let requestInFlight = false;
+    let timer: number | undefined;
     setIsPolling(true);
-    const timer = window.setTimeout(() => {
-      if (!cancelled) {
-        void refreshTask({ silent: true, fromPolling: true });
+    setPollingError(null);
+
+    async function pollCurrentTask() {
+      if (cancelled || requestInFlight) {
+        return;
       }
+      requestInFlight = true;
+      try {
+        const response = await getTask(apiConfig, activeTaskId);
+        if (cancelled) {
+          return;
+        }
+        setTask(response);
+        selectCandidateFromTask(response);
+        setRequestState("success");
+        setPollingError(null);
+        if (isInProgressStatus(response.status)) {
+          setIsPolling(true);
+          return;
+        }
+        setIsPolling(false);
+        if (timer !== undefined) {
+          window.clearInterval(timer);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setPollingError(toPollingError(error));
+          setIsPolling(true);
+        }
+      } finally {
+        requestInFlight = false;
+      }
+    }
+
+    timer = window.setInterval(() => {
+      void pollCurrentTask();
     }, POLL_INTERVAL_MS);
+    void pollCurrentTask();
 
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiConfig, task?.task_id, task?.status]);
@@ -169,6 +221,7 @@ function App() {
     setReviewResponse(null);
     setReviewAction(null);
     setCandidateDetail(null);
+    setPollingError(null);
 
     try {
       const response = await formalize(apiConfig, {
@@ -180,6 +233,7 @@ function App() {
       setTask(response);
       selectCandidateFromTask(response);
       setRequestState("success");
+      setPollingError(null);
     } catch (error) {
       setAppError(toAppError(error));
       setRequestState("error");
@@ -193,6 +247,7 @@ function App() {
     if (!options.silent) {
       setRequestState("loading");
       setAppError(null);
+      setPollingError(null);
     }
     try {
       const response = await getTask(apiConfig, task.task_id);
@@ -200,12 +255,14 @@ function App() {
       selectCandidateFromTask(response);
       setRequestState("success");
       setIsPolling(isInProgressStatus(response.status));
+      setPollingError(null);
     } catch (error) {
       if (options.fromPolling) {
-        setIsPolling(false);
+        setPollingError(toPollingError(error));
+      } else {
+        setAppError(toAppError(error));
+        setRequestState("error");
       }
-      setAppError(toAppError(error));
-      setRequestState("error");
     }
   }
 
@@ -214,6 +271,16 @@ function App() {
       nextTask.best_candidate?.candidate_id ??
       nextTask.candidates?.[0]?.candidate_id ??
       null;
+    setCandidateDetail((current) => {
+      if (!current) {
+        return null;
+      }
+      return (
+        nextTask.candidates?.find(
+          (candidate) => candidate.candidate_id === current.candidate_id
+        ) ?? null
+      );
+    });
     setSelectedCandidateId((current) => {
       if (
         current &&
@@ -442,6 +509,7 @@ function App() {
           </div>
 
           {appError ? <ErrorNotice error={appError} /> : null}
+          {pollingError ? <ErrorNotice error={pollingError} /> : null}
 
           {task ? (
             <TaskOverview task={task} selectedCandidate={selectedCandidate} />
@@ -1389,6 +1457,14 @@ function toAppError(error: unknown): AppError {
   };
 }
 
+function toPollingError(error: unknown): AppError {
+  const appError = toAppError(error);
+  return {
+    ...appError,
+    message: `Polling failed; manual refresh is available. ${appError.message}`
+  };
+}
+
 function providerErrorMessage(error: Record<string, unknown> | null): string | null {
   if (!error) {
     return null;
@@ -1455,18 +1531,15 @@ function statusTone(status?: unknown) {
 }
 
 function isInProgressStatus(status?: unknown) {
-  const value = String(status ?? "").toUpperCase();
-  return [
-    "PENDING",
-    "RUNNING",
-    "CREATED",
-    "CANONICALIZED",
-    "NORMALIZED",
-    "RETRIEVED",
-    "GENERATED",
-    "LEAN_CHECKED",
-    "VALIDATED"
-  ].includes(value);
+  return IN_PROGRESS_TASK_STATUSES.has(normalizedStatus(status));
+}
+
+function isTerminalStatus(status?: unknown) {
+  return TERMINAL_TASK_STATUSES.has(normalizedStatus(status));
+}
+
+function normalizedStatus(status?: unknown) {
+  return String(status ?? "").toUpperCase();
 }
 
 function formatScore(value?: number | null) {

@@ -201,6 +201,16 @@
   and queued/running in-memory work can be lost on restart. No proof generation,
   Lean weakening, provider/Loogle live call, live `/formalize` call, or
   trusted-review boundary change is included.
+- P2D.2 frontend async polling reliability is implemented. The workbench now
+  keeps polling `GET /formalize/{task_id}` while a task is `PENDING`,
+  `RUNNING`, or in an active pipeline stage, updates the displayed task when a
+  terminal `HUMAN_REVIEW`, `HUMAN_ACCEPTED`, or `REJECTED` payload arrives, and
+  stops polling only after terminal status. Transient polling failures show a
+  lightweight manual-refresh notice without erasing the current task result or
+  permanently stopping recovery. Manual refresh still forces a fresh task GET.
+  Lean failures such as `TIMEOUT` and `SYNTAX_ERROR` remain visible failures;
+  no backend API contract, Lean checker semantics, proof generation, provider
+  behavior, or human-review trusted write boundary changed.
 
 ## Current
 
@@ -223,6 +233,10 @@
 - API `/formalize` execution is now async by default through the P2D.1
   in-process queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
+- Frontend task result polling is expected to use `GET /formalize/{task_id}`
+  until `HUMAN_REVIEW`, `HUMAN_ACCEPTED`, or `REJECTED`, then show the final
+  status, errors, timings, Lean result, and validation report without showing
+  the task as still polling.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
   `sqlite:///./ai4math.db`.
 - Unit tests use fake external retrieval clients only and do not access the
