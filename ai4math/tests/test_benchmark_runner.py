@@ -44,6 +44,23 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(cases[0].expected_drift_categories, [])
         self.assertIsNone(cases[0].expected_validation_verdict)
 
+    def test_semantic_validation_smoke_dataset_loader_works(self) -> None:
+        cases = load_jsonl_dataset("benchmarks/datasets/semantic_validation_smoke.jsonl")
+
+        self.assertGreaterEqual(len(cases), 6)
+        labels = {case.expected_semantic_label for case in cases}
+        categories = {
+            category
+            for case in cases
+            for category in case.expected_drift_categories
+        }
+        self.assertIn("semantic_mismatch", labels)
+        self.assertIn("ambiguous", labels)
+        self.assertIn("wrong_domain", categories)
+        self.assertIn("missing_assumption", categories)
+        self.assertIn("stronger_statement", categories)
+        self.assertIn("off_by_one", categories)
+
     def test_invalid_jsonl_gives_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             dataset_path = Path(tmp_dir) / "bad.jsonl"

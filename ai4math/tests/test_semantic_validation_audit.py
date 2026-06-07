@@ -3,7 +3,11 @@ from __future__ import annotations
 import unittest
 
 from app.lean.parser import LeanCheckStatus
-from app.validation.audit import SemanticAuditCase, run_semantic_validation_audit
+from app.validation.audit import (
+    SemanticAuditCase,
+    render_semantic_audit_markdown,
+    run_semantic_validation_audit,
+)
 
 
 ODD_SUM_LEAN = """\
@@ -178,6 +182,10 @@ class SemanticValidationAuditTests(unittest.TestCase):
         self.assertEqual(summary["total_cases"], 8)
         self.assertEqual(summary["failed_cases"], 0)
         self.assertEqual(summary["passed_cases"], 8)
+        self.assertIn("category_counts", summary)
+        self.assertIn("verdict_counts", summary)
+        self.assertEqual(summary["expected_category_match_rate"], 1.0)
+        self.assertEqual(summary["failed_case_ids"], [])
         by_id = {item["case_id"]: item for item in summary["per_case_results"]}
         self.assertEqual(by_id["simple_pass"]["actual_verdict"], "HIGH_CONFIDENCE")
         self.assertIn("validation_report", by_id["simple_pass"])
@@ -219,6 +227,46 @@ class SemanticValidationAuditTests(unittest.TestCase):
         )
 
         self.assertIsNone(summary["per_case_results"][0]["validation_report"])
+
+    def test_audit_markdown_renders_all_pass_and_failed_case_details(self) -> None:
+        all_pass = run_semantic_validation_audit(
+            [
+                SemanticAuditCase(
+                    case_id="simple_pass",
+                    original_problem="The sum of the first n odd numbers is n squared.",
+                    canonical_english=(
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=ODD_SUM_LEAN,
+                    expected_verdict="HIGH_CONFIDENCE",
+                )
+            ]
+        )
+        markdown = render_semantic_audit_markdown(all_pass)
+        self.assertIn("Semantic Validation Audit", markdown)
+        self.assertIn("Failed cases: `0`", markdown)
+        self.assertIn("- None", markdown)
+        self.assertIn("simple_pass", markdown)
+
+        failed = run_semantic_validation_audit(
+            [
+                SemanticAuditCase(
+                    case_id="expected_gap",
+                    original_problem="The sum of the first n odd numbers is n squared.",
+                    canonical_english=(
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=ODD_SUM_LEAN,
+                    expected_categories=("wrong_domain",),
+                )
+            ]
+        )
+        failed_markdown = render_semantic_audit_markdown(failed)
+        self.assertIn("expected_gap", failed_markdown)
+        self.assertIn("Expected categories", failed_markdown)
+        self.assertIn("Detected categories", failed_markdown)
 
 
 if __name__ == "__main__":

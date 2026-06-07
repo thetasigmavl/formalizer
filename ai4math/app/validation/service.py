@@ -164,11 +164,11 @@ def _build_report(
     issue_taxonomy.extend(_issues_from_diagnostics(diagnostics.diagnostic_issues))
     if not issue_taxonomy and scoring.verdict == "REJECTED":
         issue_taxonomy.extend(scoring_issues(scoring.to_dict()))
-    warnings = [
+    warnings = _unique_messages(
         issue.message
         for issue in issue_taxonomy
         if issue.severity == "warning"
-    ]
+    )
     return {
         "hard_gates": hard_gates.to_dict(),
         "hidden_assumption_check": assumption_check.to_dict(),
@@ -204,3 +204,12 @@ def _issues_from_diagnostics(items: list[JsonDict]) -> list[SemanticIssue]:
         issue_from_drift(item, source="diagnostics", default_severity="warning")
         for item in items
     ]
+
+
+def _unique_messages(values: Any) -> list[str]:
+    messages: list[str] = []
+    for value in values:
+        message = str(value)
+        if message not in messages:
+            messages.append(message)
+    return messages

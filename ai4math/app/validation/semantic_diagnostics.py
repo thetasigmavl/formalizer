@@ -54,6 +54,7 @@ def run_semantic_diagnostics(
     issues.extend(_surface_conclusion_issues(features, lean_code))
     issues.extend(_ambiguity_issues(normalized_intent))
 
+    issues = _dedupe_issues(issues)
     matched_concepts = _matched_concepts(features, lean_code)
     score = _diagnostic_score(issues)
     return SemanticDiagnosticsResult(
@@ -62,7 +63,7 @@ def run_semantic_diagnostics(
         extracted_features=features,
         matched_concepts=matched_concepts,
         diagnostic_issues=[issue.to_dict() for issue in issues],
-        warnings=[issue.message for issue in issues if issue.severity == "warning"],
+        warnings=_unique_messages(issue.message for issue in issues if issue.severity == "warning"),
         notes=notes,
     )
 
@@ -112,16 +113,13 @@ def _domain_issues(features: Mapping[str, Any], lean_code: str) -> list[Semantic
         if expected_type in actual:
             continue
         other_actual = [item for item in actual if item != expected_type]
-        if other_actual or re.search(r"\b(Nat|Int|Real|Rat)\b", lean_code):
+        if other_actual:
             issues.append(
                 SemanticIssue(
                     category="wrong_domain",
                     severity="warning",
                     source="diagnostics",
-                    message=(
-                        f"Normalized intent mentions {expected_type}, but Lean surface uses "
-                        f"{', '.join(other_actual) if other_actual else 'a different domain'}."
-                    ),
+                    message="Lean domain differs from normalized intent.",
                     evidence={"expected": expected_type, "actual": actual},
                 )
             )
@@ -144,11 +142,22 @@ def _typeclass_issues(features: Mapping[str, Any]) -> list[SemanticIssue]:
                     category="stronger_statement",
                     severity="warning",
                     source="diagnostics",
-                    message=(
-                        f"Lean uses stronger typeclass {actual_class}; normalized intent "
-                        f"only supports {matching_expected}."
-                    ),
+                    message="Lean uses a stronger typeclass than normalized intent.",
                     evidence={"expected": matching_expected, "actual": actual_class},
+                )
+            )
+        if (
+            actual_class == "Monoid"
+            and "Group" in expected
+            and "inverse" in _string_list(features.get("normalized_claim_terms"))
+        ):
+            issues.append(
+                SemanticIssue(
+                    category="wrong_object_model",
+                    severity="warning",
+                    source="diagnostics",
+                    message="Lean object model lacks inverse structure required by the claim.",
+                    evidence={"expected": "Group", "actual": actual_class},
                 )
             )
     return issues
@@ -171,8 +180,8 @@ def _assumption_issues(
                     category="missing_assumption",
                     severity="warning",
                     source="diagnostics",
-                    message="Normalized intent includes a positivity assumption not visible in Lean.",
-                    evidence=assumption,
+                    message="Positive assumption is not visible in Lean.",
+                    evidence={"expected": assumption, "actual": None},
                 )
             )
 
@@ -195,8 +204,8 @@ def _indexing_issues(features: Mapping[str, Any], lean_code: str) -> list[Semant
                 category="off_by_one",
                 severity="warning",
                 source="diagnostics",
-                message="Normalized intent expects Finset.range n, but Lean uses range n + 1.",
-                evidence="Finset.range (n + 1)",
+                message="Lean range appears off by one.",
+                evidence={"expected": "Finset.range n", "actual": "Finset.range (n + 1)"},
             )
         ]
     return []
@@ -220,7 +229,7 @@ def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> l
                     category="wrong_conclusion",
                     severity="warning",
                     source="diagnostics",
-                    message=f"Normalized claim mentions {term}, but Lean surface lacks a matching token.",
+                    message="Lean surface is missing an expected claim term.",
                     evidence={"expected_term": term, "lean_terms": sorted(lean_terms)},
                 )
             )
@@ -236,7 +245,7 @@ def _ambiguity_issues(normalized_intent: Mapping[str, Any]) -> list[SemanticIssu
             category="ambiguous_original",
             severity="warning",
             source="diagnostics",
-            message="Normalized intent records unresolved ambiguity.",
+            message="Normalized intent has unresolved ambiguity.",
             evidence=ambiguities,
         )
     ]
@@ -360,6 +369,33 @@ def _diagnostic_score(issues: list[SemanticIssue]) -> float:
     return max(0.0, min(1.0, 1.0 - 0.15 * warning_count))
 
 
+def _dedupe_issues(issues: list[SemanticIssue]) -> list[SemanticIssue]:
+    result: list[SemanticIssue] = []
+    seen: set[tuple[str, str, str]] = set()
+    for issue in issues:
+        key = (issue.category, issue.source, _stable_evidence_key(issue.evidence))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(issue)
+    return result
+
+
+def _stable_evidence_key(evidence: Any) -> str:
+    try:
+        return str(sorted(_jsonable_evidence(evidence).items()))  # type: ignore[union-attr]
+    except AttributeError:
+        return repr(_jsonable_evidence(evidence))
+
+
+def _jsonable_evidence(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable_evidence(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_jsonable_evidence(item) for item in value]
+    return value
+
+
 def _normalized_text(normalized_intent: Mapping[str, Any]) -> str:
     parts: list[str] = []
     for key in ("domain", "claim"):
@@ -386,6 +422,10 @@ def _ordered_unique(values: Any) -> list[str]:
         if item not in result:
             result.append(item)
     return result
+
+
+def _unique_messages(values: Any) -> list[str]:
+    return _ordered_unique(values)
 
 
 def _existing_categories(existing_issues: list[Mapping[str, Any]]) -> set[str]:

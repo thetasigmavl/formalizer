@@ -51,9 +51,13 @@ the trusted database.
 
 - `benchmarks/datasets/number_theory_smoke.jsonl`
 - `benchmarks/datasets/group_theory_smoke.jsonl`
+- `benchmarks/datasets/semantic_validation_smoke.jsonl`
 
-These are small offline fixtures for runner and metrics testing. They are not
-the full curated benchmark set.
+These are small offline fixtures for runner and metrics testing. The semantic
+validation smoke dataset is a label-calibration set for drift categories such
+as wrong domain, missing assumptions, stronger statements, off-by-one
+indexing, wrong conclusions, and ambiguity. It is not a proof benchmark and is
+not run by default. These files are not the full curated benchmark set.
 
 ## Running
 

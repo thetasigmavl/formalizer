@@ -289,6 +289,19 @@ scoring thresholds, and does not promote any candidate into the trusted
 database. Its purpose is to make semantic rejection behavior reproducible,
 explainable, and easier to tune under human review.
 
+P3A batch 3 adds curated offline semantic fixtures under
+`app.validation.audit_fixtures`. These fixtures cover number theory and group
+theory drift families such as wrong domain, missing or extra assumptions,
+off-by-one indexing, stronger typeclasses, wrong object models, wrong
+conclusions, and ambiguous original wording. They use fake Lean results and
+mock critic responses; they are calibration fixtures, not proofs.
+
+The audit harness also produces summary fields for category counts, verdict
+counts, passed and failed case ids, and expected-category match rates.
+`render_semantic_audit_markdown(...)` and `write_semantic_audit_report(...)`
+can create reviewer/debug artifacts when called explicitly. They do not write
+files by default.
+
 ### P3A.2 AriaScorer v0 Diagnostics
 
 P3A.2 adds `aria_scorer_v0`, a lightweight deterministic diagnostics pass over
@@ -305,6 +318,11 @@ Lean checking, does not change `score_validation` thresholds or final verdict
 logic, does not prove semantic correctness, and cannot write trusted records.
 Its output appears as `report["semantic_diagnostics"]` and may add warning or
 info entries to `report["issue_taxonomy"]` for human review.
+
+Diagnostics warnings are deduplicated by category, source, and evidence.
+Diagnostics issues use `source="diagnostics"` and remain warning/info metadata;
+hard gates, hidden-assumption failures, and critic FAIL issues keep higher
+priority for primary rejection reasons.
 
 ## Human Review Rule
 

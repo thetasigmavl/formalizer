@@ -39,6 +39,26 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
   sorry
 """
 
+MONOID_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem monoid_candidate {G : Type*} [Monoid G] (a : G) :
+    a = a := by
+  sorry
+"""
+
+UNTYPED_SURFACE_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem proposition_surface :
+    True := by
+  sorry
+"""
+
 RANGE_OFF_BY_ONE_LEAN = """\
 import Mathlib
 
@@ -64,7 +84,26 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         )
 
         self.assertIn("wrong_domain", _diagnostic_categories(result.to_dict()))
+        issue = _diagnostic_issue(result.to_dict(), "wrong_domain")
+        self.assertEqual(issue["source"], "diagnostics")
+        self.assertEqual(issue["severity"], "warning")
+        self.assertEqual(issue["evidence"]["expected"], "Nat")
+        self.assertEqual(issue["evidence"]["actual"], ["Int"])
         self.assertLess(result.score, 1.0)
+
+    def test_missing_lean_domain_does_not_force_wrong_domain(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "True",
+                "formal_choices": ["Use Nat for n"],
+            },
+            UNTYPED_SURFACE_LEAN,
+        )
+
+        self.assertNotIn("wrong_domain", _diagnostic_categories(result.to_dict()))
 
     def test_group_commgroup_is_stronger_statement_warning(self) -> None:
         result = run_semantic_diagnostics(
@@ -79,6 +118,21 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         )
 
         self.assertIn("stronger_statement", _diagnostic_categories(result.to_dict()))
+
+    def test_group_monoid_inverse_claim_is_wrong_object_model_warning(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "group_theory",
+                "variables": [{"name": "G", "type": "Group", "role": "object"}],
+                "assumptions": ["G is a group"],
+                "claim": "Every element times its inverse is the identity.",
+                "formal_choices": ["Use [Group G]."],
+            },
+            MONOID_LEAN,
+        )
+
+        categories = _diagnostic_categories(result.to_dict())
+        self.assertTrue({"wrong_object_model", "weaker_statement"}.intersection(categories))
 
     def test_positive_assumption_missing_is_warning(self) -> None:
         result = run_semantic_diagnostics(
@@ -122,6 +176,27 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         )
 
         self.assertIn("ambiguous_original", _diagnostic_categories(result.to_dict()))
+        self.assertEqual(result.warnings.count("Normalized intent has unresolved ambiguity."), 1)
+
+    def test_diagnostic_issues_are_deduplicated_by_category_source_evidence(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                "formal_choices": ["Use zero-based indexing", "Use Finset.range n"],
+            },
+            RANGE_OFF_BY_ONE_LEAN,
+        )
+
+        issues = [
+            issue
+            for issue in result.diagnostic_issues
+            if issue["category"] == "off_by_one"
+        ]
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(result.warnings.count("Lean range appears off by one."), 1)
 
     def test_diagnostics_metadata_does_not_change_validation_verdict(self) -> None:
         provider = MockLLMProvider(
@@ -175,6 +250,15 @@ def _diagnostic_categories(report: dict[str, object]) -> set[str]:
         for issue in issues
         if isinstance(issue, dict) and isinstance(issue.get("category"), str)
     }
+
+
+def _diagnostic_issue(report: dict[str, object], category: str) -> dict[str, object]:
+    issues = report.get("diagnostic_issues")
+    if isinstance(issues, list):
+        for issue in issues:
+            if isinstance(issue, dict) and issue.get("category") == category:
+                return issue
+    raise AssertionError(f"missing diagnostic issue {category}")
 
 
 def _issue_categories(report: dict[str, object]) -> set[str]:

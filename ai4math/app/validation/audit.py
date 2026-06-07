@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+from collections import Counter
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from app.lean.parser import LeanCheckStatus
@@ -21,8 +24,13 @@ class SemanticAuditCase:
     canonical_english: str
     normalized_intent: Mapping[str, Any]
     lean_code: str
+    domain: str | None = None
+    issue_family: str | None = None
+    expected_semantic_label: str | None = None
     expected_verdict: str | None = None
     expected_categories: Sequence[str] = field(default_factory=tuple)
+    rationale: str | None = None
+    notes: str | None = None
     critic_response: Mapping[str, Any] | None = None
     backtranslator_response: Mapping[str, Any] | None = None
     lean_check_result: Mapping[str, Any] | None = None
@@ -39,6 +47,7 @@ class SemanticAuditResult:
     primary_rejection_reason: JsonDict | None
     score: float
     validation_report: JsonDict | None = None
+    review_summary_message: str | None = None
 
     def to_dict(self) -> JsonDict:
         return asdict(self)
@@ -54,12 +63,105 @@ def run_semantic_validation_audit(
         for case in cases
     ]
     passed_cases = sum(1 for item in per_case_results if item["passed"])
+    failed_case_ids = [
+        str(item["case_id"])
+        for item in per_case_results
+        if not item["passed"]
+    ]
+    passed_case_ids = [
+        str(item["case_id"])
+        for item in per_case_results
+        if item["passed"]
+    ]
+    expected_category_total = sum(
+        len(item.get("expected_categories") or [])
+        for item in per_case_results
+    )
+    expected_category_match_count = sum(
+        _expected_category_match_count(item)
+        for item in per_case_results
+    )
     return {
         "total_cases": len(per_case_results),
         "passed_cases": passed_cases,
         "failed_cases": len(per_case_results) - passed_cases,
+        "category_counts": _category_counts(per_case_results),
+        "failed_case_ids": failed_case_ids,
+        "passed_case_ids": passed_case_ids,
+        "verdict_counts": _verdict_counts(per_case_results),
+        "expected_category_total": expected_category_total,
+        "expected_category_match_count": expected_category_match_count,
+        "expected_category_match_rate": _rate(
+            expected_category_match_count,
+            expected_category_total,
+        ),
         "per_case_results": per_case_results,
     }
+
+
+def render_semantic_audit_markdown(summary: Mapping[str, Any]) -> str:
+    lines = [
+        "# Semantic Validation Audit",
+        "",
+        f"- Total cases: `{summary.get('total_cases')}`",
+        f"- Passed cases: `{summary.get('passed_cases')}`",
+        f"- Failed cases: `{summary.get('failed_cases')}`",
+        f"- Expected category match rate: `{summary.get('expected_category_match_rate')}`",
+        f"- Verdict counts: `{json.dumps(summary.get('verdict_counts') or {}, sort_keys=True)}`",
+        f"- Category counts: `{json.dumps(summary.get('category_counts') or {}, sort_keys=True)}`",
+        "",
+        "## Failed Cases",
+        "",
+    ]
+    failed = [
+        item
+        for item in summary.get("per_case_results") or []
+        if isinstance(item, Mapping) and not item.get("passed")
+    ]
+    if not failed:
+        lines.append("- None")
+    else:
+        for item in failed:
+            lines.extend(
+                [
+                    f"- `{item.get('case_id')}`",
+                    f"  - Expected categories: `{item.get('expected_categories')}`",
+                    f"  - Detected categories: `{item.get('detected_categories')}`",
+                    f"  - Actual verdict: `{item.get('actual_verdict')}`",
+                    "  - Primary rejection reason: "
+                    f"`{json.dumps(item.get('primary_rejection_reason'), sort_keys=True)}`",
+                ]
+            )
+    lines.extend(["", "## Cases", ""])
+    for item in summary.get("per_case_results") or []:
+        if not isinstance(item, Mapping):
+            continue
+        lines.append(
+            "- "
+            f"`{item.get('case_id')}`: verdict `{item.get('actual_verdict')}`, "
+            f"passed `{item.get('passed')}`. "
+            f"{item.get('review_summary_message') or ''}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def write_semantic_audit_report(
+    summary: Mapping[str, Any],
+    *,
+    markdown_path: str | Path | None = None,
+    json_path: str | Path | None = None,
+) -> None:
+    if json_path is not None:
+        path = Path(json_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    if markdown_path is not None:
+        path = Path(markdown_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(render_semantic_audit_markdown(summary), encoding="utf-8")
 
 
 def _run_case(
@@ -98,6 +200,7 @@ def _run_case(
         primary_rejection_reason=result.report.get("primary_rejection_reason"),
         score=result.normalized_score,
         validation_report=dict(result.report) if include_validation_report else None,
+        review_summary_message=_review_summary_message(result.report),
     )
 
 
@@ -131,3 +234,41 @@ def _passing_lean_result(lean_code: str) -> JsonDict:
         "stderr": "warning: declaration uses 'sorry'",
         "sanitized_code": lean_code,
     }
+
+
+def _category_counts(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
+    counts: Counter[str] = Counter()
+    for item in per_case_results:
+        for category in item.get("detected_categories") or []:
+            counts[str(category)] += 1
+    return dict(sorted(counts.items()))
+
+
+def _verdict_counts(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
+    counts = Counter(
+        str(item.get("actual_verdict"))
+        for item in per_case_results
+        if item.get("actual_verdict")
+    )
+    return dict(sorted(counts.items()))
+
+
+def _expected_category_match_count(item: Mapping[str, Any]) -> int:
+    detected = {str(category) for category in item.get("detected_categories") or []}
+    expected = [str(category) for category in item.get("expected_categories") or []]
+    return sum(1 for category in expected if category in detected)
+
+
+def _rate(numerator: int, denominator: int) -> float | None:
+    if denominator == 0:
+        return None
+    return numerator / denominator
+
+
+def _review_summary_message(report: Mapping[str, Any]) -> str | None:
+    review_summary = report.get("review_summary")
+    if isinstance(review_summary, Mapping):
+        message = review_summary.get("message")
+        if isinstance(message, str):
+            return message
+    return None
