@@ -68,16 +68,14 @@ LLM and no `/formalize` used `import Mathlib`, a simple theorem statement with
 stats showed active CPU and memory around 1.5G-2.6G out of 3.824GiB during
 Lean work.
 
-Conclusion: the 5-7 minute public `/formalize` latency is dominated by
-Lean/Mathlib runtime cost, especially per-request Lean process startup plus
-`import Mathlib` loading/checking. It is not primarily DNS, HTTPS, Nginx,
-frontend, LLM provider, product key, or a missing Mathlib cache. Keep-warm or
-preheat alone is unlikely to make requests finish in seconds because repeated
-warm direct runs still took several minutes. Short-term MVP behavior is
-acceptable if the public site works and Lean-backed requests take several
-minutes. The next technical phase is P2C Lean checker runtime architecture:
-investigate a long-lived Lean checker worker/server or other runtime design
-while preserving the hard requirement that Lean failures reject candidates.
+Conclusion: public Lean-backed `/formalize` requests can still take about
+8-9 minutes end to end on the verified small VPS, and the dominant cost is
+Lean/Mathlib runtime: per-request Lean process startup plus `import Mathlib`
+loading/checking. It is not primarily DNS, HTTPS, Nginx, frontend, LLM
+provider, product key, or a missing Mathlib cache. Keep-warm or preheat alone
+is unlikely to make requests finish in seconds because repeated warm direct
+runs still took several minutes. P2D async queue/polling fixed long HTTP
+request and browser UX risk, but did not reduce the 400-500s Lean check cost.
 
 The ARIA paper, arXiv 2510.04520, "ARIA: An Agent for Retrieval and Iterative
 Auto-Formalization via Dependency Graph", supports the current AI4Math
@@ -89,7 +87,8 @@ sufficient: final semantic correctness needs Mathlib-grounded validation.
 
 Roadmap order after P2B:
 
-1. P2C Lean runtime architecture first.
+1. P2C Lean runtime/import-strategy architecture first. Status: closed out
+   through P2C.10 with conservative defaults unchanged.
 2. P3A Mathlib-grounded semantic validation / lightweight AriaScorer: extract
    Lean/Mathlib terms from generated theorem statements, retrieve their actual
    Mathlib definitions/types/docs, feed that grounded context into the
@@ -196,8 +195,20 @@ The recommended implementation is conservative:
    `generated_with_mathlib_fallback` remains opt-in/experimental.
 9. P2C.9 use representative direct checker results to decide whether any
    low-risk domains or case shapes may opt in to narrow imports in production.
-   This is a decision gate, not a default switch. Do not treat direct checker
-   results as public `/formalize` latency results.
+   Status: implemented as an offline decision gate in
+   `app.lean.import_strategy_decision`. It reads P2C benchmark JSON reports,
+   requires completed reports, paired `mathlib` and
+   `generated_with_mathlib_fallback` results, stable `PASS_WITH_SORRY`, no
+   generated fallback, no Lean failure, and significant direct-checker speedup
+   before it marks a case as a limited opt-in candidate. It does not run Lean,
+   call live providers, call Loogle, call public `/formalize`, judge semantic
+   equivalence, or write trusted data. This is a decision gate, not a default
+   switch. Do not treat direct checker results as public `/formalize` latency
+   results.
+10. P2C.10 close out the Lean runtime/import-strategy phase and hand off to
+    P3A. Status: documented. Production default remains
+    `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; the experimental
+    `generated_with_mathlib_fallback` strategy remains opt-in only.
 
 The preferred production target is a separate Lean checker service/container
 with a bounded queue and a long-lived warm Lean runtime inside it, if a local
@@ -229,16 +240,22 @@ Mathlib check. Rollback is:
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
-The next latency decision is P2C.9: use representative direct checker evidence
-to decide whether any low-risk domains or case shapes may opt in to narrow
-imports in production. Only stable `PASS_WITH_SORRY`, low fallback frequency,
-and a significant speedup on realistic candidates should justify a later
-limited opt-in. The benchmark must still not be confused with live public
-`/formalize` latency. The production default remains
-`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; do not list
+P2C.9 now provides the offline decision gate for representative direct checker
+evidence. Only completed reports with stable `PASS_WITH_SORRY`, no generated
+fallback, no Lean failures, and a significant speedup on realistic candidates
+should justify an operator considering a limited opt-in. The benchmark must
+still not be confused with live public `/formalize` latency. The production
+default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; do not list
 `generated_with_mathlib_fallback` as the production default. Native warm Lean
 worker, Lean LSP/REPL adapter, or separate checker service work remains
 available later if imports are not enough.
+
+After P2C closeout, the recommended next implementation phase is P3A:
+Mathlib-grounded semantic validation / lightweight AriaScorer. P3A should use
+Mathlib-grounded context to improve semantic validation and reviewer evidence
+for theorem statements that already pass Lean with `by sorry`. It must not add
+proof generation, broad multi-round repair loops, automatic trusted writes, or
+any weakening of Lean hard gates.
 
 ## P2D Async Formalize Queue
 
@@ -289,9 +306,10 @@ generation and the existing checker path, but still does not claim public
 `/formalize` latency improvement. P2C.7 adds the closer-to-real direct
 checker benchmark corpus and decision summary. P2C.8 hardens benchmark helper
 UX and safety with light/representative/heavy/all case groups, progress
-output, and partial reports. The next latency phase is P2C.9: a decision gate
-based on representative direct checker results, not a live provider or public
-`/formalize` benchmark.
+output, and partial reports. P2C.9 adds the offline decision gate over
+representative direct-checker benchmark JSON reports, not live provider or
+public `/formalize` results. P2C.10 closes the runtime/import-strategy phase;
+the recommended next phase is P3A Mathlib-grounded semantic validation.
 
 ### P2D.1 Implementation Surface
 

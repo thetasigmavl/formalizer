@@ -85,9 +85,10 @@ prompt/candidate import suggestions to the existing safe checker path without
 changing that default. P2C.7 adds the closer-to-real direct checker corpus and
 decision report; P2C.8 hardens the helper with light/representative/heavy/all
 case groups, progress output, and partial reports before any
-production-default change. P2C.9 is the next narrow-import opt-in decision
-gate. Native warm Lean worker/server work remains later if narrow imports do
-not reduce direct checker latency enough.
+production-default change. P2C.9 adds the offline decision gate over benchmark
+JSON reports; it is still not a production-default switch. Native warm Lean
+worker/server work remains later if narrow imports do not reduce direct
+checker latency enough.
 
 This does not expand scope. The system generates theorem statements with
 `by sorry`; it does not generate proofs. Lean `TIMEOUT`, `SYNTAX_ERROR`, and
@@ -367,14 +368,14 @@ P2B runtime profiling found that the prepared cache was present:
 `/formalize` still took about 488, 448, and 422 seconds. Docker stats showed
 active CPU and memory around 1.5G-2.6G out of 3.824GiB during Lean work.
 
-Conclusion: the public 5-7 minute `/formalize` latency is dominated by
-Lean/Mathlib runtime cost, specifically per-request Lean process startup plus
+Conclusion: public Lean-backed `/formalize` requests can still take about
+8-9 minutes end to end on the verified small VPS, dominated by Lean/Mathlib
+runtime cost, specifically per-request Lean process startup plus
 `import Mathlib` loading/checking. It is not primarily DNS, HTTPS, Nginx,
 frontend, LLM provider, product key, or missing Mathlib cache. Keep-warm or
 preheat alone is unlikely to reduce latency to seconds. Preserve
-`AI4MATH_LEAN_TIMEOUT_SECONDS=600` for the current small VPS baseline until
-P2C Lean checker runtime architecture, such as a long-lived checker
-worker/server, is designed and verified.
+`AI4MATH_LEAN_TIMEOUT_SECONDS=600` for the current small VPS baseline until a
+faster checker/import mode is explicitly approved and rollback-tested.
 
 P2C design now recommends a staged checker backend abstraction and future
 optional checker worker/service. Production remains on the subprocess checker
@@ -383,8 +384,9 @@ until parity, timeout, memory, isolation, and rollback tests pass. If a future
 private Compose network, keep default concurrency at 1 on this small VPS until
 profiling supports more, and preserve the current fallback to subprocess mode.
 
-P2C.5/P2C.7/P2C.8 provide an operator-run direct checker benchmark for the
-experimental generated-import strategy. It compares
+P2C.5 through P2C.9 provide an operator-run direct checker benchmark and
+offline decision flow for the experimental generated-import strategy. The
+benchmark compares
 `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` with
 `generated_with_mathlib_fallback` through controlled theorem-statement
 snippets only. It does not call `/formalize`, LLM providers, Loogle, review
@@ -505,10 +507,12 @@ closer-to-real cases did not complete in this result, so do not claim all
 common formalize requests speed up. Production default remains unchanged:
 `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
 
-P2C.8 is now implemented. The next P2C step is P2C.9: use representative
-direct checker benchmark results to decide whether any low-risk domain/case
-shape may opt in to narrow imports in production. This remains a direct
-checker decision gate, not a public `/formalize` latency benchmark.
+P2C.9 is now implemented as the offline decision gate over representative
+direct-checker benchmark JSON reports. It can identify limited opt-in
+candidates for human/operator approval, but it remains direct-checker
+evidence, not a public `/formalize` latency benchmark or semantic correctness
+proof. P2C.10 closes this runtime/import-strategy phase; the recommended next
+phase is P3A Mathlib-grounded semantic validation.
 
 P2D.1 makes exact `POST /formalize` create a persisted task and enqueue
 background work quickly, while clients poll `GET /formalize/{task_id}`. This

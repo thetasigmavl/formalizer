@@ -164,12 +164,12 @@
   times were about 488 seconds for the first direct run, then about 448 and
   422 seconds on later warm runs. Docker stats during profiling showed memory
   around 1.5G-2.6G out of 3.824GiB and active CPU during Lean work. Conclusion:
-  the 5-7 minute public `/formalize` latency is dominated by Lean/Mathlib
-  runtime cost, specifically per-request Lean process startup plus
-  `import Mathlib` loading/checking. It is not primarily DNS, HTTPS, Nginx,
-  frontend, LLM provider, product key, or missing Mathlib cache. Keep-warm or
-  preheat alone is unlikely to reduce latency to seconds because repeated warm
-  runs still took several minutes.
+  public Lean-backed `/formalize` requests can still take about 8-9 minutes
+  end to end, dominated by Lean/Mathlib runtime cost, specifically
+  per-request Lean process startup plus `import Mathlib` loading/checking. It
+  is not primarily DNS, HTTPS, Nginx, frontend, LLM provider, product key, or
+  missing Mathlib cache. Keep-warm or preheat alone is unlikely to reduce
+  latency to seconds because repeated warm runs still took several minutes.
 - P2C Lean checker runtime architecture is documented in
   `docs/lean-runtime-architecture.md`. The current checker path is traced from
   `CandidateResult.lean_code` through sanitizer, temporary candidate file,
@@ -297,10 +297,9 @@
   did not complete in this result, so do not claim all common formalize
   requests speed up. Production remains unchanged:
   `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; `generated_with_mathlib_fallback`
-  remains opt-in/experimental. Next step is benchmark helper UX hardening:
-  print per-case/per-strategy progress, split light and heavy cases, document
-  which cases are safe quick checks versus possible 10+ minute Mathlib/fallback
-  checks, then use a fuller P2C.8 decision gate before any production opt-in.
+  remains opt-in/experimental. Later P2C.8/P2C.9 work hardens the benchmark
+  helper and adds an offline decision gate before any possible production
+  opt-in.
 - P2C.8 direct Lean import benchmark UX and safety hardening is implemented
   without changing production defaults. The direct checker benchmark now
   supports `--case-group light|representative|heavy|all`, defaults to
@@ -323,6 +322,29 @@
   `generated_with_mathlib_fallback` remains opt-in/experimental, and
   `TIMEOUT`, `SYNTAX_ERROR`, nonzero exits, `OTHER_ERROR`, and worker crashes
   remain failures.
+- P2C.9 offline narrow-import decision gate is implemented without changing
+  production defaults. `app.lean.import_strategy_decision` reads one or more
+  P2C direct-checker benchmark JSON reports and emits a conservative
+  operator-facing decision report. It does not run Lean, call live
+  `/formalize`, call OpenAI/Loogle/provider paths, write trusted data, or
+  judge semantic equivalence. It requires completed reports, both `mathlib`
+  and `generated_with_mathlib_fallback` results for a case, stable
+  `PASS_WITH_SORRY`, no generated-strategy fallback, no Lean failures, a
+  significant direct-checker speedup, and an eligible case group before it can
+  mark a case as a limited opt-in candidate. Incomplete/partial/aborted
+  reports, missing strategy pairs, generated fallback, `TIMEOUT`,
+  `SYNTAX_ERROR`, nonzero exits, `OTHER_ERROR`, worker crashes, baseline
+  failures, insufficient speedup, and heavy/fallback/not-ready cases remain
+  not eligible. The decision report is evidence for a human/operator decision,
+  not a production default switch; production remains
+  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+- P2C.10 Lean runtime/import-strategy phase closeout is documented. Final P2C
+  status: backend abstraction, experimental worker supervisor framework, warm
+  worker feasibility audit, safe generated-import strategy with full Mathlib
+  fallback, direct benchmark helper, benchmark UX hardening, and offline
+  decision gate are complete. P2C did not implement proof generation, did not
+  weaken Lean checking, did not make public `/formalize` latency a solved
+  problem, and did not change the human-review trusted write boundary.
 - P2D.1 async formalize queue MVP is implemented. `POST /formalize` now creates
   and persists a task with `PENDING`, enqueues it in a bounded in-process queue,
   and returns the normal task-shaped payload quickly. A background worker marks
@@ -390,7 +412,9 @@
   import suggestions into generated candidates, and P2C.7 now has a partial
   direct-checker result showing large speedups for `init_true` and
   `nat_arithmetic`, but not yet for heavier `Finset` or fallback-probe cases.
-  Neither phase enables the experimental strategy by default.
+  P2C.9 adds an offline benchmark-report decision gate, but it also does not
+  enable the experimental strategy by default. Any opt-in remains an explicit
+  operator decision with rollback to `mathlib`.
 - API `/formalize` execution is now async by default through the P2D.1
   in-process queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
@@ -458,15 +482,15 @@
   burst abuse. P2D.1 makes exact `POST /formalize` a fast enqueue route while
   keeping rate limiting and queue capacity guards; `GET /formalize/{task_id}`
   remains the read/polling route.
-- Current latency conclusion: public Lean-backed requests can take 5-7 minutes
-  on the verified small VPS because Lean/Mathlib runtime dominates. Short-term
-  acceptable MVP behavior is that the public site works but Lean-backed request
-  latency is several minutes. P2C design recommends keeping the subprocess
-  checker as default/rollback, then testing a long-lived Lean checker
-  worker/service with bounded queue, strict timeout, fresh per-candidate
-  context, and unchanged Lean hard gates. P2D async queue and frontend polling
-  do not make Lean faster; they are verified API/UX availability fixes so long
-  formalization work does not block public health and polling routes. P2C.5
+- Current latency conclusion: public Lean-backed requests can take about 8-9
+  minutes end to end on the verified small VPS because Lean/Mathlib runtime
+  dominates. Short-term acceptable MVP behavior is that the public site works
+  but Lean-backed request latency is several minutes. P2C design keeps the
+  subprocess checker and full Mathlib import strategy as default/rollback,
+  with worker/service and narrow-import experiments gated by direct-checker
+  evidence. P2D async queue and frontend polling do not make Lean faster; they
+  are verified API/UX availability fixes so long formalization work does not
+  block public health and polling routes. P2C.5
   verified that narrow imports can make a trivial direct checker case much
   faster, but it is not yet a production `/formalize` latency fix. P2C.6 has
   connected safe import suggestions to the candidate path. P2C.7 now has a
@@ -474,14 +498,21 @@
   `nat_arithmetic`, but heavier `Finset`/fallback probe cases did not complete
   in that result. P2C.8 hardens the benchmark helper with safe default light
   cases, explicit heavy/all selection, progress output, and partial reports.
-  The next latency decision is P2C.9: use representative benchmark results to
-  decide whether specific low-risk domains or cases may opt in to narrow
-  imports in production. A future production opt-in should be considered only
-  if fuller direct checker results show stable `PASS_WITH_SORRY`, low fallback
-  frequency, and a significant speedup on realistic candidates, still with no
-  live provider and no public `/formalize` benchmark confusion. Native warm
-  Lean worker/service work remains a later option if narrow imports do not
-  deliver enough latency improvement.
+  P2C.9 adds an offline decision gate over benchmark JSON reports so any
+  possible low-risk narrow-import opt-in is based on completed direct-checker
+  evidence rather than public `/formalize` assumptions. A future production
+  opt-in should be considered only if the gate reports stable
+  `PASS_WITH_SORRY`, no generated fallback, no failures, low operational risk,
+  and a significant speedup on realistic candidates, followed by explicit
+  human/operator approval and rollback testing. Native warm Lean
+  worker/service work remains a later option if narrow imports do not deliver
+  enough latency improvement.
+- Recommended next implementation phase after P2C closeout is P3A:
+  Mathlib-grounded semantic validation / lightweight AriaScorer. P3A should
+  improve semantic validation quality by grounding generated theorem
+  statements in actual Mathlib declarations, definitions, types, and docs
+  before critic scoring. P3A does not generate proofs, does not add broad
+  multi-round repair loops, and does not automatically write trusted data.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -493,16 +524,13 @@
 
 ## Deferred
 
-- P2C.9 low-risk narrow-import production opt-in decision gate. Use
-  representative direct checker results, not public `/formalize` assumptions,
-  to decide whether any specific low-risk domains or case shapes should use
-  the experimental narrow-import strategy in production. Keep
-  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` as the default unless the decision
-  gate proves stable `PASS_WITH_SORRY`, low fallback, reproducible speedup,
-  and rollback. Do not expand this into live provider tests, public
-  `/formalize` calls, proof generation, automatic new definitions, or broad
-  multi-round repair loops.
-- Native warm Lean worker/service work after the P2C.9 decision gate if narrow
+- Limited production opt-in for `generated_with_mathlib_fallback`, if ever,
+  remains deferred until an operator runs representative direct-checker
+  benchmarks, analyzes the JSON reports with the P2C.9 offline decision gate,
+  explicitly approves the limited scope, verifies rollback, and accepts that
+  this is not public `/formalize` latency evidence or semantic correctness
+  proof. Default production stays `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+- Native warm Lean worker/service work after P2C closeout if narrow
   imports are not enough: prove a real warm Lean/Mathlib runtime behind the
   existing worker/backend flag, with parity, isolation, timeout, memory-bound,
   non-live direct checker smoke/benchmark, and rollback tests before any
@@ -515,7 +543,11 @@
   Lean/Mathlib terms from generated theorem statements, retrieve their actual
   Mathlib definitions/types/docs, feed that grounded context into the semantic
   critic, and detect hidden assumptions, type/term mismatches, parameter
-  mistakes, or misleading compile-pass statements.
+  mistakes, or misleading compile-pass statements. P3A may use ARIA-style
+  statement auto-formalization ideas from arXiv 2510.04520, but only for the
+  current theorem-statement + `by sorry` + validation/human-review route. It
+  does not add proof generation, broad multi-round repair loops, or automatic
+  trusted writes.
 - P3B concept/dependency graph diagnostics inspired by ARIA-style decomposition.
 - P3C benchmark final semantic accuracy labels after grounded validation is in
   place.

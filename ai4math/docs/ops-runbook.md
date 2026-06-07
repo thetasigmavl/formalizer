@@ -91,16 +91,14 @@ P2B profiling conclusion:
 - Docker stats during profiling showed memory around 1.5G-2.6G out of
   3.824GiB and active CPU during Lean work.
 
-Conclusion: the 5-7 minute public `/formalize` latency is dominated by
-Lean/Mathlib runtime cost, specifically per-request Lean process startup plus
+Conclusion: public Lean-backed `/formalize` requests can still take about
+8-9 minutes end to end on the verified small VPS, dominated by Lean/Mathlib
+runtime cost, specifically per-request Lean process startup plus
 `import Mathlib` loading/checking. It is not primarily DNS, HTTPS, Nginx,
 frontend, LLM provider, product key, or missing Mathlib cache. Keep-warm or
 preheat alone is unlikely to reduce latency to seconds because repeated warm
-runs still took several minutes. Short-term MVP behavior is acceptable if the
-public site works while Lean-backed requests take several minutes. The next
-technical direction is P2C Lean checker runtime architecture, likely a
-long-lived Lean checker worker/server or similar runtime design, while
-preserving Lean hard gates.
+runs still took several minutes. P2D async queue/polling fixes long-request
+and browser UX risk, but does not reduce the 400-500s Lean check cost.
 
 P2C operational design is documented in `docs/lean-runtime-architecture.md`.
 Until implemented and proven, keep the subprocess checker as the production
@@ -111,9 +109,10 @@ Do not use routine health checks or cron to call `/formalize`; direct checker
 smoke for a future worker must be operator-approved and must not run live
 OpenAI or Loogle requests.
 
-P2C.5/P2C.7/P2C.8 provide an operator-run direct checker benchmark for the
-experimental import strategy. It is not a health check, cron job, public
-`/formalize` smoke, or production-default change.
+P2C.5 through P2C.9 provide an operator-run direct checker benchmark and
+offline decision flow for the experimental import strategy. This is not a
+health check, cron job, public `/formalize` smoke, or production-default
+change.
 `deploy/benchmark_lean_import_strategy.example.sh` is a host-side wrapper that
 must be run from the VPS repository root; it is not copied into the API Docker
 image. Run it only during an operator-approved latency investigation:
@@ -201,14 +200,45 @@ fallback_required
 not_ready
 ```
 
-Only stable `PASS_WITH_SORRY`, low fallback frequency, and a significant
-direct-checker speedup on realistic cases should justify any later limited
-opt-in. If the experimental strategy fails, times out, falls back frequently,
-or does not show a clear direct-checker latency benefit, keep:
+Analyze the benchmark JSON with the P2C.9 offline decision gate:
+
+```bash
+python -m app.lean.import_strategy_decision \
+  /data/p2c8-lean-import-strategy.json \
+  --output /data/p2c9-import-strategy-decision.json
+```
+
+The decision gate reads benchmark reports only. It does not run Lean, call
+LLM providers, call Loogle, call `/formalize`, judge semantic equivalence, or
+write trusted data. Only completed reports with paired `mathlib` and
+`generated_with_mathlib_fallback` results, stable `PASS_WITH_SORRY`, no
+generated fallback, no Lean failures, and a significant direct-checker speedup
+on eligible case groups can become `limited_opt_in_candidate`.
+
+Only a favorable P2C.9 decision plus explicit human/operator approval should
+justify considering a limited VPS opt-in. If the experimental strategy fails,
+times out, falls back frequently, has a nonzero exit or worker crash, or does
+not show a clear direct-checker latency benefit, keep:
 
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
+
+If an approved limited experiment is enabled:
+
+```text
+AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback
+```
+
+Rollback is one environment change plus Compose restart:
+
+```text
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+docker compose --env-file .env.production -f docker-compose.example.yml restart ai4math-api
+```
+
+Do not describe benchmark or decision-gate output as proof generation,
+semantic correctness proof, or public `/formalize` latency evidence.
 
 First verified P2C.5 VPS result:
 
@@ -261,10 +291,10 @@ This result shows simple Nat/Init theorem statements can drop from roughly
 safe generated imports. It is not public `/formalize` end-to-end evidence.
 `finset_odd_sum`, `generated_import_fallback_probe`, and other heavier or
 closer-to-real cases did not complete in this result, so do not claim all
-common formalize requests speed up. P2C.8 is now implemented; the next
-recommended P2C step is P2C.9, using representative direct checker benchmark
-results to decide whether any low-risk domain/case shape may opt in to narrow
-imports in production.
+common formalize requests speed up. P2C.9 is now implemented as the offline
+decision gate over direct-checker benchmark JSON reports. P2C.10 closes this
+runtime/import-strategy phase; the recommended next phase is P3A
+Mathlib-grounded semantic validation.
 
 ## P1A Ingress Verification
 

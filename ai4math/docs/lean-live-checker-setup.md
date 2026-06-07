@@ -268,11 +268,21 @@ arithmetic, List/function statements, fallback probes, and invalid generated
 module probes. Run it only as a direct checker benchmark; do not benchmark it
 by calling live provider paths or public `/formalize`.
 
-The P2C.7 report is a decision aid, not a production switch. Consider later
-limited opt-in only if realistic cases show stable `PASS_WITH_SORRY`, low
-fallback frequency, and a significant direct-checker speedup. Any `TIMEOUT`,
-`SYNTAX_ERROR`, import/type error, nonzero Lean exit, `OTHER_ERROR`, or worker
-crash remains a failure. Production default and rollback remain:
+P2C.9 adds the offline decision gate over P2C benchmark JSON reports:
+
+```bash
+python -m app.lean.import_strategy_decision \
+  /data/p2c8-lean-import-strategy.json \
+  --output /data/p2c9-import-strategy-decision.json
+```
+
+The report is a decision aid, not a production switch. Consider a limited
+opt-in only if realistic cases show stable `PASS_WITH_SORRY`, no generated
+fallback, no failures, low operational risk, and a significant direct-checker
+speedup, and only after explicit human/operator approval. Any `TIMEOUT`,
+`SYNTAX_ERROR`, import/type error, nonzero Lean exit, `OTHER_ERROR`, fallback
+failure, or worker crash remains a failure. Production default and rollback
+remain:
 
 ```dotenv
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib

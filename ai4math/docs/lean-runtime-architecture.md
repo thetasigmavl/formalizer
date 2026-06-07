@@ -49,6 +49,13 @@ cases, and writes partial reports on exceptions or interruption when possible.
 This improves operator safety for measurement only; production still defaults
 to `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
 
+P2C.9 adds an offline decision gate over benchmark JSON reports. It does not
+run Lean, call live providers, call Loogle, call `/formalize`, judge semantic
+equivalence, or write trusted data. P2C.10 closes the runtime/import-strategy
+phase with the conservative production default unchanged:
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. The recommended next implementation
+phase is P3A Mathlib-grounded semantic validation.
+
 P2D.1 adds an API-level in-process formalize queue so `POST /formalize`
 returns quickly and a background worker runs the existing pipeline. This
 changes request scheduling only: the default Lean checker backend is still
@@ -565,10 +572,10 @@ and does not solve latency because it still shells out per request.
 Completed as a feasibility audit and non-live harness, not as a native warm
 worker implementation. The conclusion is blocked for now: wrapping
 `lake env lean` in a Python JSON-lines worker cannot reduce the measured
-5-8 minute Lean/Mathlib cost because it still starts Lean and imports Mathlib
-for each request. A safe latency claim requires a native warm worker/server,
-Lean LSP/REPL adapter, or separate checker service that proves import reuse and
-fresh candidate isolation.
+400-500 second Lean/Mathlib check cost because it still starts Lean and
+imports Mathlib for each request. A safe latency claim requires a native warm
+worker/server, Lean LSP/REPL adapter, or separate checker service that proves
+import reuse and fresh candidate isolation.
 
 Current non-live tests do not require live OpenAI, Loogle, public
 `/formalize`, or real Mathlib startup. They cover:
@@ -814,10 +821,36 @@ production on:
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
-P2C.9 is the next decision gate: use representative direct checker results to
-decide whether any low-risk domain/case shape may opt in to narrow imports in
-production. It must not treat direct checker results as public `/formalize`
-latency evidence.
+P2C.9 is implemented as an offline decision gate:
+
+```bash
+python -m app.lean.import_strategy_decision \
+  /data/p2c8-lean-import-strategy.json \
+  --output /data/p2c9-import-strategy-decision.json
+```
+
+It reads one or more direct-checker benchmark JSON reports and emits a
+conservative operator-facing decision. It does not run Lean, call live
+providers, call Loogle, call public `/formalize`, judge semantic equivalence,
+or write trusted data. A case is eligible only when the report is completed,
+both `mathlib` and `generated_with_mathlib_fallback` results are present,
+both strategies reliably return `PASS_WITH_SORRY`, the generated strategy
+does not use full Mathlib fallback, no `TIMEOUT`, `SYNTAX_ERROR`, nonzero exit,
+`OTHER_ERROR`, or worker crash appears, and the direct-checker speedup clears
+the configured threshold on an eligible case group. Heavy/fallback/not-ready
+cases are not automatic opt-ins.
+
+If the decision report is not `limited_opt_in_candidate`, keep production on:
+
+```text
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+```
+
+If the decision report is favorable, it is still only evidence for a
+human/operator decision. A production experiment requires explicit approval,
+a limited scope, and rollback readiness. It must not be described as proof
+generation, a semantic correctness proof, or public `/formalize` latency
+evidence.
 
 ### P2C.6 Prompt/Candidate Import Support
 
@@ -844,12 +877,11 @@ In the opt-in `generated_with_mathlib_fallback` mode, generated-import
 crashes still do not pass by themselves; they trigger the full Mathlib
 fallback and remain failures if fallback fails.
 
-P2C.6/P2C.7/P2C.8 stay scoped to import strategy support and measurement. They
-do not add proof generation, automatic new definitions, or broad multi-round
-repair loops, and they do not weaken the human-review trusted write boundary.
-The next step is P2C.9: use representative direct checker evidence, still with
-no live provider and no public `/formalize`, before considering any limited
-production opt-in.
+P2C.6/P2C.7/P2C.8/P2C.9 stay scoped to import strategy support, measurement,
+and offline decision support. They do not add proof generation, automatic new
+definitions, or broad multi-round repair loops, and they do not weaken the
+human-review trusted write boundary. P2C.10 closes out this phase with
+production still defaulting to `mathlib`.
 
 ### Production Enablement After P2C.9
 
