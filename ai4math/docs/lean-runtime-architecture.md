@@ -598,7 +598,7 @@ This does not guarantee lower latency. It can only help when a candidate's
 safe narrow imports avoid enough of full Mathlib startup/import work, and that
 must be measured on the target VPS.
 
-P2C.5 benchmark should run only operator-approved, non-provider Lean checks:
+P2C.5 benchmark scope is only operator-approved, non-provider Lean checks:
 
 1. deploy or run with `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` as baseline
 2. run direct controlled checker snippets, not live provider calls and not
@@ -643,6 +643,47 @@ The JSON report records `LeanCheckResult` classifications, elapsed seconds,
 commands, stderr/stdout tails, import attempts, and whether full Mathlib
 fallback was used.
 
+First verified VPS result:
+
+```text
+output_path: /data/p2c5-lean-import-strategy-20260607T052535Z.json
+case: init_true
+repeats: 1
+timeout_seconds: 900
+total_runs: 2
+passed_runs: 2
+fallback_runs: 0
+
+generated_with_mathlib_fallback:
+  runs: 1
+  passed: 1
+  fallback: 0
+  avg_seconds: 9.966
+  statuses: PASS_WITH_SORRY
+
+mathlib:
+  runs: 1
+  passed: 1
+  fallback: 0
+  avg_seconds: 440.143
+  statuses: PASS_WITH_SORRY
+```
+
+Conclusion: for an `Init`-level theorem statement that does not need Mathlib,
+`generated_with_mathlib_fallback` can reduce direct Lean checker latency from
+about 440 seconds to about 10 seconds while both strategies still return
+`PASS_WITH_SORRY` and no fallback is used. This is promising, but still
+experimental. It is a direct checker benchmark only, not a public `/formalize`
+latency result: real LLM-generated candidates may still include
+`import Mathlib`, and semantic validation plus human review remain separate
+pipeline stages.
+
+The production default and rollback remain:
+
+```text
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+```
+
 The helper must not be used as cron or routine uptime monitoring. It does not
 call `/formalize`, LLM providers, Loogle, review endpoints, or trusted-data
 write paths. It measures checker runtime only; it does not validate semantic
@@ -664,7 +705,20 @@ on:
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
-### Production Enablement After P2C.5
+### P2C.6 Prompt/Candidate Import Support
+
+Planned next step: make the formalizer prompt or candidate path support safe
+narrow imports more reliably while preserving the full Mathlib fallback and
+all Lean hard gates. Then benchmark closer-to-real direct checker cases such
+as `finset_odd_sum` before considering any production-default change.
+
+P2C.6 must stay scoped to import strategy support and measurement. It must not
+add proof generation, automatic new definitions, or broad multi-round repair
+loops. `TIMEOUT`, `SYNTAX_ERROR`, import/type errors, nonzero exits, and worker
+crashes remain failures; fallback means one additional full Mathlib check, not
+a way to turn a failed check into a pass.
+
+### Production Enablement After P2C.6
 
 Enable any faster checker/import mode in production only after:
 

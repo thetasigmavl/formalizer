@@ -75,10 +75,15 @@ persistence ~= 0ms
 This confirms the async queue and polling fix the long-request browser UX and
 504 risk. It does not solve Lean latency: the remaining bottleneck is still
 per-request Lean/Mathlib runtime, specifically Lean check taking about 490
-seconds. The next latency decision is the P2C.5 operator-approved direct
-checker benchmark for the experimental generated-import strategy, before any
-production-default change. Native warm Lean worker/server work remains later
-if narrow imports do not reduce direct checker latency enough.
+seconds. P2C.5 has now verified a direct checker-only narrow-import result for
+`case=init_true`: `generated_with_mathlib_fallback` returned
+`PASS_WITH_SORRY` in `9.966s`, while `mathlib` returned `PASS_WITH_SORRY` in
+`440.143s`, with `fallback_runs=0`. This shows narrow imports are promising,
+but it is not a public `/formalize` latency result. Production should remain
+on `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. The next latency phase is P2C.6:
+prompt/candidate import support plus closer-to-real direct checker benchmarks
+such as `finset_odd_sum`. Native warm Lean worker/server work remains later if
+narrow imports do not reduce direct checker latency enough.
 
 This does not expand scope. The system generates theorem statements with
 `by sorry`; it does not generate proofs. Lean `TIMEOUT`, `SYNTAX_ERROR`, and
@@ -380,6 +385,11 @@ with `generated_with_mathlib_fallback` through controlled theorem-statement
 snippets only. It does not call `/formalize`, LLM providers, Loogle, review
 endpoints, or trusted-data write paths.
 
+`deploy/benchmark_lean_import_strategy.example.sh` is a host-side wrapper that
+must be run from the VPS repository root. It is not copied into the API Docker
+image; the wrapper starts the API container and runs
+`python -m app.lean.direct_benchmark` inside that container.
+
 Run it only for an operator-approved latency investigation:
 
 ```bash
@@ -396,8 +406,18 @@ bash deploy/benchmark_lean_import_strategy.example.sh
 ```
 
 The report records Lean classifications, elapsed seconds, import attempts, and
-fallback frequency. If it does not show a clear direct-checker latency benefit,
-keep production on:
+fallback frequency. The first verified VPS result used
+`AI4MATH_P2C5_CASES=init_true`, `AI4MATH_P2C5_REPEATS=1`, and
+`AI4MATH_P2C5_LEAN_TIMEOUT_SECONDS=900`; output was written to
+`/data/p2c5-lean-import-strategy-20260607T052535Z.json`. It recorded
+`total_runs=2`, `passed_runs=2`, `fallback_runs=0`, with
+`generated_with_mathlib_fallback` averaging `9.966s` and `mathlib` averaging
+`440.143s`; both returned `PASS_WITH_SORRY`.
+
+This result is direct checker-only. It does not prove public `/formalize` is
+now fast, because real generated candidates may still contain `import Mathlib`.
+If a benchmark does not show a clear direct-checker latency benefit while
+preserving failure semantics, keep production on:
 
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib

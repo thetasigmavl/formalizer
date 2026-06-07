@@ -232,8 +232,8 @@ LSP/REPL-style adapter, or separate checker service that can reuse a loaded
 Mathlib environment while preserving fresh per-candidate isolation, diagnostic
 parity, timeout cancellation, crash restart, and memory bounds. The
 `app.lean.warm_worker_feasibility` harness records those proof points without
-running Lean. P2C.4/P2C.5 should be operator-approved, non-live checker
-experiments before any production worker/service enablement.
+running Lean. P2C.4/P2C.5 are operator-approved, non-live checker experiments
+before any production worker/service enablement.
 
 P2C.4 adds an experimental narrow-import strategy with full Mathlib fallback.
 The default production behavior remains:
@@ -252,10 +252,16 @@ In that mode the checker first tries safe generated top-level imports under
 `Mathlib`, `Std`, or `Init`. If that attempt does not return
 `PASS_WITH_SORRY`, or if generated imports are unsafe or missing, the checker
 uses the full `import Mathlib` fallback and returns the fallback result. This
-does not weaken the Lean gate and is not a guaranteed latency fix; it needs an
-operator-approved direct checker benchmark on the VPS before any production
-default change. Do not benchmark it by calling live provider paths or public
-`/formalize`.
+does not weaken the Lean gate and is not a guaranteed production latency fix.
+The first P2C.5 VPS direct checker benchmark verified the minimal
+`init_true` case only: `generated_with_mathlib_fallback` returned
+`PASS_WITH_SORRY` in `9.966s`, while `mathlib` returned `PASS_WITH_SORRY` in
+`440.143s`, with `fallback_runs=0`. This is promising for direct checker
+latency, but it does not prove public `/formalize` is faster because real
+generated candidates may still include `import Mathlib`. Production remains on
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; P2C.6 should add prompt/candidate
+import support and benchmark closer-to-real cases such as `finset_odd_sum`.
+Do not benchmark it by calling live provider paths or public `/formalize`.
 
 Any future worker must preserve the same result semantics: only
 `PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`, import errors, unknown

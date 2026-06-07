@@ -113,8 +113,10 @@ OpenAI or Loogle requests.
 
 P2C.5 adds an operator-run direct checker benchmark for the experimental import
 strategy. It is not a health check, cron job, public `/formalize` smoke, or
-production-default change. Run it only during an operator-approved latency
-investigation:
+production-default change. `deploy/benchmark_lean_import_strategy.example.sh`
+is a host-side wrapper that must be run from the VPS repository root; it is not
+copied into the API Docker image. Run it only during an operator-approved
+latency investigation:
 
 ```bash
 cd /opt/ai4math/app/ai4math
@@ -132,6 +134,28 @@ a clear direct-checker latency benefit, keep:
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
+
+First verified P2C.5 VPS result:
+
+```text
+output_path: /data/p2c5-lean-import-strategy-20260607T052535Z.json
+case: init_true
+repeats: 1
+timeout_seconds: 900
+total_runs: 2
+passed_runs: 2
+fallback_runs: 0
+generated_with_mathlib_fallback: PASS_WITH_SORRY, avg_seconds=9.966
+mathlib: PASS_WITH_SORRY, avg_seconds=440.143
+```
+
+This proves the narrow-import strategy is promising for direct checker latency
+on simple statements that do not need Mathlib. It does not prove public
+`/formalize` is now fast because real LLM-generated candidates may still
+include `import Mathlib`. Keep production default and rollback on
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. Next phase: P2C.6 prompt/candidate
+import support plus closer-to-real direct checker benchmarks such as
+`finset_odd_sum`, with full Mathlib fallback and unchanged failure semantics.
 
 ## P1A Ingress Verification
 

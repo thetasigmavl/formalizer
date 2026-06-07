@@ -228,17 +228,22 @@
   `SYNTAX_ERROR`, nonzero exits, `OTHER_ERROR`, and worker crashes remain
   failures. This is not a guaranteed latency fix until an operator-approved
   VPS/direct-check benchmark proves it for real candidates.
-- P2C.5 operator-run direct checker benchmark helper is implemented for the
-  experimental generated-import strategy. `app.lean.direct_benchmark` and
-  `deploy/benchmark_lean_import_strategy.example.sh` compare the default
-  `mathlib` strategy against `generated_with_mathlib_fallback` through
-  controlled theorem-statement snippets only, reporting Lean classifications,
-  elapsed seconds, import attempts, and fallback frequency. The helper does
-  not call `/formalize`, LLM providers, Loogle, review endpoints, or trusted
-  write paths. No VPS timing result or production-default change is claimed
-  here; production should remain on `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`
-  unless operator-owned direct benchmarks show a clear benefit with unchanged
-  failure semantics and tested rollback.
+- P2C.5 operator-run direct checker benchmark is completed/verified with the
+  first VPS result for the experimental generated-import strategy. The run was
+  direct Lean checker only: no `/formalize`, LLM provider, Loogle, review
+  endpoint, or trusted-data write path was called. Config:
+  `case=init_true`, `repeats=1`, `timeout_seconds=900`, output
+  `/data/p2c5-lean-import-strategy-20260607T052535Z.json`. Metrics:
+  `total_runs=2`, `passed_runs=2`, `fallback_runs=0`. The
+  `generated_with_mathlib_fallback` run returned `PASS_WITH_SORRY` in
+  `9.966s` with `fallback=0`; the `mathlib` run returned `PASS_WITH_SORRY` in
+  `440.143s` with `fallback=0`. Conclusion: for an `Init`-level theorem that
+  does not need Mathlib, the narrow generated-import fast path can reduce
+  direct Lean check latency from about 440s to about 10s. This proves narrow
+  imports are a promising Lean latency optimization direction, but it does not
+  prove public `/formalize` is faster because real LLM candidates may still
+  contain `import Mathlib`. Production remains on
+  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
 - P2D.1 async formalize queue MVP is implemented. `POST /formalize` now creates
   and persists a task with `PENDING`, enqueues it in a bounded in-process queue,
   and returns the normal task-shaped payload quickly. A background worker marks
@@ -300,8 +305,10 @@
   and makes no Lean latency improvement claim.
 - Lean import strategy selection is also conservative:
   `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` is the default and rollback value.
-  `generated_with_mathlib_fallback` is experimental and must be benchmarked
-  with direct checker smoke before any production-default change.
+  `generated_with_mathlib_fallback` is still experimental. The first P2C.5 VPS
+  direct checker benchmark verified a large improvement only for the
+  `init_true` case, not for public `/formalize` latency or production-shaped
+  generated candidates.
 - API `/formalize` execution is now async by default through the P2D.1
   in-process queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
@@ -377,13 +384,14 @@
   worker/service with bounded queue, strict timeout, fresh per-candidate
   context, and unchanged Lean hard gates. P2D async queue and frontend polling
   do not make Lean faster; they are verified API/UX availability fixes so long
-  formalization work does not block public health and polling routes. The
-  current next latency phase is P2C.5: operator-approved VPS direct checker
-  benchmark of `generated_with_mathlib_fallback` on representative candidates,
-  no live provider and no public `/formalize`, followed by a production
-  decision only if fallback behavior, failure semantics, and rollback are
-  proven. Native warm Lean worker/service work remains a later option if narrow
-  imports do not deliver enough latency improvement.
+  formalization work does not block public health and polling routes. P2C.5
+  verified that narrow imports can make a trivial direct checker case much
+  faster, but it is not yet a production `/formalize` latency fix. The current
+  next latency phase is P2C.6: tune the formalizer/prompt or candidate path to
+  support safe narrow imports while preserving full Mathlib fallback, then
+  benchmark closer-to-real direct checker cases such as `finset_odd_sum`.
+  Native warm Lean worker/service work remains a later option if narrow imports
+  do not deliver enough latency improvement.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -395,12 +403,13 @@
 
 ## Deferred
 
-- Operator-owned P2C.5 VPS/direct checker benchmark results and production
-  decision. Run the implemented helper on the VPS, compare
-  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` against
-  `generated_with_mathlib_fallback` on representative direct checker snippets,
-  with no live provider and no public `/formalize`.
-- Native warm Lean worker/service work after P2C.5 if narrow imports are not
+- P2C.6 prompt/candidate import strategy support and closer-to-real benchmark
+  cases. Keep full Mathlib fallback and all hard gates unchanged, encourage or
+  carry safe narrow imports where appropriate, and benchmark cases such as
+  `finset_odd_sum` before any production-default change. Do not expand this
+  into proof generation, automatic new definitions, or broad multi-round
+  repair loops.
+- Native warm Lean worker/service work after P2C.6 if narrow imports are not
   enough: prove a real warm Lean/Mathlib runtime behind the existing
   worker/backend flag, with parity, isolation, timeout, memory-bound, non-live
   direct checker smoke/benchmark, and rollback tests before any production
