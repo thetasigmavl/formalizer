@@ -232,8 +232,8 @@ LSP/REPL-style adapter, or separate checker service that can reuse a loaded
 Mathlib environment while preserving fresh per-candidate isolation, diagnostic
 parity, timeout cancellation, crash restart, and memory bounds. The
 `app.lean.warm_worker_feasibility` harness records those proof points without
-running Lean. P2C.4/P2C.5 are operator-approved, non-live checker experiments
-before any production worker/service enablement.
+running Lean. P2C.4/P2C.5/P2C.7 are operator-approved, non-live checker
+experiments before any production worker/service enablement.
 
 P2C.4 adds an experimental narrow-import strategy with full Mathlib fallback.
 The default production behavior remains:
@@ -262,9 +262,21 @@ generated candidates may still include `import Mathlib`. Production remains on
 `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. P2C.6 connects prompt/candidate
 import suggestions to the existing safe checker path, but it still does not
 enable the experimental strategy by default or prove public `/formalize`
-latency. The next step is a VPS direct checker benchmark on closer-to-real
-cases such as `finset_odd_sum`. Do not benchmark it by calling live provider
-paths or public `/formalize`.
+latency. P2C.7 adds a closer-to-real direct checker benchmark corpus and
+decision summary for Nat arithmetic, `Finset.range` finite sums, Int
+arithmetic, List/function statements, fallback probes, and invalid generated
+module probes. Run it only as a direct checker benchmark; do not benchmark it
+by calling live provider paths or public `/formalize`.
+
+The P2C.7 report is a decision aid, not a production switch. Consider later
+limited opt-in only if realistic cases show stable `PASS_WITH_SORRY`, low
+fallback frequency, and a significant direct-checker speedup. Any `TIMEOUT`,
+`SYNTAX_ERROR`, import/type error, nonzero Lean exit, `OTHER_ERROR`, or worker
+crash remains a failure. Production default and rollback remain:
+
+```dotenv
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+```
 
 Any future worker must preserve the same result semantics: only
 `PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`, import errors, unknown

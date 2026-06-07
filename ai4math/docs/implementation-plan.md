@@ -163,6 +163,16 @@ The recommended implementation is conservative:
    the production default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. Do
    not expand this phase into proof generation, automatic new definitions, or
    broad multi-round repair loops.
+7. P2C.7 extend the operator direct checker benchmark with a more realistic
+   theorem-statement corpus and a decision summary. Status: implemented. The
+   corpus includes Nat arithmetic, `Finset.range` finite sums, Int arithmetic,
+   List/function statements, an intentionally too-narrow generated import
+   probe, and a safe-looking invalid Mathlib module probe. Reports include
+   per-case/per-strategy pass/fail counts, average seconds, statuses,
+   fallback counts, and case decisions: `candidate_for_opt_in`,
+   `fallback_required`, or `not_ready`. This remains direct checker only; it
+   does not call live providers, Loogle, review endpoints, trusted writes, or
+   public `/formalize`, and it is not a live `/formalize` latency result.
 
 The preferred production target is a separate Lean checker service/container
 with a bounded queue and a long-lived warm Lean runtime inside it, if a local
@@ -194,9 +204,11 @@ Mathlib check. Rollback is:
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
-The next latency decision after P2C.6 is an operator-owned VPS direct checker
-benchmark on cases closer to real formalization output, such as
-`finset_odd_sum`, with no live provider and no public `/formalize`.
+The next latency decision after P2C.7 is an operator-owned VPS run of the
+realistic direct checker benchmark and a decision review. Only stable
+`PASS_WITH_SORRY`, low fallback frequency, and a significant speedup on
+realistic candidates should justify a later limited opt-in. The benchmark
+must still not be confused with live public `/formalize` latency.
 Native warm Lean worker, Lean LSP/REPL adapter, or separate checker service
 work remains available later if imports are not enough.
 
@@ -246,8 +258,10 @@ UX and public 504 risk. It does not reduce Lean/Mathlib runtime cost. P2C.5
 has now verified a narrow-import direct checker improvement for the trivial
 `init_true` case only. P2C.6 connects safe import suggestions to candidate
 generation and the existing checker path, but still does not claim public
-`/formalize` latency improvement. The next latency phase is a closer-to-real
-VPS direct checker benchmark before any production-default change.
+`/formalize` latency improvement. P2C.7 adds the closer-to-real direct
+checker benchmark corpus and decision summary before any production-default
+change. The next latency phase is an operator-run VPS benchmark and decision
+review, not a live provider or public `/formalize` benchmark.
 
 ### P2D.1 Implementation Surface
 

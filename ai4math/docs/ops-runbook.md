@@ -111,12 +111,12 @@ Do not use routine health checks or cron to call `/formalize`; direct checker
 smoke for a future worker must be operator-approved and must not run live
 OpenAI or Loogle requests.
 
-P2C.5 adds an operator-run direct checker benchmark for the experimental import
-strategy. It is not a health check, cron job, public `/formalize` smoke, or
-production-default change. `deploy/benchmark_lean_import_strategy.example.sh`
-is a host-side wrapper that must be run from the VPS repository root; it is not
-copied into the API Docker image. Run it only during an operator-approved
-latency investigation:
+P2C.5/P2C.7 provide an operator-run direct checker benchmark for the
+experimental import strategy. It is not a health check, cron job, public
+`/formalize` smoke, or production-default change.
+`deploy/benchmark_lean_import_strategy.example.sh` is a host-side wrapper that
+must be run from the VPS repository root; it is not copied into the API Docker
+image. Run it only during an operator-approved latency investigation:
 
 ```bash
 cd /opt/ai4math/app/ai4math
@@ -126,10 +126,43 @@ bash deploy/benchmark_lean_import_strategy.example.sh
 The helper runs controlled theorem-statement snippets inside the API container
 against `/lean-project` and compares `mathlib` with
 `generated_with_mathlib_fallback`. It writes a JSON report under `/data` by
-default with classifications, elapsed seconds, import attempts, and fallback
-frequency. It does not call LLM providers, Loogle, `/formalize`, review
-endpoints, or trusted write paths. If the experimental strategy does not show
-a clear direct-checker latency benefit, keep:
+default with classifications, elapsed seconds, import attempts, fallback
+frequency, and P2C.7 decision summaries. It does not call LLM providers,
+Loogle, `/formalize`, review endpoints, or trusted write paths.
+
+List available cases without running Lean:
+
+```bash
+cd /opt/ai4math/app/ai4math
+bash deploy/benchmark_lean_import_strategy.example.sh --list-cases
+# or:
+AI4MATH_P2C5_LIST_CASES=1 \
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+Select a smaller subset with `AI4MATH_P2C5_CASES`, for example:
+
+```bash
+cd /opt/ai4math/app/ai4math
+AI4MATH_P2C5_CASES="init_true nat_arithmetic finset_odd_sum" \
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+The P2C.7 corpus is closer to real generated theorem statements: Nat
+arithmetic, `Finset.range` finite sums, Int arithmetic, List/function
+statements, a likely fallback probe, and a safe-looking invalid generated
+Mathlib module probe. The report classifies cases as:
+
+```text
+candidate_for_opt_in
+fallback_required
+not_ready
+```
+
+Only stable `PASS_WITH_SORRY`, low fallback frequency, and a significant
+direct-checker speedup on realistic cases should justify any later limited
+opt-in. If the experimental strategy fails, times out, falls back frequently,
+or does not show a clear direct-checker latency benefit, keep:
 
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
@@ -155,9 +188,11 @@ on simple statements that do not need Mathlib. It does not prove public
 include `import Mathlib`. Keep production default and rollback on
 `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. P2C.6 now connects
 prompt/candidate import suggestions to the existing safe checker path without
-changing that default. Next phase: closer-to-real VPS direct checker
-benchmarks such as `finset_odd_sum`, with full Mathlib fallback and unchanged
-failure semantics.
+changing that default. P2C.7 adds the closer-to-real direct checker corpus and
+decision report, still with full Mathlib fallback and unchanged failure
+semantics. Do not treat direct checker benchmark output as live public
+`/formalize` latency unless a separate live benchmark is explicitly run and
+approved.
 
 ## P1A Ingress Verification
 

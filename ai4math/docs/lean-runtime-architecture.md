@@ -641,12 +641,39 @@ mathlib
 generated_with_mathlib_fallback
 ```
 
-The benchmark cases are controlled theorem-statement snippets with `by sorry`.
-They include a minimal `Init` import case, a narrow `Mathlib.Data.Nat.Basic`
-case, and a production-shaped finite-sum case with narrow generated imports.
+P2C.7 extends the benchmark cases while preserving the same direct-checker
+scope. The controlled theorem-statement snippets all use `by sorry` and now
+cover:
+
+- a minimal `Init` import case
+- narrow Nat arithmetic statements
+- a production-shaped `Finset.range` finite-sum statement
+- Int arithmetic
+- List and function statements
+- a safe but intentionally too-narrow generated import probe that may require
+  full Mathlib fallback
+- a safe-looking invalid Mathlib module probe that must not become a
+  generated-import pass
+
 The JSON report records candidate name, import strategy, `LeanCheckResult`
 classifications, elapsed seconds, commands, stderr/stdout tails, import
-attempts, and whether full Mathlib fallback was used.
+attempts, and whether full Mathlib fallback was used. P2C.7 also adds
+`summary.per_case_strategy` with passed count, failed count, average seconds,
+statuses, and fallback count, plus `summary.case_decisions` with these
+classifications:
+
+```text
+candidate_for_opt_in
+  generated_with_mathlib_fallback returned PASS_WITH_SORRY without fallback
+  and was faster than the Mathlib baseline
+
+fallback_required
+  the generated strategy succeeded only after full Mathlib fallback
+
+not_ready
+  generated strategy failed, timed out, had a syntax/import/type/nonzero/crash
+  style failure, lacks a reliable baseline, or was not faster
+```
 
 First verified VPS result:
 
@@ -698,13 +725,23 @@ Useful overrides:
 
 ```bash
 AI4MATH_P2C5_REPEATS=3 \
-AI4MATH_P2C5_CASES="init_true nat_identity finset_odd_sum" \
-AI4MATH_P2C5_OUTPUT_PATH=/data/p2c5-lean-import-strategy.json \
+AI4MATH_P2C5_CASES="init_true nat_identity finset_odd_sum int_arithmetic" \
+AI4MATH_P2C5_OUTPUT_PATH=/data/p2c7-lean-import-strategy.json \
 bash deploy/benchmark_lean_import_strategy.example.sh
 ```
 
-If the experimental strategy fails or falls back frequently, keep production
-on:
+To list available cases without running Lean:
+
+```bash
+bash deploy/benchmark_lean_import_strategy.example.sh --list-cases
+# or:
+AI4MATH_P2C5_LIST_CASES=1 \
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+If the experimental strategy fails, times out, falls back frequently, or does
+not show a clear direct-checker latency benefit on realistic candidates, keep
+production on:
 
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
@@ -735,19 +772,21 @@ In the opt-in `generated_with_mathlib_fallback` mode, generated-import
 crashes still do not pass by themselves; they trigger the full Mathlib
 fallback and remain failures if fallback fails.
 
-P2C.6 stays scoped to import strategy support and measurement. It does not add
-proof generation, automatic new definitions, or broad multi-round repair
-loops, and it does not weaken the human-review trusted write boundary. The
-next step is an operator-owned VPS direct checker benchmark on closer-to-real
-cases such as `finset_odd_sum`, still with no live provider and no public
+P2C.6/P2C.7 stay scoped to import strategy support and measurement. They do
+not add proof generation, automatic new definitions, or broad multi-round
+repair loops, and they do not weaken the human-review trusted write boundary.
+The next step is an operator-owned VPS run of the realistic direct checker
+benchmark and a decision review, still with no live provider and no public
 `/formalize`, before considering any production-default change.
 
-### Production Enablement After P2C.6
+### Production Enablement After P2C.7
 
 Enable any faster checker/import mode in production only after:
 
 - parity tests pass
-- VPS direct smoke shows a real latency improvement
+- VPS direct benchmark results show stable `PASS_WITH_SORRY`, low fallback
+  frequency, and a significant direct-checker latency improvement on realistic
+  candidates
 - memory growth is bounded or workers recycle predictably
 - timeout and crash handling are deterministic
 - rollback has been tested

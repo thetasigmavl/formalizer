@@ -82,10 +82,10 @@ seconds. P2C.5 has now verified a direct checker-only narrow-import result for
 but it is not a public `/formalize` latency result. Production should remain
 on `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. P2C.6 now connects
 prompt/candidate import suggestions to the existing safe checker path without
-changing that default. The next latency phase is a closer-to-real VPS direct
-checker benchmark, such as `finset_odd_sum`, before any production-default
-change. Native warm Lean worker/server work remains later if narrow imports do
-not reduce direct checker latency enough.
+changing that default. P2C.7 adds the closer-to-real direct checker corpus and
+decision report before any production-default change. Native warm Lean
+worker/server work remains later if narrow imports do not reduce direct
+checker latency enough.
 
 This does not expand scope. The system generates theorem statements with
 `by sorry`; it does not generate proofs. Lean `TIMEOUT`, `SYNTAX_ERROR`, and
@@ -381,9 +381,10 @@ until parity, timeout, memory, isolation, and rollback tests pass. If a future
 private Compose network, keep default concurrency at 1 on this small VPS until
 profiling supports more, and preserve the current fallback to subprocess mode.
 
-P2C.5 adds an operator-run direct checker benchmark for the experimental
-generated-import strategy. It compares `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`
-with `generated_with_mathlib_fallback` through controlled theorem-statement
+P2C.5/P2C.7 provide an operator-run direct checker benchmark for the
+experimental generated-import strategy. It compares
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` with
+`generated_with_mathlib_fallback` through controlled theorem-statement
 snippets only. It does not call `/formalize`, LLM providers, Loogle, review
 endpoints, or trusted-data write paths.
 
@@ -403,12 +404,33 @@ Optional overrides:
 
 ```bash
 AI4MATH_P2C5_REPEATS=3 \
-AI4MATH_P2C5_OUTPUT_PATH=/data/p2c5-lean-import-strategy.json \
+AI4MATH_P2C5_CASES="init_true nat_arithmetic finset_odd_sum" \
+AI4MATH_P2C5_OUTPUT_PATH=/data/p2c7-lean-import-strategy.json \
 bash deploy/benchmark_lean_import_strategy.example.sh
 ```
 
-The report records Lean classifications, elapsed seconds, import attempts, and
-fallback frequency. The first verified VPS result used
+List available cases without running Lean:
+
+```bash
+bash deploy/benchmark_lean_import_strategy.example.sh --list-cases
+# or:
+AI4MATH_P2C5_LIST_CASES=1 \
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+The P2C.7 corpus is closer to real generated theorem statements: Nat
+arithmetic, `Finset.range` finite sums, Int arithmetic, List/function
+statements, a likely fallback probe, and a safe-looking invalid generated
+Mathlib module probe. The report records Lean classifications, elapsed
+seconds, import attempts, fallback frequency, and case decisions:
+
+```text
+candidate_for_opt_in
+fallback_required
+not_ready
+```
+
+The first verified VPS result used
 `AI4MATH_P2C5_CASES=init_true`, `AI4MATH_P2C5_REPEATS=1`, and
 `AI4MATH_P2C5_LEAN_TIMEOUT_SECONDS=900`; output was written to
 `/data/p2c5-lean-import-strategy-20260607T052535Z.json`. It recorded
@@ -418,8 +440,11 @@ fallback frequency. The first verified VPS result used
 
 This result is direct checker-only. It does not prove public `/formalize` is
 now fast, because real generated candidates may still contain `import Mathlib`.
-If a benchmark does not show a clear direct-checker latency benefit while
-preserving failure semantics, keep production on:
+Only stable `PASS_WITH_SORRY`, low fallback frequency, and a significant
+direct-checker speedup on realistic cases should justify any later limited
+opt-in. If a benchmark times out, fails, falls back frequently, or does not
+show a clear direct-checker latency benefit while preserving failure
+semantics, keep production on:
 
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib

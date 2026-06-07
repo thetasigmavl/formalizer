@@ -73,6 +73,22 @@ class FakeLeanRunner:
                 stderr="Candidate.lean:1:0: error: unknown module prefix 'Std'",
             )
 
+        if (
+            "p2c7_invalid_import_module_fallback" in candidate
+            and candidate.startswith(
+                "import Mathlib.Ai4Math.GeneratedImportProbe.DoesNotExist"
+            )
+        ):
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr=(
+                    "Candidate.lean:1:0: error: unknown module prefix "
+                    "'Mathlib.Ai4Math.GeneratedImportProbe.DoesNotExist'"
+                ),
+            )
+
         if "generated_timeout_then_fallback" in candidate and candidate.startswith(
             "import Std"
         ):
@@ -331,6 +347,39 @@ theorem unsafe_import_string_fallback : True := by
         self.assertTrue(runner.candidates[0].startswith("import Mathlib\n"))
         self.assertNotIn("#eval", runner.candidates[0])
         self.assertNotIn("Std;", runner.candidates[0])
+
+    def test_invalid_safe_generated_import_uses_mathlib_fallback(self) -> None:
+        runner = FakeLeanRunner()
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            result = LeanChecker(
+                project_dir=project_dir,
+                runner=runner,
+                import_strategy="generated_with_mathlib_fallback",
+            ).check(
+                """\
+import Mathlib.Ai4Math.GeneratedImportProbe.DoesNotExist
+
+set_option autoImplicit false
+
+theorem p2c7_invalid_import_module_fallback (n : Nat) : n = n := by
+  sorry
+"""
+            )
+
+        self.assertTrue(result.passed)
+        self.assertTrue(result.import_fallback_used)
+        self.assertEqual(len(runner.calls), 2)
+        self.assertEqual(
+            result.import_attempts[0]["status"],
+            LeanCheckStatus.IMPORT_ERROR.value,
+        )
+        self.assertTrue(
+            runner.candidates[0].startswith(
+                "import Mathlib.Ai4Math.GeneratedImportProbe.DoesNotExist\n"
+            )
+        )
+        self.assertTrue(runner.candidates[1].startswith("import Mathlib\n"))
 
     def test_missing_generated_imports_skip_to_mathlib_fallback(self) -> None:
         runner = FakeLeanRunner()
