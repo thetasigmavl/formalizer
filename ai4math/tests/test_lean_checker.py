@@ -49,6 +49,7 @@ def write_minimal_lake_project(project_dir: str | Path) -> None:
 class FakeLeanRunner:
     def __init__(self) -> None:
         self.calls: list[tuple[tuple[str, ...], Path, float]] = []
+        self.candidates: list[str] = []
 
     def __call__(
         self,
@@ -60,6 +61,25 @@ class FakeLeanRunner:
         self.calls.append((command_tuple, cwd, timeout_seconds))
 
         candidate = (cwd / command_tuple[-1]).read_text(encoding="utf-8")
+        self.candidates.append(candidate)
+
+        if "generated_import_fail_then_fallback" in candidate and candidate.startswith(
+            "import Std"
+        ):
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:1:0: error: unknown module prefix 'Std'",
+            )
+
+        if "generated_and_mathlib_fail" in candidate:
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:5:8: error: syntax error",
+            )
 
         if "unknown_identifier_test" in candidate:
             return subprocess.CompletedProcess(
@@ -117,11 +137,20 @@ class FakeLeanRunner:
 
 
 class LeanCheckerTests(unittest.TestCase):
-    def check_with_fake_runner(self, lean_code: str) -> tuple[LeanCheckResult, FakeLeanRunner]:
+    def check_with_fake_runner(
+        self,
+        lean_code: str,
+        *,
+        import_strategy: str | None = None,
+    ) -> tuple[LeanCheckResult, FakeLeanRunner]:
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
             write_minimal_lake_project(project_dir)
-            result = LeanChecker(project_dir=project_dir, runner=runner).check(lean_code)
+            result = LeanChecker(
+                project_dir=project_dir,
+                runner=runner,
+                import_strategy=import_strategy,
+            ).check(lean_code)
         return result, runner
 
     def test_default_backend_is_subprocess(self) -> None:
@@ -133,9 +162,181 @@ class LeanCheckerTests(unittest.TestCase):
         self.assertIsInstance(backend, SubprocessLeanCheckerBackend)
         self.assertEqual(backend.name, "subprocess")
 
+    def test_default_import_strategy_uses_mathlib(self) -> None:
+        runner = FakeLeanRunner()
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            result = LeanChecker(project_dir=project_dir, runner=runner).check(
+                """\
+import Std
+
+set_option autoImplicit false
+
+theorem default_import_strategy_uses_mathlib : True := by
+  sorry
+"""
+            )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(result.import_strategy, "mathlib")
+        self.assertFalse(result.import_fallback_used)
+        self.assertEqual(len(result.import_attempts), 1)
+        self.assertEqual(result.import_attempts[0]["attempt"], "mathlib")
+        self.assertEqual(len(runner.calls), 1)
+        self.assertTrue(runner.candidates[0].startswith("import Mathlib\n"))
+        self.assertNotIn("import Std", runner.candidates[0])
+
+    def test_generated_import_strategy_passes_without_fallback(self) -> None:
+        runner = FakeLeanRunner()
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            result = LeanChecker(
+                project_dir=project_dir,
+                runner=runner,
+                import_strategy="generated_with_mathlib_fallback",
+            ).check(
+                """\
+import Std
+
+set_option autoImplicit false
+
+theorem generated_import_success : True := by
+  sorry
+"""
+            )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertFalse(result.import_fallback_used)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(result.import_attempts[0]["attempt"], "generated")
+        self.assertEqual(result.import_attempts[0]["imports"], ["Std"])
+        self.assertTrue(runner.candidates[0].startswith("import Std\n"))
+
+    def test_generated_import_strategy_falls_back_to_mathlib_on_failure(self) -> None:
+        runner = FakeLeanRunner()
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            result = LeanChecker(
+                project_dir=project_dir,
+                runner=runner,
+                import_strategy="generated_with_mathlib_fallback",
+            ).check(
+                """\
+import Std
+
+set_option autoImplicit false
+
+theorem generated_import_fail_then_fallback : True := by
+  sorry
+"""
+            )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertTrue(result.import_fallback_used)
+        self.assertEqual(len(runner.calls), 2)
+        self.assertTrue(runner.candidates[0].startswith("import Std\n"))
+        self.assertTrue(runner.candidates[1].startswith("import Mathlib\n"))
+        self.assertEqual(
+            result.import_attempts[0]["status"],
+            LeanCheckStatus.IMPORT_ERROR.value,
+        )
+        self.assertEqual(
+            result.import_attempts[1]["status"],
+            LeanCheckStatus.PASS_WITH_SORRY.value,
+        )
+
+    def test_generated_import_strategy_returns_fallback_failure(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Std
+
+set_option autoImplicit false
+
+theorem generated_and_mathlib_fail : True := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.SYNTAX_ERROR)
+        self.assertTrue(result.import_fallback_used)
+        self.assertEqual(len(runner.calls), 2)
+        self.assertEqual(
+            result.import_attempts[-1]["status"],
+            LeanCheckStatus.SYNTAX_ERROR.value,
+        )
+
+    def test_unsafe_generated_import_is_skipped_and_not_executed(self) -> None:
+        runner = FakeLeanRunner()
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            result = LeanChecker(
+                project_dir=project_dir,
+                runner=runner,
+                import_strategy="generated_with_mathlib_fallback",
+            ).check(
+                """\
+import Std; #eval IO.println "boom"
+
+set_option autoImplicit false
+
+theorem unsafe_import_string_fallback : True := by
+  sorry
+"""
+            )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(result.import_attempts[0]["status"], "SKIPPED")
+        self.assertIn("unsafe generated import", result.import_attempts[0]["reason"])
+        self.assertTrue(runner.candidates[0].startswith("import Mathlib\n"))
+        self.assertNotIn("#eval", runner.candidates[0])
+        self.assertNotIn("Std;", runner.candidates[0])
+
+    def test_unsafe_import_after_top_comment_is_removed_before_fallback(self) -> None:
+        runner = FakeLeanRunner()
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            result = LeanChecker(
+                project_dir=project_dir,
+                runner=runner,
+                import_strategy="generated_with_mathlib_fallback",
+            ).check(
+                """\
+import Std
+-- generated import comment
+import Mathlib.Data.Nat.Basic "bad"
+
+set_option autoImplicit false
+
+theorem unsafe_import_after_comment_fallback : True := by
+  sorry
+"""
+            )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(result.import_attempts[0]["status"], "SKIPPED")
+        self.assertTrue(runner.candidates[0].startswith("import Mathlib\n"))
+        self.assertNotIn('"bad"', runner.candidates[0])
+        self.assertNotIn("generated import comment", runner.candidates[0])
+
     def test_unknown_backend_fails_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "AI4MATH_LEAN_CHECKER_BACKEND"):
             create_lean_checker_backend("definitely-not-a-backend", runner=FakeLeanRunner())
+
+    def test_unknown_import_strategy_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            with self.assertRaisesRegex(ValueError, "AI4MATH_LEAN_IMPORT_STRATEGY"):
+                LeanChecker(
+                    project_dir=project_dir,
+                    runner=FakeLeanRunner(),
+                    import_strategy="not-a-strategy",
+                )
 
     def test_worker_backend_requires_command(self) -> None:
         with tempfile.TemporaryDirectory() as project_dir:
@@ -222,6 +423,18 @@ example : True := by
         self.assertTrue(result.rejected_by_sanitizer)
         self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
         self.assertIn("example", result.stderr.lower())
+        self.assertEqual(runner.calls, [])
+
+    def test_generated_import_strategy_rejects_before_any_attempt(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            "example : True := by\n  sorry\n",
+            import_strategy="generated_with_mathlib_fallback",
+        )
+
+        self.assertFalse(result.passed)
+        self.assertTrue(result.rejected_by_sanitizer)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertEqual(result.import_attempts, ())
         self.assertEqual(runner.calls, [])
 
     def test_forbidden_constructs_are_rejected_before_lean(self) -> None:
@@ -314,6 +527,27 @@ theorem timeout_test : True := by
         self.assertEqual(result.stdout, "partial stdout")
         self.assertEqual(result.stderr, "partial stderr")
         self.assertEqual(result.message, "Lean check timed out")
+
+    def test_generated_import_timeout_remains_failed_after_fallback(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Std
+
+set_option autoImplicit false
+
+theorem timeout_test : True := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+        )
+
+        self.assertEqual(len(runner.calls), 2)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.TIMEOUT)
+        self.assertEqual(
+            result.import_attempts[-1]["status"],
+            LeanCheckStatus.TIMEOUT.value,
+        )
 
     def test_nonzero_unclassified_error_is_failed(self) -> None:
         result, runner = self.check_with_fake_runner(

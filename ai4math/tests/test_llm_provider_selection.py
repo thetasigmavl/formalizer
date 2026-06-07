@@ -113,6 +113,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
         self.assertIsNone(settings.lean_project_dir)
         self.assertEqual(settings.lean_timeout_seconds, 30.0)
         self.assertEqual(settings.lean_checker_backend, "subprocess")
+        self.assertEqual(settings.lean_import_strategy, "mathlib")
         self.assertIsNone(settings.lean_worker_command)
         self.assertEqual(settings.lean_worker_startup_timeout_seconds, 30.0)
         self.assertEqual(settings.lean_worker_max_checks, 100)
@@ -213,6 +214,17 @@ class LLMProviderSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_CHECKER_BACKEND"):
             load_settings({"AI4MATH_LEAN_CHECKER_BACKEND": "not-a-backend"})
 
+    def test_lean_import_strategy_config_reads_environment(self) -> None:
+        settings = load_settings(
+            {"AI4MATH_LEAN_IMPORT_STRATEGY": "generated_with_mathlib_fallback"}
+        )
+
+        self.assertEqual(settings.lean_import_strategy, "generated_with_mathlib_fallback")
+
+    def test_lean_import_strategy_config_rejects_unknown_value(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_IMPORT_STRATEGY"):
+            load_settings({"AI4MATH_LEAN_IMPORT_STRATEGY": "unsafe-fast-imports"})
+
     def test_async_formalize_queue_config_defaults_to_small_vps_settings(self) -> None:
         settings = load_settings({})
 
@@ -253,6 +265,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
             worker_command: str | None,
             worker_startup_timeout_seconds: float,
             worker_max_checks: int,
+            import_strategy: str,
         ) -> dict[str, object]:
             calls.append(
                 {
@@ -262,6 +275,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "worker_command": worker_command,
                     "worker_startup_timeout_seconds": worker_startup_timeout_seconds,
                     "worker_max_checks": worker_max_checks,
+                    "import_strategy": import_strategy,
                 }
             )
             return {
@@ -289,6 +303,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "AI4MATH_LEAN_PROJECT_DIR": project_dir,
                     "AI4MATH_LEAN_TIMEOUT_SECONDS": "180",
                     "AI4MATH_LEAN_CHECKER_BACKEND": "subprocess",
+                    "AI4MATH_LEAN_IMPORT_STRATEGY": "generated_with_mathlib_fallback",
                     "AI4MATH_DATABASE_URL": "sqlite:///:memory:",
                 },
                 clear=True,
@@ -315,6 +330,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "worker_command": None,
                     "worker_startup_timeout_seconds": 30.0,
                     "worker_max_checks": 100,
+                    "import_strategy": "generated_with_mathlib_fallback",
                 }
             ],
         )
@@ -332,6 +348,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
                 worker_command: str | None,
                 worker_startup_timeout_seconds: float,
                 worker_max_checks: int,
+                import_strategy: str,
             ) -> None:
                 calls.append(
                     {
@@ -341,6 +358,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
                         "worker_command": worker_command,
                         "worker_startup_timeout_seconds": worker_startup_timeout_seconds,
                         "worker_max_checks": worker_max_checks,
+                        "import_strategy": import_strategy,
                     }
                 )
 
@@ -376,6 +394,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "AI4MATH_LEAN_WORKER_COMMAND": "python -m fake.worker",
                     "AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS": "9",
                     "AI4MATH_LEAN_WORKER_MAX_CHECKS": "3",
+                    "AI4MATH_LEAN_IMPORT_STRATEGY": "generated_with_mathlib_fallback",
                     "AI4MATH_DATABASE_URL": "sqlite:///:memory:",
                 },
                 clear=True,
@@ -403,6 +422,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "worker_command": "python -m fake.worker",
                     "worker_startup_timeout_seconds": 9.0,
                     "worker_max_checks": 3,
+                    "import_strategy": "generated_with_mathlib_fallback",
                 },
                 {"closed": True},
             ],

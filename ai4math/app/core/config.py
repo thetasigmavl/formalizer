@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlparse
 
+from app.lean.imports import (
+    DEFAULT_LEAN_IMPORT_STRATEGY,
+    LEAN_IMPORT_STRATEGY_ENV,
+    SUPPORTED_LEAN_IMPORT_STRATEGIES,
+)
 from app.retrieval.service import MAX_EXTERNAL_RETRIEVAL_TOP_K
 
 
@@ -32,6 +37,7 @@ class AppSettings:
     lean_project_dir: str | None = None
     lean_timeout_seconds: float = 30.0
     lean_checker_backend: str = "subprocess"
+    lean_import_strategy: str = DEFAULT_LEAN_IMPORT_STRATEGY
     lean_worker_command: str | None = None
     lean_worker_startup_timeout_seconds: float = 30.0
     lean_worker_max_checks: int = 100
@@ -60,6 +66,14 @@ class AppSettings:
                 f"{sorted(SUPPORTED_LEAN_CHECKER_BACKENDS)}, got {normalized_backend!r}"
             )
         object.__setattr__(self, "lean_checker_backend", normalized_backend)
+        normalized_import_strategy = self.lean_import_strategy.strip().lower()
+        if normalized_import_strategy not in SUPPORTED_LEAN_IMPORT_STRATEGIES:
+            raise ConfigurationError(
+                f"{LEAN_IMPORT_STRATEGY_ENV} must be one of "
+                f"{sorted(SUPPORTED_LEAN_IMPORT_STRATEGIES)}, "
+                f"got {normalized_import_strategy!r}"
+            )
+        object.__setattr__(self, "lean_import_strategy", normalized_import_strategy)
         normalized_worker_command = _optional_str(self.lean_worker_command)
         object.__setattr__(self, "lean_worker_command", normalized_worker_command)
         if normalized_backend == "worker" and normalized_worker_command is None:
@@ -132,6 +146,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         "AI4MATH_LEAN_CHECKER_BACKEND",
         default="subprocess",
         choices=SUPPORTED_LEAN_CHECKER_BACKENDS,
+    )
+    lean_import_strategy = _choice_env(
+        env_map,
+        LEAN_IMPORT_STRATEGY_ENV,
+        default=DEFAULT_LEAN_IMPORT_STRATEGY,
+        choices=set(SUPPORTED_LEAN_IMPORT_STRATEGIES),
     )
     lean_worker_command = _optional_str(env_map.get("AI4MATH_LEAN_WORKER_COMMAND"))
     lean_worker_startup_timeout_seconds = _float_env(
@@ -240,6 +260,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         lean_project_dir=lean_project_dir,
         lean_timeout_seconds=lean_timeout_seconds,
         lean_checker_backend=lean_checker_backend,
+        lean_import_strategy=lean_import_strategy,
         lean_worker_command=lean_worker_command,
         lean_worker_startup_timeout_seconds=lean_worker_startup_timeout_seconds,
         lean_worker_max_checks=lean_worker_max_checks,

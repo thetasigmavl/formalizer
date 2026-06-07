@@ -8,10 +8,19 @@ import os
 import subprocess
 import tempfile
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable, Protocol, Sequence
 
+from app.lean.imports import (
+    DEFAULT_LEAN_IMPORT_STRATEGY,
+    GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY,
+    LEAN_IMPORT_STRATEGY_ENV,
+    normalize_import_strategy,
+    plan_generated_imports,
+    rewrite_to_generated_imports,
+    rewrite_to_mathlib_import,
+)
 from app.lean.parser import LeanCheckStatus, classify_lean_output
 from app.lean.sanitizer import SanitizationError, sanitize_lean_candidate
 
@@ -48,6 +57,9 @@ class LeanCheckResult:
     message: str
     rejected_by_sanitizer: bool = False
     sanitizer_reason: str | None = None
+    import_strategy: str = DEFAULT_LEAN_IMPORT_STRATEGY
+    import_attempts: tuple[dict[str, object], ...] = ()
+    import_fallback_used: bool = False
 
     @property
     def classification(self) -> str:
@@ -196,6 +208,7 @@ class LeanChecker:
         worker_command: str | Sequence[str] | None = None,
         worker_startup_timeout_seconds: float = DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS,
         worker_max_checks: int = DEFAULT_WORKER_MAX_CHECKS,
+        import_strategy: str | None = None,
     ) -> None:
         self.backend = backend or create_lean_checker_backend(
             backend_name,
@@ -207,6 +220,7 @@ class LeanChecker:
             worker_max_checks=worker_max_checks,
         )
         self.backend_name = self.backend.name
+        self.import_strategy = _resolve_import_strategy(import_strategy)
 
         if isinstance(self.backend, SubprocessLeanCheckerBackend):
             self.project_dir = self.backend.project_dir
@@ -214,7 +228,87 @@ class LeanChecker:
             self.runner = self.backend.runner
 
     def check(self, lean_code: str) -> LeanCheckResult:
-        return self.backend.check(lean_code)
+        start = time.monotonic()
+        try:
+            sanitized = sanitize_lean_candidate(lean_code)
+        except SanitizationError as exc:
+            return _sanitizer_rejection_result(
+                exc,
+                backend=self.backend,
+                import_strategy=self.import_strategy,
+                elapsed_seconds=time.monotonic() - start,
+            )
+
+        if self.import_strategy == GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY:
+            return self._check_generated_with_mathlib_fallback(sanitized.code, start)
+
+        mathlib_code = rewrite_to_mathlib_import(sanitized.code)
+        result = self.backend.check(mathlib_code)
+        attempt = _import_attempt_record("mathlib", result, ("Mathlib",), reason="default")
+        return replace(
+            result,
+            elapsed_seconds=time.monotonic() - start,
+            import_strategy=self.import_strategy,
+            import_attempts=(attempt,),
+            import_fallback_used=False,
+        )
+
+    def _check_generated_with_mathlib_fallback(
+        self,
+        sanitized_code: str,
+        start: float,
+    ) -> LeanCheckResult:
+        attempts: list[dict[str, object]] = []
+        plan = plan_generated_imports(sanitized_code)
+        if plan.safe:
+            generated_code = rewrite_to_generated_imports(sanitized_code, plan.modules)
+            generated_result = self.backend.check(generated_code)
+            generated_attempt = _import_attempt_record(
+                "generated",
+                generated_result,
+                plan.modules,
+                reason=plan.reason,
+            )
+            attempts.append(generated_attempt)
+            if (
+                generated_result.passed
+                and generated_result.status == LeanCheckStatus.PASS_WITH_SORRY
+            ):
+                return replace(
+                    generated_result,
+                    elapsed_seconds=time.monotonic() - start,
+                    import_strategy=self.import_strategy,
+                    import_attempts=tuple(attempts),
+                    import_fallback_used=False,
+                )
+        else:
+            attempts.append(
+                {
+                    "attempt": "generated",
+                    "imports": list(plan.modules),
+                    "status": "SKIPPED",
+                    "passed": False,
+                    "reason": plan.reason,
+                }
+            )
+
+        mathlib_code = rewrite_to_mathlib_import(sanitized_code)
+        fallback_result = self.backend.check(mathlib_code)
+        attempts.append(
+            _import_attempt_record(
+                "mathlib_fallback",
+                fallback_result,
+                ("Mathlib",),
+                reason="full Mathlib fallback",
+            )
+        )
+        return replace(
+            fallback_result,
+            elapsed_seconds=time.monotonic() - start,
+            import_strategy=self.import_strategy,
+            import_attempts=tuple(attempts),
+            import_fallback_used=True,
+        )
 
     def close(self) -> None:
         self.backend.close()
@@ -230,6 +324,7 @@ def check_lean_candidate(
     worker_command: str | Sequence[str] | None = None,
     worker_startup_timeout_seconds: float = DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS,
     worker_max_checks: int = DEFAULT_WORKER_MAX_CHECKS,
+    import_strategy: str | None = None,
 ) -> LeanCheckResult:
     checker = LeanChecker(
         project_dir=project_dir,
@@ -239,6 +334,7 @@ def check_lean_candidate(
         worker_command=worker_command,
         worker_startup_timeout_seconds=worker_startup_timeout_seconds,
         worker_max_checks=worker_max_checks,
+        import_strategy=import_strategy,
     )
     try:
         return checker.check(lean_code)
@@ -310,6 +406,13 @@ def _resolve_backend_name(backend_name: str | None = None) -> str:
             f"{sorted(SUPPORTED_LEAN_CHECKER_BACKENDS)}, got {normalized!r}"
         )
     return normalized
+
+
+def _resolve_import_strategy(import_strategy: str | None = None) -> str:
+    raw_strategy = import_strategy
+    if raw_strategy is None:
+        raw_strategy = os.environ.get(LEAN_IMPORT_STRATEGY_ENV)
+    return normalize_import_strategy(raw_strategy)
 
 
 def _resolve_worker_command(command: str | Sequence[str] | None = None) -> str | tuple[str, ...] | None:
@@ -384,6 +487,55 @@ def _coerce_output(value: str | bytes | None) -> str:
     return value
 
 
+def _sanitizer_rejection_result(
+    exc: SanitizationError,
+    *,
+    backend: LeanCheckerBackend,
+    import_strategy: str,
+    elapsed_seconds: float,
+) -> LeanCheckResult:
+    project_dir = getattr(backend, "project_dir", PROJECT_DIR)
+    timeout_seconds = getattr(backend, "timeout_seconds", DEFAULT_TIMEOUT_SECONDS)
+    command = tuple(getattr(backend, "worker_command", ()))
+    return LeanCheckResult(
+        status=LeanCheckStatus.OTHER_ERROR,
+        passed=False,
+        stdout="",
+        stderr=str(exc),
+        command=command,
+        timeout_seconds=float(timeout_seconds),
+        returncode=None,
+        elapsed_seconds=elapsed_seconds,
+        project_dir=str(project_dir),
+        candidate_path=None,
+        sanitized_code=None,
+        message=f"Rejected by sanitizer: {exc}",
+        rejected_by_sanitizer=True,
+        sanitizer_reason=exc.reason,
+        import_strategy=import_strategy,
+        import_attempts=(),
+        import_fallback_used=False,
+    )
+
+
+def _import_attempt_record(
+    attempt: str,
+    result: LeanCheckResult,
+    imports: Sequence[str],
+    *,
+    reason: str,
+) -> dict[str, object]:
+    return {
+        "attempt": attempt,
+        "imports": list(imports),
+        "status": result.status.value,
+        "passed": result.passed,
+        "returncode": result.returncode,
+        "elapsed_seconds": round(result.elapsed_seconds, 6),
+        "reason": reason,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     cli = argparse.ArgumentParser(description="Check a Lean theorem candidate with lake env lean.")
     cli.add_argument("file", nargs="?", help="Lean candidate file. Reads stdin when omitted.")
@@ -403,6 +555,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help=f"JSON-lines worker command. Required when backend is worker.",
     )
+    cli.add_argument(
+        "--import-strategy",
+        default=None,
+        help=(
+            f"Lean import strategy. Defaults to ${LEAN_IMPORT_STRATEGY_ENV} "
+            f"or {DEFAULT_LEAN_IMPORT_STRATEGY}."
+        ),
+    )
     args = cli.parse_args(argv)
 
     if args.file:
@@ -418,6 +578,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         timeout_seconds=args.timeout,
         backend_name=args.backend,
         worker_command=args.worker_command,
+        import_strategy=args.import_strategy,
     )
     print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
     return 0 if result.passed else 1

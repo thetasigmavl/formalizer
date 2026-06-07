@@ -621,6 +621,7 @@ class FormalizationPipeline:
                         resolved_settings.lean_worker_startup_timeout_seconds
                     ),
                     worker_max_checks=resolved_settings.lean_worker_max_checks,
+                    import_strategy=resolved_settings.lean_import_strategy,
                 )
                 self.lean_checker = checker.check
                 self._close_callbacks.append(checker.close)
@@ -635,6 +636,7 @@ class FormalizationPipeline:
                         resolved_settings.lean_worker_startup_timeout_seconds
                     ),
                     worker_max_checks=resolved_settings.lean_worker_max_checks,
+                    import_strategy=resolved_settings.lean_import_strategy,
                 )
         else:
             self.lean_checker = lean_checker

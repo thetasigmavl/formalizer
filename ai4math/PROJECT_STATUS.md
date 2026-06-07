@@ -214,6 +214,20 @@
   feasibility harness now lives in `app/lean/warm_worker_feasibility.py`, with
   mocked isolation/fail-closed tests that do not run real Lean/Mathlib. The
   production default remains `AI4MATH_LEAN_CHECKER_BACKEND=subprocess`.
+- P2C.4 safe narrow-import Lean check fast path with full Mathlib fallback is
+  implemented behind `AI4MATH_LEAN_IMPORT_STRATEGY`. The production default is
+  `mathlib`, which rewrites checker input to full `import Mathlib` and keeps
+  the current safe path. The experimental
+  `generated_with_mathlib_fallback` strategy first inspects sanitized top-level
+  generated import lines, allows only strict module names under `Mathlib`,
+  `Std`, or `Init`, and skips the fast path if imports are missing, full
+  `Mathlib`, or unsafe. A generated-import result is accepted only if it
+  independently returns `PASS_WITH_SORRY`; otherwise the checker runs the full
+  `import Mathlib` fallback and returns the fallback result. Sanitizer checks
+  still run before any attempt and again inside the backend. `TIMEOUT`,
+  `SYNTAX_ERROR`, nonzero exits, `OTHER_ERROR`, and worker crashes remain
+  failures. This is not a guaranteed latency fix until an operator-approved
+  VPS/direct-check benchmark proves it for real candidates.
 - P2D.1 async formalize queue MVP is implemented. `POST /formalize` now creates
   and persists a task with `PENDING`, enqueues it in a bounded in-process queue,
   and returns the normal task-shaped payload quickly. A background worker marks
@@ -273,6 +287,10 @@
   `AI4MATH_LEAN_WORKER_COMMAND`; it is a supervisor/protocol framework, not a
   proven warm Mathlib latency fix. P2C.3 did not implement a real warm worker
   and makes no Lean latency improvement claim.
+- Lean import strategy selection is also conservative:
+  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` is the default and rollback value.
+  `generated_with_mathlib_fallback` is experimental and must be benchmarked
+  with direct checker smoke before any production-default change.
 - API `/formalize` execution is now async by default through the P2D.1
   in-process queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
@@ -349,10 +367,12 @@
   context, and unchanged Lean hard gates. P2D async queue and frontend polling
   do not make Lean faster; they are verified API/UX availability fixes so long
   formalization work does not block public health and polling routes. The
-  current next latency phases are P2C.4/P2C.5: operator-approved native
-  Lean/LSP/REPL worker or separate checker-service proof-of-concept, non-live
-  benchmark/parity/isolation/timeout/memory/restart evidence, and only then any
-  production enablement behind an environment flag.
+  current next latency phase is P2C.5: operator-approved VPS direct checker
+  benchmark of `generated_with_mathlib_fallback` on representative candidates,
+  no live provider and no public `/formalize`, followed by a production
+  decision only if fallback behavior, failure semantics, and rollback are
+  proven. Native warm Lean worker/service work remains a later option if narrow
+  imports do not deliver enough latency improvement.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -364,10 +384,15 @@
 
 ## Deferred
 
-- P2C.4/P2C.5 native warm Lean worker/service work: prove a real warm
-  Lean/Mathlib runtime behind the existing worker/backend flag, with parity,
-  isolation, timeout, memory-bound, non-live direct checker smoke/benchmark,
-  and rollback tests before any production enablement.
+- P2C.5 narrow-import opt-in VPS/direct checker benchmark and production
+  decision. Compare `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` against
+  `generated_with_mathlib_fallback` on representative generated candidates,
+  with no live provider and no public `/formalize`.
+- Native warm Lean worker/service work after P2C.5 if narrow imports are not
+  enough: prove a real warm Lean/Mathlib runtime behind the existing
+  worker/backend flag, with parity, isolation, timeout, memory-bound, non-live
+  direct checker smoke/benchmark, and rollback tests before any production
+  enablement.
 - Durable/distributed async formalize queue beyond P2D.1: persistent queued
   work across restarts, Redis/Postgres/Celery/RQ-style workers if needed,
   cross-process queue coordination, and richer queued/started/completed

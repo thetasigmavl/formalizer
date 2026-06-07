@@ -133,11 +133,17 @@ The recommended implementation is conservative:
    that can reuse Mathlib imports while proving isolation, timeout
    cancellation, diagnostic parity, restart, and memory bounds. Mocked
    isolation/fail-closed tests are in place and do not run real Mathlib.
-4. P2C.4 run an operator-approved native/LSP/REPL checker spike and direct
-   non-live benchmark/parity smoke, not live provider or public `/formalize`,
-   and verify rollback to subprocess mode.
-5. P2C.5 enable in production only after parity, bounded memory, deterministic
-   timeout handling, and real latency improvement are proven.
+4. P2C.4 implement a safe narrow-import fast path with full Mathlib fallback.
+   Status: implemented behind `AI4MATH_LEAN_IMPORT_STRATEGY`. The default
+   remains `mathlib`. The experimental
+   `generated_with_mathlib_fallback` strategy accepts only whitelisted generated
+   module names, skips unsafe import strings, accepts a generated-import result
+   only on `PASS_WITH_SORRY`, and otherwise returns the full Mathlib fallback
+   result.
+5. P2C.5 run an operator-approved VPS/direct checker benchmark, not live
+   provider or public `/formalize`, before any production-default change.
+   Native warm worker/service work remains later if narrow imports are not
+   enough.
 
 The preferred production target is a separate Lean checker service/container
 with a bounded queue and a long-lived warm Lean runtime inside it, if a local
@@ -156,10 +162,24 @@ behavior.
 
 The P2C.3 report-only harness `app.lean.warm_worker_feasibility` records the
 current blocker: a Python JSON-lines wrapper around `lake env lean` cannot
-reuse Lean/Mathlib startup/import work. The next latency work is P2C.4/P2C.5:
-prove a native warm Lean worker, Lean LSP/REPL adapter, or separate checker
-service with request isolation, diagnostic parity, cancellation, restart,
-bounded memory, and one-env rollback to subprocess.
+reuse Lean/Mathlib startup/import work.
+
+P2C.4 is a separate conservative import strategy, not a warm worker. It may
+reduce latency for candidates whose generated imports are much narrower than
+`Mathlib`, but it is not a guaranteed latency fix. It does not weaken the Lean
+gate because all accepted results still come from a real checker
+`PASS_WITH_SORRY`, and failed generated-import attempts fall back to the full
+Mathlib check. Rollback is:
+
+```text
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+```
+
+The next latency work is P2C.5: benchmark the experimental import strategy on
+the VPS through direct checker runs only, then decide whether prompt/import
+selection should be tuned. Native warm Lean worker, Lean LSP/REPL adapter, or
+separate checker service work remains available later if imports are not
+enough.
 
 ## P2D Async Formalize Queue
 
@@ -203,11 +223,10 @@ persistence ~= 0ms
 ```
 
 This verifies that the async queue and frontend polling fixed the long-request
-UX and public 504 risk. It does not reduce Lean/Mathlib runtime cost. The next
-latency phase is to prove a real native warm Lean checker worker/server or
-equivalent behind the existing environment flag path, while preserving
-subprocess rollback, Lean hard gates, fail-closed behavior, and the
-human-review trusted write boundary.
+UX and public 504 risk. It does not reduce Lean/Mathlib runtime cost. P2C.4
+adds an experimental narrow-import strategy with full Mathlib fallback; the
+next latency phase is an operator-approved direct checker benchmark before any
+production-default change.
 
 ### P2D.1 Implementation Surface
 

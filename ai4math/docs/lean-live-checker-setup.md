@@ -32,6 +32,7 @@ current VPS timeout baseline is:
 AI4MATH_LEAN_PROJECT_DIR=/lean-project
 AI4MATH_LEAN_TIMEOUT_SECONDS=600
 AI4MATH_LEAN_CHECKER_BACKEND=subprocess
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
 The host directory `/opt/ai4math/lean-project` is mounted into the backend
@@ -233,6 +234,28 @@ parity, timeout cancellation, crash restart, and memory bounds. The
 `app.lean.warm_worker_feasibility` harness records those proof points without
 running Lean. P2C.4/P2C.5 should be operator-approved, non-live checker
 experiments before any production worker/service enablement.
+
+P2C.4 adds an experimental narrow-import strategy with full Mathlib fallback.
+The default production behavior remains:
+
+```dotenv
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+```
+
+The opt-in benchmark mode is:
+
+```dotenv
+AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback
+```
+
+In that mode the checker first tries safe generated top-level imports under
+`Mathlib`, `Std`, or `Init`. If that attempt does not return
+`PASS_WITH_SORRY`, or if generated imports are unsafe or missing, the checker
+uses the full `import Mathlib` fallback and returns the fallback result. This
+does not weaken the Lean gate and is not a guaranteed latency fix; it needs an
+operator-approved direct checker benchmark on the VPS before any production
+default change. Do not benchmark it by calling live provider paths or public
+`/formalize`.
 
 Any future worker must preserve the same result semantics: only
 `PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`, import errors, unknown

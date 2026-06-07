@@ -81,10 +81,11 @@ def build_p2c3_feasibility_report() -> WarmWorkerFeasibilityReport:
             "one-env rollback to AI4MATH_LEAN_CHECKER_BACKEND=subprocess",
         ),
         next_phases=(
-            "P2C.4: operator-approved native/LSP/REPL checker spike and non-live "
-            "benchmark harness; no live provider calls and no public /formalize.",
-            "P2C.5: production worker/service enablement only after parity, "
-            "isolation, timeout, memory, restart, and rollback proof points pass.",
+            "P2C.4: safe narrow-import fast path with full Mathlib fallback, "
+            "kept behind an explicit import-strategy flag.",
+            "P2C.5: operator-approved non-live benchmark and production decision "
+            "only after parity, latency, timeout, memory, restart, and rollback "
+            "proof points pass.",
         ),
     )
 

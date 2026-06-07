@@ -27,6 +27,12 @@ P2C.2 JSON-lines framework remains useful as the opt-in supervisor/protocol
 path for future experiments, but the reference subprocess worker is not a
 warm-runtime solution.
 
+P2C.4 adds a separate experimental import strategy:
+`generated_with_mathlib_fallback`. This is not a warm worker. It first tries
+safe generated imports and accepts only `PASS_WITH_SORRY`; every other
+generated-import result falls back to the full `import Mathlib` checker path.
+The default remains `mathlib`.
+
 P2D.1 adds an API-level in-process formalize queue so `POST /formalize`
 returns quickly and a background worker runs the existing pipeline. This
 changes request scheduling only: the default Lean checker backend is still
@@ -91,6 +97,14 @@ only when `AI4MATH_LEAN_WORKER_COMMAND` is configured. Unknown backend names
 or missing worker command fail closed at settings load or checker construction
 time; they do not fall back to an unimplemented or unsafe runtime.
 
+`AI4MATH_LEAN_IMPORT_STRATEGY` defaults to `mathlib`. Unknown values fail
+closed at settings load or checker construction time. Supported values are:
+
+```text
+mathlib
+generated_with_mathlib_fallback
+```
+
 `check_lean_candidate` constructs `LeanChecker`, which delegates to a
 `LeanCheckerBackend`. The current `SubprocessLeanCheckerBackend` resolves the
 project directory from the explicit argument, then
@@ -148,6 +162,25 @@ latency. A real speedup requires a native warm Lean worker/server or equivalent
 runtime proven against the pinned Lean/Mathlib version. P2C.3 adds the
 report-only `app.lean.warm_worker_feasibility` harness to record this blocker
 and future proof points without running Lean or Lake.
+
+The experimental P2C.4 import path is:
+
+```text
+LeanChecker.check
+  -> sanitize_lean_candidate
+  -> inspect top generated import block
+  -> if safe and not full Mathlib, try generated imports
+  -> accept only PASS_WITH_SORRY
+  -> otherwise rewrite to import Mathlib and run fallback
+  -> return generated pass or fallback result as LeanCheckResult
+```
+
+Safe generated import modules must be exactly module-style tokens under
+`Mathlib`, `Std`, or `Init`, such as `Mathlib.Data.Nat.Basic` or `Std`.
+Arbitrary paths, quotes, semicolons, whitespace injections, and non-module
+tokens are skipped before the generated-import attempt; the checker then uses
+the full Mathlib fallback. The backend still runs the sanitizer before every
+actual check attempt.
 
 ### Sanitizer Contract
 
@@ -530,41 +563,64 @@ Current non-live tests do not require live OpenAI, Loogle, public
 - API tests with injected fake checker still behave as today
 
 Optional controlled Lean tests can be marked slow/manual and run only against a
-local prepared Lean project.
+local prepared Lean project. Native/LSP/REPL worker or checker-service work
+remains a later option if P2C.4 narrow imports do not reduce enough latency.
 
-P2C.4 should be an operator-approved native/LSP/REPL checker spike and non-live
-benchmark. It must prove classification parity, isolation, timeout
-cancellation, crash restart, bounded memory growth, and rollback to:
+### P2C.4 Safe Narrow Imports With Mathlib Fallback
+
+Implemented as an opt-in import strategy, not a production-default change:
 
 ```text
-AI4MATH_LEAN_CHECKER_BACKEND=subprocess
+AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback
 ```
 
-### P2C.4 VPS Direct Smoke And Rollback Plan
+Default and rollback:
 
-Before production enablement, run only operator-approved, non-provider Lean
-checks:
+```text
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+```
 
-1. deploy with subprocess backend unchanged
-2. start the checker service disabled or in shadow mode
-3. check readiness without submitting `/formalize`
-4. run direct controlled snippets through the checker service, not through live
-   provider calls
-5. compare pass/fail classifications with subprocess on the same snippets
-6. record latency, memory, CPU, timeout, restart, and queue behavior
+Rules:
+
+- sanitizer runs before any import strategy attempt
+- generated imports are used only if every top import token is a safe module
+  under `Mathlib`, `Std`, or `Init`
+- unsafe or empty generated imports skip directly to full Mathlib
+- generated-import `PASS_WITH_SORRY` may be returned as the final result
+- generated-import `TIMEOUT`, `SYNTAX_ERROR`, import error, type error,
+  `OTHER_ERROR`, nonzero exit, or worker crash never pass by themselves
+- fallback to full `import Mathlib` runs on any generated-import failure
+- if fallback fails, the final result fails
+- `LeanCheckResult` keeps backward-compatible fields and adds import attempt
+  metadata for diagnostics
+
+This does not guarantee lower latency. It can only help when a candidate's
+safe narrow imports avoid enough of full Mathlib startup/import work, and that
+must be measured on the target VPS.
+
+P2C.5 benchmark should run only operator-approved, non-provider Lean checks:
+
+1. deploy or run with `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` as baseline
+2. run direct controlled checker snippets, not live provider calls and not
+   public `/formalize`
+3. repeat with `AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback`
+4. compare pass/fail classifications, fallback frequency, timings, memory,
+   CPU, timeout behavior, and rollback
+5. decide whether prompt/import selection should be tuned
 
 Rollback must be one environment change plus restart:
 
 ```text
-AI4MATH_LEAN_CHECKER_BACKEND=subprocess
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
-Keep `AI4MATH_LEAN_TIMEOUT_SECONDS=600` and the current Nginx long timeout
-until the worker path is proven.
+Keep `AI4MATH_LEAN_CHECKER_BACKEND=subprocess`,
+`AI4MATH_LEAN_TIMEOUT_SECONDS=600`, and the current public async queue behavior
+until the import strategy is proven.
 
 ### P2C.5 Production Enablement
 
-Enable the worker/service in production only after:
+Enable any faster checker/import mode in production only after:
 
 - parity tests pass
 - VPS direct smoke shows a real latency improvement
