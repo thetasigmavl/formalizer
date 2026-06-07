@@ -164,15 +164,34 @@ The recommended implementation is conservative:
    not expand this phase into proof generation, automatic new definitions, or
    broad multi-round repair loops.
 7. P2C.7 extend the operator direct checker benchmark with a more realistic
-   theorem-statement corpus and a decision summary. Status: implemented. The
-   corpus includes Nat arithmetic, `Finset.range` finite sums, Int arithmetic,
+   theorem-statement corpus and a decision summary. Status: implemented, with
+   a partial representative VPS direct-checker result recorded. The corpus
+   includes Nat arithmetic, `Finset.range` finite sums, Int arithmetic,
    List/function statements, an intentionally too-narrow generated import
    probe, and a safe-looking invalid Mathlib module probe. Reports include
    per-case/per-strategy pass/fail counts, average seconds, statuses,
    fallback counts, and case decisions: `candidate_for_opt_in`,
-   `fallback_required`, or `not_ready`. This remains direct checker only; it
+   `fallback_required`, or `not_ready`. The recorded VPS report
+   `/data/p2c7-lean-import-strategy-20260607T113105Z.json` covered
+   `init_true` and `nat_arithmetic` only: `total_runs=4`, `passed_runs=4`,
+   `fallback_runs=0`. `init_true` averaged `10.449s` with
+   `generated_with_mathlib_fallback` versus `436.374s` with `mathlib`.
+   `nat_arithmetic` averaged `4.284s` with
+   `generated_with_mathlib_fallback` versus `403.974s` with `mathlib`.
+   Both cases were `candidate_for_opt_in`. This shows simple Nat/Init theorem
+   statements can be much faster under safe generated imports in the direct
+   checker benchmark, but `finset_odd_sum`, fallback probes, and other heavier
+   cases did not complete in this result. This remains direct checker only; it
    does not call live providers, Loogle, review endpoints, trusted writes, or
    public `/formalize`, and it is not a live `/formalize` latency result.
+8. P2C.8 harden benchmark helper operator UX and make the safe opt-in decision
+   gate explicit. Planned scope: print per-case/per-strategy progress, split
+   cases into default light checks and explicit opt-in heavy checks, document
+   which cases are safe quick checks versus possible 10+ minute
+   Mathlib/fallback checks, and then decide from fuller benchmark evidence
+   whether any low-risk production candidates should opt in to
+   `generated_with_mathlib_fallback`. Do not make
+   `generated_with_mathlib_fallback` the production default.
 
 The preferred production target is a separate Lean checker service/container
 with a bounded queue and a long-lived warm Lean runtime inside it, if a local
@@ -204,13 +223,16 @@ Mathlib check. Rollback is:
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
-The next latency decision after P2C.7 is an operator-owned VPS run of the
-realistic direct checker benchmark and a decision review. Only stable
+The next latency decision is P2C.8: improve the benchmark helper's operator UX,
+separate light and heavy case groups, document slow-case risk, and then make a
+safe opt-in decision from fuller direct checker evidence. Only stable
 `PASS_WITH_SORRY`, low fallback frequency, and a significant speedup on
-realistic candidates should justify a later limited opt-in. The benchmark
-must still not be confused with live public `/formalize` latency.
-Native warm Lean worker, Lean LSP/REPL adapter, or separate checker service
-work remains available later if imports are not enough.
+realistic candidates should justify a later limited opt-in. The benchmark must
+still not be confused with live public `/formalize` latency. The production
+default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; do not list
+`generated_with_mathlib_fallback` as the production default. Native warm Lean
+worker, Lean LSP/REPL adapter, or separate checker service work remains
+available later if imports are not enough.
 
 ## P2D Async Formalize Queue
 

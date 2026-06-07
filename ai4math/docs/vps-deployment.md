@@ -404,7 +404,7 @@ Optional overrides:
 
 ```bash
 AI4MATH_P2C5_REPEATS=3 \
-AI4MATH_P2C5_CASES="init_true nat_arithmetic finset_odd_sum" \
+AI4MATH_P2C5_CASES="init_true nat_arithmetic" \
 AI4MATH_P2C5_OUTPUT_PATH=/data/p2c7-lean-import-strategy.json \
 bash deploy/benchmark_lean_import_strategy.example.sh
 ```
@@ -430,6 +430,14 @@ fallback_required
 not_ready
 ```
 
+Operator benchmark guidance: start with light cases such as `init_true` and
+`nat_arithmetic`. Do not run the full heavier corpus as a routine check.
+`finset_odd_sum`, `generated_import_fallback_probe`, invalid-module fallback
+probes, and other Mathlib-heavy cases can trigger long full-Mathlib or
+fallback checks and may produce little or no output for 10+ minutes. P2C.8
+should harden the helper UX with per-case/per-strategy progress output and
+explicit light/heavy case grouping.
+
 The first verified VPS result used
 `AI4MATH_P2C5_CASES=init_true`, `AI4MATH_P2C5_REPEATS=1`, and
 `AI4MATH_P2C5_LEAN_TIMEOUT_SECONDS=900`; output was written to
@@ -449,6 +457,34 @@ semantics, keep production on:
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
+
+Partial P2C.7 representative VPS result:
+
+```text
+output_path: /data/p2c7-lean-import-strategy-20260607T113105Z.json
+scope: direct Lean checker only; not live /formalize
+total_runs: 4
+passed_runs: 4
+fallback_runs: 0
+
+case: init_true
+generated_with_mathlib_fallback: PASS_WITH_SORRY, avg_seconds=10.449, fallback=0
+mathlib: PASS_WITH_SORRY, avg_seconds=436.374, fallback=0
+decision: candidate_for_opt_in
+
+case: nat_arithmetic
+generated_with_mathlib_fallback: PASS_WITH_SORRY, avg_seconds=4.284, fallback=0
+mathlib: PASS_WITH_SORRY, avg_seconds=403.974, fallback=0
+decision: candidate_for_opt_in
+```
+
+This shows simple Nat/Init theorem statements can drop from roughly 400-436
+seconds to roughly 4-10 seconds in the direct checker benchmark under safe
+generated imports. It is not public `/formalize` end-to-end evidence.
+`finset_odd_sum`, `generated_import_fallback_probe`, and other heavier or
+closer-to-real cases did not complete in this result, so do not claim all
+common formalize requests speed up. Production default remains unchanged:
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
 
 P2D.1 makes exact `POST /formalize` create a persisted task and enqueue
 background work quickly, while clients poll `GET /formalize/{task_id}`. This

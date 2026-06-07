@@ -276,6 +276,31 @@
   production default and rollback value; `generated_with_mathlib_fallback`
   remains opt-in. `TIMEOUT`, `SYNTAX_ERROR`, nonzero Lean exits, import/type
   errors, `OTHER_ERROR`, and worker crashes remain failed hard gates.
+- P2C.7 representative VPS direct checker benchmark has a partial operator-run
+  result recorded. Report:
+  `/data/p2c7-lean-import-strategy-20260607T113105Z.json`. Scope: direct Lean
+  checker only, not live `/formalize`, not live LLM/provider/Loogle, and not a
+  trusted-data write path. Metrics: `total_runs=4`, `passed_runs=4`,
+  `fallback_runs=0`. For `case=init_true`,
+  `generated_with_mathlib_fallback` returned `PASS_WITH_SORRY` with
+  `avg_seconds=10.449` and `fallback=0`; `mathlib` returned
+  `PASS_WITH_SORRY` with `avg_seconds=436.374` and `fallback=0`; decision
+  `candidate_for_opt_in`. For `case=nat_arithmetic`,
+  `generated_with_mathlib_fallback` returned `PASS_WITH_SORRY` with
+  `avg_seconds=4.284` and `fallback=0`; `mathlib` returned
+  `PASS_WITH_SORRY` with `avg_seconds=403.974` and `fallback=0`; decision
+  `candidate_for_opt_in`. Conclusion: simple Nat/Init theorem statements can
+  drop from roughly 400-436 seconds to roughly 4-10 seconds in the direct
+  checker benchmark under safe generated imports, but this is not a public
+  `/formalize` end-to-end latency proof. `finset_odd_sum`,
+  `generated_import_fallback_probe`, and other heavier or closer-to-real cases
+  did not complete in this result, so do not claim all common formalize
+  requests speed up. Production remains unchanged:
+  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; `generated_with_mathlib_fallback`
+  remains opt-in/experimental. Next step is benchmark helper UX hardening:
+  print per-case/per-strategy progress, split light and heavy cases, document
+  which cases are safe quick checks versus possible 10+ minute Mathlib/fallback
+  checks, then use a fuller P2C.8 decision gate before any production opt-in.
 - P2D.1 async formalize queue MVP is implemented. `POST /formalize` now creates
   and persists a task with `PENDING`, enqueues it in a bounded in-process queue,
   and returns the normal task-shaped payload quickly. A background worker marks
@@ -340,10 +365,10 @@
   `generated_with_mathlib_fallback` is still experimental. The first P2C.5 VPS
   direct checker benchmark verified a large improvement only for the
   `init_true` case, not for public `/formalize` latency. P2C.6 wires safe
-  import suggestions into generated candidates, and P2C.7 expands the
-  direct-checker benchmark corpus and decision report for closer-to-real
-  theorem statements. Neither phase enables the experimental strategy by
-  default.
+  import suggestions into generated candidates, and P2C.7 now has a partial
+  direct-checker result showing large speedups for `init_true` and
+  `nat_arithmetic`, but not yet for heavier `Finset` or fallback-probe cases.
+  Neither phase enables the experimental strategy by default.
 - API `/formalize` execution is now async by default through the P2D.1
   in-process queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
@@ -422,13 +447,16 @@
   formalization work does not block public health and polling routes. P2C.5
   verified that narrow imports can make a trivial direct checker case much
   faster, but it is not yet a production `/formalize` latency fix. P2C.6 has
-  connected safe import suggestions to the candidate path. P2C.7 adds the
-  closer-to-real operator direct checker corpus and decision summary. A future
-  production opt-in should be considered only if those results show stable
-  `PASS_WITH_SORRY`, low fallback frequency, and a significant direct-checker
-  speedup on realistic candidates, still with no live provider and no public
-  `/formalize` benchmark confusion. Native warm Lean worker/service work
-  remains a later option if narrow imports do not deliver enough latency
+  connected safe import suggestions to the candidate path. P2C.7 now has a
+  partial VPS direct checker result showing large speedups for `init_true` and
+  `nat_arithmetic`, but heavier `Finset`/fallback probe cases did not complete
+  in that result. The next latency step is benchmark helper UX hardening plus
+  light/heavy case grouping, followed by a P2C.8 safe opt-in decision gate. A
+  future production opt-in should be considered only if fuller direct checker
+  results show stable `PASS_WITH_SORRY`, low fallback frequency, and a
+  significant speedup on realistic candidates, still with no live provider and
+  no public `/formalize` benchmark confusion. Native warm Lean worker/service
+  work remains a later option if narrow imports do not deliver enough latency
   improvement.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
@@ -441,15 +469,17 @@
 
 ## Deferred
 
-- Post-P2C.7 VPS direct checker benchmark run and decision review. Keep full
-  Mathlib fallback and all hard gates unchanged, use the realistic direct
-  benchmark corpus, and do not change the production default unless direct
-  checker results prove stable `PASS_WITH_SORRY`, low fallback, and a
-  significant latency benefit with rollback. Do not expand this into live
-  provider tests, public `/formalize` calls, proof generation, automatic new
+- P2C.8 benchmark helper UX hardening and safe opt-in decision gate. Add
+  per-case/per-strategy progress output, split benchmark cases into default
+  light checks and explicit opt-in heavy checks, document which cases can
+  trigger 10+ minute Mathlib/fallback runs, and use fuller direct checker
+  results before deciding whether any low-risk candidates should use the
+  experimental narrow-import strategy in production. Keep full Mathlib
+  fallback and all hard gates unchanged; do not expand this into live provider
+  tests, public `/formalize` calls, proof generation, automatic new
   definitions, or broad multi-round repair loops.
-- Native warm Lean worker/service work after P2C.7 if narrow imports are not
-  enough: prove a real warm Lean/Mathlib runtime behind the existing
+- Native warm Lean worker/service work after the P2C.8 decision gate if narrow
+  imports are not enough: prove a real warm Lean/Mathlib runtime behind the existing
   worker/backend flag, with parity, isolation, timeout, memory-bound, non-live
   direct checker smoke/benchmark, and rollback tests before any production
   enablement.

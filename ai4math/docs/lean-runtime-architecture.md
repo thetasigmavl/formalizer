@@ -33,6 +33,15 @@ safe generated imports and accepts only `PASS_WITH_SORRY`; every other
 generated-import result falls back to the full `import Mathlib` checker path.
 The default remains `mathlib`.
 
+P2C.7 has one partial VPS direct checker observation for simple Nat/Init cases:
+`init_true` and `nat_arithmetic` both returned `PASS_WITH_SORRY` without
+fallback under `generated_with_mathlib_fallback` and averaged about 4-10
+seconds, while the full `mathlib` strategy averaged about 400-436 seconds.
+This is a direct checker benchmark only, not a live `/formalize` end-to-end
+latency proof. Mathlib-heavy cases such as `Finset.range` finite sums and
+fallback probes still require fuller validation before any production opt-in.
+Fallback and all hard gates remain required.
+
 P2D.1 adds an API-level in-process formalize queue so `POST /formalize`
 returns quickly and a background worker runs the existing pipeline. This
 changes request scheduling only: the default Lean checker backend is still
@@ -709,6 +718,33 @@ experimental. It is a direct checker benchmark only, not a public `/formalize`
 latency result: real LLM-generated candidates may still include
 `import Mathlib`, and semantic validation plus human review remain separate
 pipeline stages.
+
+Partial P2C.7 VPS representative result:
+
+```text
+output_path: /data/p2c7-lean-import-strategy-20260607T113105Z.json
+scope: direct Lean checker only; not live /formalize
+total_runs: 4
+passed_runs: 4
+fallback_runs: 0
+
+case: init_true
+generated_with_mathlib_fallback: PASS_WITH_SORRY, avg_seconds=10.449, fallback=0
+mathlib: PASS_WITH_SORRY, avg_seconds=436.374, fallback=0
+decision: candidate_for_opt_in
+
+case: nat_arithmetic
+generated_with_mathlib_fallback: PASS_WITH_SORRY, avg_seconds=4.284, fallback=0
+mathlib: PASS_WITH_SORRY, avg_seconds=403.974, fallback=0
+decision: candidate_for_opt_in
+```
+
+Conclusion: simple Nat/Init theorem statements can benefit dramatically from
+safe generated imports in the direct checker benchmark. This still does not
+prove live public `/formalize` acceleration, because the run did not include a
+live LLM, public `/formalize`, semantic validation timing, or review flow, and
+it did not complete `finset_odd_sum`, `generated_import_fallback_probe`, or
+other heavier cases.
 
 The production default and rollback remain:
 

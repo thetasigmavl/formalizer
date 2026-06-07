@@ -144,7 +144,7 @@ Select a smaller subset with `AI4MATH_P2C5_CASES`, for example:
 
 ```bash
 cd /opt/ai4math/app/ai4math
-AI4MATH_P2C5_CASES="init_true nat_arithmetic finset_odd_sum" \
+AI4MATH_P2C5_CASES="init_true nat_arithmetic" \
 bash deploy/benchmark_lean_import_strategy.example.sh
 ```
 
@@ -158,6 +158,16 @@ candidate_for_opt_in
 fallback_required
 not_ready
 ```
+
+Operator guidance:
+
+- prefer light cases first, such as `init_true` and `nat_arithmetic`
+- do not run the full heavier corpus as a routine check
+- `finset_odd_sum`, `generated_import_fallback_probe`, invalid-module fallback
+  probes, and other Mathlib-heavy cases can trigger long full-Mathlib or
+  fallback checks and may produce little or no output for 10+ minutes
+- until P2C.8 improves the helper UX, expect limited progress feedback during
+  long cases
 
 Only stable `PASS_WITH_SORRY`, low fallback frequency, and a significant
 direct-checker speedup on realistic cases should justify any later limited
@@ -193,6 +203,36 @@ decision report, still with full Mathlib fallback and unchanged failure
 semantics. Do not treat direct checker benchmark output as live public
 `/formalize` latency unless a separate live benchmark is explicitly run and
 approved.
+
+Partial P2C.7 representative VPS result:
+
+```text
+output_path: /data/p2c7-lean-import-strategy-20260607T113105Z.json
+scope: direct Lean checker only; not live /formalize
+total_runs: 4
+passed_runs: 4
+fallback_runs: 0
+
+case: init_true
+generated_with_mathlib_fallback: PASS_WITH_SORRY, avg_seconds=10.449, fallback=0
+mathlib: PASS_WITH_SORRY, avg_seconds=436.374, fallback=0
+decision: candidate_for_opt_in
+
+case: nat_arithmetic
+generated_with_mathlib_fallback: PASS_WITH_SORRY, avg_seconds=4.284, fallback=0
+mathlib: PASS_WITH_SORRY, avg_seconds=403.974, fallback=0
+decision: candidate_for_opt_in
+```
+
+This result shows simple Nat/Init theorem statements can drop from roughly
+400-436 seconds to roughly 4-10 seconds in the direct checker benchmark under
+safe generated imports. It is not public `/formalize` end-to-end evidence.
+`finset_odd_sum`, `generated_import_fallback_probe`, and other heavier or
+closer-to-real cases did not complete in this result, so do not claim all
+common formalize requests speed up. The next recommended P2C step is P2C.8:
+add per-case/per-strategy progress output, split light and heavy case groups,
+document safe quick checks versus possible 10+ minute checks, and then make a
+safe opt-in decision from fuller benchmark evidence.
 
 ## P1A Ingress Verification
 
