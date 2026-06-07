@@ -42,6 +42,13 @@ latency proof. Mathlib-heavy cases such as `Finset.range` finite sums and
 fallback probes still require fuller validation before any production opt-in.
 Fallback and all hard gates remain required.
 
+P2C.8 hardens the direct benchmark helper, not the production checker path.
+The helper now defaults to the `light` case group, supports
+`light|representative|heavy|all`, prints per-run progress, warns on heavy
+cases, and writes partial reports on exceptions or interruption when possible.
+This improves operator safety for measurement only; production still defaults
+to `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+
 P2D.1 adds an API-level in-process formalize queue so `POST /formalize`
 returns quickly and a background worker runs the existing pipeline. This
 changes request scheduling only: the default Lean checker backend is still
@@ -761,10 +768,34 @@ Useful overrides:
 
 ```bash
 AI4MATH_P2C5_REPEATS=3 \
-AI4MATH_P2C5_CASES="init_true nat_identity finset_odd_sum int_arithmetic" \
-AI4MATH_P2C5_OUTPUT_PATH=/data/p2c7-lean-import-strategy.json \
+AI4MATH_P2C_CASE_GROUP=representative \
+AI4MATH_P2C5_OUTPUT_PATH=/data/p2c8-lean-import-strategy.json \
 bash deploy/benchmark_lean_import_strategy.example.sh
 ```
+
+Case groups:
+
+```text
+light
+  quick smoke cases: init_true, nat_identity, nat_arithmetic
+
+representative
+  light plus moderate Int/List/function cases; avoids known heavy fallback probes
+
+heavy
+  finset_odd_sum, generated_import_fallback_probe,
+  invalid_import_module_fallback; can take many minutes per strategy
+
+all
+  every case; requires explicit operator choice
+```
+
+The helper prints planned run count, current case id, case group, strategy,
+repeat index, started timestamp, finish status, elapsed seconds, and fallback
+use. Reports include `completed`, `aborted`, `error_count`, `started_at`,
+`finished_at`, `planned_runs`, and `completed_runs`. A partial report can be
+used for long-task diagnosis after checker exceptions or Ctrl-C, but failed or
+aborted runs are still failures and never pass.
 
 To list available cases without running Lean:
 
@@ -782,6 +813,11 @@ production on:
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
+
+P2C.9 is the next decision gate: use representative direct checker results to
+decide whether any low-risk domain/case shape may opt in to narrow imports in
+production. It must not treat direct checker results as public `/formalize`
+latency evidence.
 
 ### P2C.6 Prompt/Candidate Import Support
 
@@ -808,14 +844,14 @@ In the opt-in `generated_with_mathlib_fallback` mode, generated-import
 crashes still do not pass by themselves; they trigger the full Mathlib
 fallback and remain failures if fallback fails.
 
-P2C.6/P2C.7 stay scoped to import strategy support and measurement. They do
-not add proof generation, automatic new definitions, or broad multi-round
+P2C.6/P2C.7/P2C.8 stay scoped to import strategy support and measurement. They
+do not add proof generation, automatic new definitions, or broad multi-round
 repair loops, and they do not weaken the human-review trusted write boundary.
-The next step is an operator-owned VPS run of the realistic direct checker
-benchmark and a decision review, still with no live provider and no public
-`/formalize`, before considering any production-default change.
+The next step is P2C.9: use representative direct checker evidence, still with
+no live provider and no public `/formalize`, before considering any limited
+production opt-in.
 
-### Production Enablement After P2C.7
+### Production Enablement After P2C.9
 
 Enable any faster checker/import mode in production only after:
 

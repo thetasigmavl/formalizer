@@ -184,14 +184,20 @@ The recommended implementation is conservative:
    cases did not complete in this result. This remains direct checker only; it
    does not call live providers, Loogle, review endpoints, trusted writes, or
    public `/formalize`, and it is not a live `/formalize` latency result.
-8. P2C.8 harden benchmark helper operator UX and make the safe opt-in decision
-   gate explicit. Planned scope: print per-case/per-strategy progress, split
-   cases into default light checks and explicit opt-in heavy checks, document
-   which cases are safe quick checks versus possible 10+ minute
-   Mathlib/fallback checks, and then decide from fuller benchmark evidence
-   whether any low-risk production candidates should opt in to
-   `generated_with_mathlib_fallback`. Do not make
-   `generated_with_mathlib_fallback` the production default.
+8. P2C.8 harden benchmark helper operator UX and safety. Status:
+   implemented. The direct checker helper supports
+   `--case-group light|representative|heavy|all`, defaults to `light`, keeps
+   exact `--case`/`--cases` selection with comma-separated or
+   whitespace-separated ids, prints per-run progress, warns on heavy cases,
+   and writes partial reports on checker exceptions or `KeyboardInterrupt`
+   when possible. Reports include `completed`, `aborted`, `error_count`,
+   `started_at`, `finished_at`, `planned_runs`, and `completed_runs`.
+   Production default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`, and
+   `generated_with_mathlib_fallback` remains opt-in/experimental.
+9. P2C.9 use representative direct checker results to decide whether any
+   low-risk domains or case shapes may opt in to narrow imports in production.
+   This is a decision gate, not a default switch. Do not treat direct checker
+   results as public `/formalize` latency results.
 
 The preferred production target is a separate Lean checker service/container
 with a bounded queue and a long-lived warm Lean runtime inside it, if a local
@@ -223,13 +229,13 @@ Mathlib check. Rollback is:
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
-The next latency decision is P2C.8: improve the benchmark helper's operator UX,
-separate light and heavy case groups, document slow-case risk, and then make a
-safe opt-in decision from fuller direct checker evidence. Only stable
-`PASS_WITH_SORRY`, low fallback frequency, and a significant speedup on
-realistic candidates should justify a later limited opt-in. The benchmark must
-still not be confused with live public `/formalize` latency. The production
-default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; do not list
+The next latency decision is P2C.9: use representative direct checker evidence
+to decide whether any low-risk domains or case shapes may opt in to narrow
+imports in production. Only stable `PASS_WITH_SORRY`, low fallback frequency,
+and a significant speedup on realistic candidates should justify a later
+limited opt-in. The benchmark must still not be confused with live public
+`/formalize` latency. The production default remains
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; do not list
 `generated_with_mathlib_fallback` as the production default. Native warm Lean
 worker, Lean LSP/REPL adapter, or separate checker service work remains
 available later if imports are not enough.
@@ -281,9 +287,11 @@ has now verified a narrow-import direct checker improvement for the trivial
 `init_true` case only. P2C.6 connects safe import suggestions to candidate
 generation and the existing checker path, but still does not claim public
 `/formalize` latency improvement. P2C.7 adds the closer-to-real direct
-checker benchmark corpus and decision summary before any production-default
-change. The next latency phase is an operator-run VPS benchmark and decision
-review, not a live provider or public `/formalize` benchmark.
+checker benchmark corpus and decision summary. P2C.8 hardens benchmark helper
+UX and safety with light/representative/heavy/all case groups, progress
+output, and partial reports. The next latency phase is P2C.9: a decision gate
+based on representative direct checker results, not a live provider or public
+`/formalize` benchmark.
 
 ### P2D.1 Implementation Surface
 

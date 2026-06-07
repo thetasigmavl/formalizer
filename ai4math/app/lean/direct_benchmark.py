@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from app.lean.checker import (
     DEFAULT_LEAN_CHECKER_BACKEND,
@@ -24,14 +25,27 @@ from app.lean.imports import (
     LEAN_IMPORT_STRATEGY_ENV,
     normalize_import_strategy,
 )
+from app.lean.parser import LeanCheckStatus
 
 
 JsonDict = dict[str, Any]
 CheckCallable = Callable[..., LeanCheckResult]
-DEFAULT_REPORT_PATH = Path("benchmarks/reports/p2c7-lean-import-strategy.json")
+ProgressCallable = Callable[[str, Mapping[str, Any]], None]
+DEFAULT_REPORT_PATH = Path("benchmarks/reports/p2c8-lean-import-strategy.json")
 DEFAULT_STRATEGIES = (
     DEFAULT_LEAN_IMPORT_STRATEGY,
     GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY,
+)
+CASE_GROUP_LIGHT = "light"
+CASE_GROUP_REPRESENTATIVE = "representative"
+CASE_GROUP_HEAVY = "heavy"
+CASE_GROUP_ALL = "all"
+DEFAULT_CASE_GROUP = CASE_GROUP_LIGHT
+VALID_CASE_GROUPS = (
+    CASE_GROUP_LIGHT,
+    CASE_GROUP_REPRESENTATIVE,
+    CASE_GROUP_HEAVY,
+    CASE_GROUP_ALL,
 )
 DIRECT_CHECKER_SCOPE = (
     "direct Lean checker benchmark only; no live /formalize, LLM provider, "
@@ -50,6 +64,8 @@ class DirectBenchmarkCase:
     lean_code: str
     candidate_name: str | None = None
     import_expectation: str = "measure"
+    group: str = CASE_GROUP_LIGHT
+    operator_notes: str = "safe quick check"
 
     def to_dict(self) -> JsonDict:
         return asdict(self)
@@ -64,16 +80,22 @@ class DirectBenchmarkConfig:
     import_strategies: tuple[str, ...] = DEFAULT_STRATEGIES
     repeats: int = 1
     case_ids: tuple[str, ...] = ()
+    case_group: str = DEFAULT_CASE_GROUP
 
     def __post_init__(self) -> None:
         if self.timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         if self.repeats < 1:
             raise ValueError("repeats must be at least 1")
+        if self.case_group not in VALID_CASE_GROUPS:
+            raise ValueError(
+                f"case_group must be one of: {', '.join(VALID_CASE_GROUPS)}"
+            )
         normalized_strategies = tuple(
             normalize_import_strategy(strategy) for strategy in self.import_strategies
         )
         object.__setattr__(self, "import_strategies", normalized_strategies)
+        object.__setattr__(self, "case_ids", parse_case_ids(self.case_ids))
 
     def to_report_dict(self) -> JsonDict:
         return {
@@ -84,6 +106,7 @@ class DirectBenchmarkConfig:
             "import_strategies": list(self.import_strategies),
             "repeats": self.repeats,
             "case_ids": list(self.case_ids),
+            "case_group": self.case_group,
             "runner_scope": DIRECT_CHECKER_SCOPE,
         }
 
@@ -97,6 +120,8 @@ def default_benchmark_cases() -> tuple[DirectBenchmarkCase, ...]:
             description="Minimal theorem statement with a safe Init import.",
             candidate_name="p2c5_init_true",
             import_expectation="expected narrow generated-import pass",
+            group=CASE_GROUP_LIGHT,
+            operator_notes="safe quick smoke case; expected to be fast",
             lean_code="""\
 import Init
 
@@ -111,6 +136,8 @@ theorem p2c5_init_true : True := by
             description="Nat statement with a narrow Mathlib import.",
             candidate_name="p2c5_nat_identity",
             import_expectation="expected narrow generated-import pass",
+            group=CASE_GROUP_LIGHT,
+            operator_notes="safe quick Nat smoke case",
             lean_code="""\
 import Mathlib.Data.Nat.Basic
 
@@ -125,6 +152,8 @@ theorem p2c5_nat_identity (n : Nat) : n = n := by
             description="Nat arithmetic theorem-statement candidate with addition.",
             candidate_name="p2c7_nat_zero_add",
             import_expectation="expected narrow generated-import pass",
+            group=CASE_GROUP_LIGHT,
+            operator_notes="safe quick Nat arithmetic smoke case",
             lean_code="""\
 import Mathlib.Data.Nat.Basic
 
@@ -142,6 +171,10 @@ theorem p2c7_nat_zero_add (n : Nat) : 0 + n = n := by
             ),
             candidate_name="p2c5_sum_first_n_odd_numbers",
             import_expectation="measure; finite sums may still need fallback",
+            group=CASE_GROUP_HEAVY,
+            operator_notes=(
+                "heavy Finset/BigOperators case; may take many minutes per strategy"
+            ),
             lean_code="""\
 import Mathlib.Algebra.BigOperators.Ring.Finset
 import Mathlib.Data.Finset.Range
@@ -159,6 +192,8 @@ theorem p2c5_sum_first_n_odd_numbers (n : Nat) :
             description="Simple Int arithmetic theorem-statement candidate.",
             candidate_name="p2c7_int_add_comm",
             import_expectation="expected narrow generated-import pass",
+            group=CASE_GROUP_REPRESENTATIVE,
+            operator_notes="representative non-Nat arithmetic case",
             lean_code="""\
 import Mathlib.Data.Int.Basic
 
@@ -173,6 +208,8 @@ theorem p2c7_int_add_comm (a b : Int) : a + b = b + a := by
             description="Simple List theorem-statement candidate.",
             candidate_name="p2c7_list_append_nil",
             import_expectation="expected narrow generated-import pass",
+            group=CASE_GROUP_REPRESENTATIVE,
+            operator_notes="representative List case",
             lean_code="""\
 import Mathlib.Data.List.Basic
 
@@ -188,6 +225,8 @@ theorem p2c7_list_append_nil {alpha : Type} (xs : List alpha) :
             description="Simple function theorem-statement candidate.",
             candidate_name="p2c7_function_injective_comp",
             import_expectation="expected narrow generated-import pass",
+            group=CASE_GROUP_REPRESENTATIVE,
+            operator_notes="representative function/typeclass-free case",
             lean_code="""\
 import Mathlib.Logic.Function.Basic
 
@@ -208,6 +247,10 @@ theorem p2c7_function_injective_comp {alpha beta gamma : Type}
             ),
             candidate_name="p2c7_finset_sum_bad_narrow_import",
             import_expectation="expected fallback; safe module token is intentionally incomplete",
+            group=CASE_GROUP_HEAVY,
+            operator_notes=(
+                "heavy fallback probe; can trigger full Mathlib fallback and long waits"
+            ),
             lean_code="""\
 import Mathlib.Data.Nat.Basic
 
@@ -226,6 +269,10 @@ theorem p2c7_finset_sum_bad_narrow_import (n : Nat) :
             ),
             candidate_name="p2c7_invalid_import_module_fallback",
             import_expectation="expected fallback; invalid safe module must not bypass fallback",
+            group=CASE_GROUP_HEAVY,
+            operator_notes=(
+                "heavy invalid-module fallback probe; can trigger full Mathlib fallback"
+            ),
             lean_code="""\
 import Mathlib.Ai4Math.GeneratedImportProbe.DoesNotExist
 
@@ -243,56 +290,209 @@ def run_direct_benchmark(
     *,
     checker: CheckCallable = check_lean_candidate,
     cases: Sequence[DirectBenchmarkCase] | None = None,
+    progress: ProgressCallable | None = None,
 ) -> JsonDict:
-    selected_cases = select_cases(cases or default_benchmark_cases(), config.case_ids)
+    selected_cases = select_cases(
+        cases or default_benchmark_cases(),
+        config.case_ids,
+        case_group=config.case_group,
+    )
     runs: list[JsonDict] = []
+    started_at = _utc_now_iso()
+    planned_runs = len(selected_cases) * len(config.import_strategies) * config.repeats
+    aborted = False
+    abort_reason: str | None = None
 
+    _emit_progress(
+        progress,
+        "benchmark_start",
+        {
+            "started_at": started_at,
+            "planned_runs": planned_runs,
+            "case_group": config.case_group,
+            "selected_cases": [case.id for case in selected_cases],
+            "scope": DIRECT_CHECKER_SCOPE,
+        },
+    )
+
+    run_number = 0
     for strategy in config.import_strategies:
         for case in selected_cases:
-            for repeat_index in range(1, config.repeats + 1):
-                result = checker(
-                    case.lean_code,
-                    project_dir=config.project_dir,
-                    timeout_seconds=config.timeout_seconds,
-                    backend_name=config.backend_name,
-                    import_strategy=strategy,
+            if case.group == CASE_GROUP_HEAVY:
+                _emit_progress(
+                    progress,
+                    "heavy_case_warning",
+                    {
+                        "case_id": case.id,
+                        "case_group": case.group,
+                        "strategy": strategy,
+                        "warning": (
+                            "heavy case may take several minutes per strategy "
+                            "and can require full Mathlib fallback"
+                        ),
+                    },
                 )
-                runs.append(run_result_to_dict(case, strategy, repeat_index, result))
+            for repeat_index in range(1, config.repeats + 1):
+                run_number += 1
+                run_started_at = _utc_now_iso()
+                run_monotonic = time.monotonic()
+                progress_payload = {
+                    "run_number": run_number,
+                    "planned_runs": planned_runs,
+                    "case_id": case.id,
+                    "case_group": case.group,
+                    "strategy": strategy,
+                    "repeat_index": repeat_index,
+                    "repeats": config.repeats,
+                    "started_at": run_started_at,
+                }
+                _emit_progress(progress, "run_start", progress_payload)
+                try:
+                    result = checker(
+                        case.lean_code,
+                        project_dir=config.project_dir,
+                        timeout_seconds=config.timeout_seconds,
+                        backend_name=config.backend_name,
+                        import_strategy=strategy,
+                    )
+                except KeyboardInterrupt:
+                    elapsed = time.monotonic() - run_monotonic
+                    abort_reason = "KeyboardInterrupt"
+                    aborted = True
+                    error_run = run_error_to_dict(
+                        case,
+                        strategy,
+                        repeat_index,
+                        timeout_seconds=config.timeout_seconds,
+                        project_dir=config.project_dir,
+                        elapsed_seconds=elapsed,
+                        status="ABORTED",
+                        error=abort_reason,
+                        aborted=True,
+                    )
+                    runs.append(error_run)
+                    _emit_progress(
+                        progress,
+                        "run_aborted",
+                        {
+                            **progress_payload,
+                            "elapsed_seconds": elapsed,
+                            "status": "ABORTED",
+                            "fallback_used": False,
+                            "error": abort_reason,
+                        },
+                    )
+                    return finalize_report(
+                        config,
+                        selected_cases,
+                        runs,
+                        started_at=started_at,
+                        planned_runs=planned_runs,
+                        completed=False,
+                        aborted=aborted,
+                        abort_reason=abort_reason,
+                    )
+                except Exception as exc:
+                    elapsed = time.monotonic() - run_monotonic
+                    abort_reason = f"{type(exc).__name__}: {exc}"
+                    aborted = True
+                    error_run = run_error_to_dict(
+                        case,
+                        strategy,
+                        repeat_index,
+                        timeout_seconds=config.timeout_seconds,
+                        project_dir=config.project_dir,
+                        elapsed_seconds=elapsed,
+                        status=LeanCheckStatus.OTHER_ERROR.value,
+                        error=abort_reason,
+                        aborted=True,
+                    )
+                    runs.append(error_run)
+                    _emit_progress(
+                        progress,
+                        "run_error",
+                        {
+                            **progress_payload,
+                            "elapsed_seconds": elapsed,
+                            "status": LeanCheckStatus.OTHER_ERROR.value,
+                            "fallback_used": False,
+                            "error": abort_reason,
+                        },
+                    )
+                    return finalize_report(
+                        config,
+                        selected_cases,
+                        runs,
+                        started_at=started_at,
+                        planned_runs=planned_runs,
+                        completed=False,
+                        aborted=aborted,
+                        abort_reason=abort_reason,
+                    )
+                run = run_result_to_dict(case, strategy, repeat_index, result)
+                runs.append(run)
+                _emit_progress(
+                    progress,
+                    "run_finish",
+                    {
+                        **progress_payload,
+                        "elapsed_seconds": result.elapsed_seconds,
+                        "status": result.status.value,
+                        "passed": result.passed,
+                        "fallback_used": result.import_fallback_used,
+                    },
+                )
 
-    metrics = compute_metrics(runs)
-    summary = compute_summary(runs)
-    return {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "config": config.to_report_dict(),
-        "safety": {
-            "scope": "direct Lean checker benchmark",
-            "does_not_call": ["/formalize", "LLM providers", "Loogle", "review endpoints"],
-            "trusted_write_boundary": "unchanged; no trusted data is written",
-            "pass_rule": "reported from LeanCheckResult; only PASS_WITH_SORRY means passed",
-            "latency_scope": (
-                "direct checker only; does not represent live /formalize latency "
-                "unless separately verified"
-            ),
-        },
-        "cases": [case.to_dict() for case in selected_cases],
-        "runs": runs,
-        "metrics": metrics,
-        "summary": summary,
-    }
+    return finalize_report(
+        config,
+        selected_cases,
+        runs,
+        started_at=started_at,
+        planned_runs=planned_runs,
+        completed=True,
+        aborted=aborted,
+        abort_reason=abort_reason,
+    )
 
 
 def select_cases(
     cases: Sequence[DirectBenchmarkCase],
     case_ids: Sequence[str] = (),
+    *,
+    case_group: str = DEFAULT_CASE_GROUP,
 ) -> tuple[DirectBenchmarkCase, ...]:
-    if not case_ids:
-        return tuple(cases)
+    parsed_case_ids = parse_case_ids(case_ids)
+    if not parsed_case_ids:
+        if case_group not in VALID_CASE_GROUPS:
+            raise ValueError(
+                f"case_group must be one of: {', '.join(VALID_CASE_GROUPS)}"
+            )
+        return tuple(case for case in cases if case_matches_group(case, case_group))
 
     by_id = {case.id: case for case in cases}
-    missing = [case_id for case_id in case_ids if case_id not in by_id]
+    missing = [case_id for case_id in parsed_case_ids if case_id not in by_id]
     if missing:
         raise ValueError(f"Unknown benchmark case id(s): {', '.join(missing)}")
-    return tuple(by_id[case_id] for case_id in case_ids)
+    return tuple(by_id[case_id] for case_id in parsed_case_ids)
+
+
+def parse_case_ids(values: Sequence[object] = ()) -> tuple[str, ...]:
+    """Parse comma-separated or whitespace-separated benchmark case ids."""
+
+    parsed: list[str] = []
+    for raw in _flatten_values(values):
+        for token in str(raw).replace(",", " ").split():
+            if token:
+                parsed.append(token)
+    return tuple(parsed)
+
+
+def case_matches_group(case: DirectBenchmarkCase, case_group: str) -> bool:
+    if case_group == CASE_GROUP_ALL:
+        return True
+    if case_group == CASE_GROUP_REPRESENTATIVE:
+        return case.group in {CASE_GROUP_LIGHT, CASE_GROUP_REPRESENTATIVE}
+    return case.group == case_group
 
 
 def run_result_to_dict(
@@ -305,6 +505,8 @@ def run_result_to_dict(
         "case_id": case.id,
         "candidate_name": case.candidate_name or case.id,
         "description": case.description,
+        "case_group": case.group,
+        "operator_notes": case.operator_notes,
         "repeat_index": repeat_index,
         "import_strategy": strategy,
         "status": result.status.value,
@@ -323,6 +525,89 @@ def run_result_to_dict(
         "import_fallback_used": result.import_fallback_used,
         "stderr_tail": _tail(result.stderr),
         "stdout_tail": _tail(result.stdout),
+    }
+
+
+def run_error_to_dict(
+    case: DirectBenchmarkCase,
+    strategy: str,
+    repeat_index: int,
+    *,
+    timeout_seconds: float,
+    project_dir: str | None,
+    elapsed_seconds: float,
+    status: str,
+    error: str,
+    aborted: bool,
+) -> JsonDict:
+    return {
+        "case_id": case.id,
+        "candidate_name": case.candidate_name or case.id,
+        "description": case.description,
+        "case_group": case.group,
+        "operator_notes": case.operator_notes,
+        "repeat_index": repeat_index,
+        "import_strategy": strategy,
+        "status": status,
+        "classification": status,
+        "passed": False,
+        "elapsed_seconds": elapsed_seconds,
+        "timeout_seconds": timeout_seconds,
+        "returncode": None,
+        "project_dir": project_dir,
+        "candidate_path": None,
+        "command": [],
+        "message": error,
+        "error": error,
+        "aborted": aborted,
+        "rejected_by_sanitizer": False,
+        "sanitizer_reason": None,
+        "import_attempts": [],
+        "import_fallback_used": False,
+        "stderr_tail": "",
+        "stdout_tail": "",
+    }
+
+
+def finalize_report(
+    config: DirectBenchmarkConfig,
+    selected_cases: Sequence[DirectBenchmarkCase],
+    runs: Sequence[Mapping[str, Any]],
+    *,
+    started_at: str,
+    planned_runs: int,
+    completed: bool,
+    aborted: bool,
+    abort_reason: str | None = None,
+) -> JsonDict:
+    finished_at = _utc_now_iso()
+    metrics = compute_metrics(runs)
+    error_count = sum(1 for run in runs if run.get("passed") is not True)
+    return {
+        "timestamp": finished_at,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "completed": completed,
+        "aborted": aborted,
+        "abort_reason": abort_reason,
+        "planned_runs": planned_runs,
+        "completed_runs": len(runs),
+        "error_count": error_count,
+        "config": config.to_report_dict(),
+        "safety": {
+            "scope": "direct Lean checker benchmark",
+            "does_not_call": ["/formalize", "LLM providers", "Loogle", "review endpoints"],
+            "trusted_write_boundary": "unchanged; no trusted data is written",
+            "pass_rule": "reported from LeanCheckResult; only PASS_WITH_SORRY means passed",
+            "latency_scope": (
+                "direct checker only; does not represent live /formalize latency "
+                "unless separately verified"
+            ),
+        },
+        "cases": [case.to_dict() for case in selected_cases],
+        "runs": list(runs),
+        "metrics": metrics,
+        "summary": compute_summary(runs),
     }
 
 
@@ -516,8 +801,13 @@ def write_json_report(report: Mapping[str, Any], output_path: str | Path) -> Non
 
 def print_summary(report: Mapping[str, Any]) -> None:
     metrics = report.get("metrics") or {}
-    print("p2c7 direct Lean checker benchmark")
+    print("p2c8 direct Lean checker benchmark")
     print("scope: direct checker only; not a live /formalize latency benchmark")
+    print(f"completed: {report.get('completed')}")
+    print(f"aborted: {report.get('aborted')}")
+    print(f"planned_runs: {report.get('planned_runs')}")
+    print(f"completed_runs: {report.get('completed_runs')}")
+    print(f"error_count: {report.get('error_count')}")
     print(f"total_runs: {metrics.get('total_runs')}")
     print(f"passed_runs: {metrics.get('passed_runs')}")
     print(f"fallback_runs: {metrics.get('fallback_runs')}")
@@ -554,17 +844,82 @@ def print_summary(report: Mapping[str, Any]) -> None:
 
 
 def print_case_list(cases: Sequence[DirectBenchmarkCase] | None = None) -> None:
-    print("p2c7 direct Lean checker benchmark cases")
+    print("p2c8 direct Lean checker benchmark cases")
     print("scope: direct checker only; listing cases does not run Lean")
     for case in cases or default_benchmark_cases():
         print(
-            "{case_id}\t{candidate_name}\t{expectation}\t{description}".format(
+            "{case_id}\tgroup={group}\tcandidate={candidate_name}\t"
+            "expectation={expectation}\tnotes={notes}\tdescription={description}".format(
                 case_id=case.id,
+                group=case.group,
                 candidate_name=case.candidate_name or case.id,
                 expectation=case.import_expectation,
+                notes=case.operator_notes,
                 description=case.description,
             )
         )
+
+
+def print_progress(event: str, payload: Mapping[str, Any]) -> None:
+    if event == "benchmark_start":
+        print(
+            "progress: benchmark_start planned_runs={planned} case_group={group} "
+            "started_at={started} selected_cases={cases}".format(
+                planned=payload.get("planned_runs"),
+                group=payload.get("case_group"),
+                started=payload.get("started_at"),
+                cases=",".join(payload.get("selected_cases") or []),
+            ),
+            flush=True,
+        )
+        return
+    if event == "heavy_case_warning":
+        print(
+            "warning: heavy_case case={case_id} strategy={strategy} note={warning}".format(
+                case_id=payload.get("case_id"),
+                strategy=payload.get("strategy"),
+                warning=payload.get("warning"),
+            ),
+            flush=True,
+        )
+        return
+    if event == "run_start":
+        print(
+            "progress: run_start {run}/{planned} case={case_id} group={group} "
+            "strategy={strategy} repeat={repeat}/{repeats} started_at={started}".format(
+                run=payload.get("run_number"),
+                planned=payload.get("planned_runs"),
+                case_id=payload.get("case_id"),
+                group=payload.get("case_group"),
+                strategy=payload.get("strategy"),
+                repeat=payload.get("repeat_index"),
+                repeats=payload.get("repeats"),
+                started=payload.get("started_at"),
+            ),
+            flush=True,
+        )
+        return
+    if event in {"run_finish", "run_error", "run_aborted"}:
+        print(
+            "progress: {event} {run}/{planned} case={case_id} group={group} "
+            "strategy={strategy} repeat={repeat}/{repeats} status={status} "
+            "elapsed_seconds={elapsed} fallback_used={fallback}".format(
+                event=event,
+                run=payload.get("run_number"),
+                planned=payload.get("planned_runs"),
+                case_id=payload.get("case_id"),
+                group=payload.get("case_group"),
+                strategy=payload.get("strategy"),
+                repeat=payload.get("repeat_index"),
+                repeats=payload.get("repeats"),
+                status=payload.get("status"),
+                elapsed=_format_seconds(payload.get("elapsed_seconds")),
+                fallback=payload.get("fallback_used"),
+            ),
+            flush=True,
+        )
+        if payload.get("error"):
+            print(f"progress: error={payload.get('error')}", flush=True)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -581,23 +936,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             backend_name=args.backend,
             import_strategies=tuple(args.strategy) or DEFAULT_STRATEGIES,
             repeats=args.repeats,
-            case_ids=tuple(args.case),
+            case_ids=parse_case_ids(args.case),
+            case_group=args.case_group,
         )
-        report = run_direct_benchmark(config)
+        report = run_direct_benchmark(config, progress=print_progress)
         if args.output:
             write_json_report(report, args.output)
-            print(f"Wrote P2C.7 benchmark JSON report to {args.output}")
+            print(f"Wrote P2C.8 benchmark JSON report to {args.output}")
         print_summary(report)
     except Exception as exc:
-        print(f"p2c7 benchmark error: {exc}", file=sys.stderr)
+        print(f"p2c8 benchmark error: {exc}", file=sys.stderr)
         return 1
-    return 0
+    return 0 if report.get("completed") is True else 1
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Run operator-approved direct Lean checker benchmarks for P2C.7. "
+            "Run operator-approved direct Lean checker benchmarks for P2C.8. "
             "This does not call /formalize, LLM providers, Loogle, or review endpoints."
         )
     )
@@ -645,10 +1001,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Repeat count per case and strategy.",
     )
     parser.add_argument(
+        "--case-group",
+        choices=VALID_CASE_GROUPS,
+        default=DEFAULT_CASE_GROUP,
+        help=(
+            "Benchmark case group to run when --case is not provided. "
+            "Defaults to light; heavy/all must be explicit."
+        ),
+    )
+    parser.add_argument(
         "--case",
+        "--cases",
         action="append",
+        nargs="+",
         default=[],
-        help="Benchmark case id to run. May be repeated. Defaults to all cases.",
+        help=(
+            "Benchmark case id(s) to run. May be repeated and may contain "
+            "comma-separated or whitespace-separated ids. Overrides --case-group."
+        ),
     )
     return parser
 
@@ -657,6 +1027,31 @@ def _tail(value: str, *, max_chars: int = 2000) -> str:
     if len(value) <= max_chars:
         return value
     return value[-max_chars:]
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _emit_progress(
+    progress: ProgressCallable | None,
+    event: str,
+    payload: Mapping[str, Any],
+) -> None:
+    if progress is None:
+        return
+    progress(event, payload)
+
+
+def _flatten_values(values: Sequence[object] | object) -> Iterable[object]:
+    if isinstance(values, str):
+        yield values
+        return
+    if isinstance(values, Sequence):
+        for value in values:
+            yield from _flatten_values(value)
+        return
+    yield values
 
 
 def _format_seconds(value: object) -> str:

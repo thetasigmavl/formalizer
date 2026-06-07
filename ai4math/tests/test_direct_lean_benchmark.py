@@ -8,9 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from app.lean.direct_benchmark import (
+    CASE_GROUP_ALL,
+    CASE_GROUP_HEAVY,
+    CASE_GROUP_LIGHT,
+    CASE_GROUP_REPRESENTATIVE,
     DECISION_CANDIDATE_FOR_OPT_IN,
     DECISION_FALLBACK_REQUIRED,
     DECISION_NOT_READY,
+    DEFAULT_CASE_GROUP,
     DirectBenchmarkCase,
     DirectBenchmarkConfig,
     compute_case_decisions,
@@ -19,6 +24,7 @@ from app.lean.direct_benchmark import (
     compute_summary,
     default_benchmark_cases,
     main,
+    parse_case_ids,
     run_direct_benchmark,
     select_cases,
     write_json_report,
@@ -30,8 +36,10 @@ from app.lean.sanitizer import sanitize_lean_candidate
 
 
 class FakeDirectChecker:
-    def __init__(self) -> None:
+    def __init__(self, *, raise_on_call: int | None = None, exception: Exception | None = None) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.raise_on_call = raise_on_call
+        self.exception = exception or RuntimeError("fake checker failure")
 
     def __call__(
         self,
@@ -42,6 +50,7 @@ class FakeDirectChecker:
         backend_name: str,
         import_strategy: str,
     ) -> LeanCheckResult:
+        call_number = len(self.calls) + 1
         self.calls.append(
             {
                 "lean_code": lean_code,
@@ -51,6 +60,8 @@ class FakeDirectChecker:
                 "import_strategy": import_strategy,
             }
         )
+        if self.raise_on_call is not None and call_number == self.raise_on_call:
+            raise self.exception
         fallback_used = import_strategy == "generated_with_mathlib_fallback" and any(
             marker in lean_code
             for marker in (
@@ -134,6 +145,10 @@ class DirectLeanBenchmarkTests(unittest.TestCase):
                 "invalid_import_module_fallback",
             ],
         )
+        self.assertEqual(
+            {case.group for case in cases},
+            {CASE_GROUP_LIGHT, CASE_GROUP_REPRESENTATIVE, CASE_GROUP_HEAVY},
+        )
         self.assertEqual(len({case.id for case in cases}), len(cases))
         self.assertEqual(len({case.candidate_name for case in cases}), len(cases))
         for case in cases:
@@ -180,6 +195,14 @@ class DirectLeanBenchmarkTests(unittest.TestCase):
         report = run_direct_benchmark(config, checker=checker, cases=cases)
 
         self.assertEqual(len(checker.calls), 8)
+        self.assertTrue(report["completed"])
+        self.assertFalse(report["aborted"])
+        self.assertEqual(report["planned_runs"], 8)
+        self.assertEqual(report["completed_runs"], 8)
+        self.assertEqual(report["error_count"], 0)
+        self.assertIn("started_at", report)
+        self.assertIn("finished_at", report)
+        self.assertEqual(report["config"]["case_group"], DEFAULT_CASE_GROUP)
         self.assertEqual(report["metrics"]["total_runs"], 8)
         self.assertEqual(report["metrics"]["passed_runs"], 8)
         self.assertEqual(report["metrics"]["fallback_runs"], 2)
@@ -206,6 +229,72 @@ class DirectLeanBenchmarkTests(unittest.TestCase):
             report["safety"]["does_not_call"],
             ["/formalize", "LLM providers", "Loogle", "review endpoints"],
         )
+
+    def test_default_group_is_light(self) -> None:
+        config = DirectBenchmarkConfig()
+        self.assertEqual(config.case_group, CASE_GROUP_LIGHT)
+
+        selected = select_cases(default_benchmark_cases(), case_group=config.case_group)
+
+        self.assertEqual(
+            [case.id for case in selected],
+            ["init_true", "nat_identity", "nat_arithmetic"],
+        )
+
+    def test_case_group_membership(self) -> None:
+        cases = default_benchmark_cases()
+
+        self.assertEqual(
+            [case.id for case in select_cases(cases, case_group=CASE_GROUP_LIGHT)],
+            ["init_true", "nat_identity", "nat_arithmetic"],
+        )
+        self.assertEqual(
+            [case.id for case in select_cases(cases, case_group=CASE_GROUP_REPRESENTATIVE)],
+            [
+                "init_true",
+                "nat_identity",
+                "nat_arithmetic",
+                "int_arithmetic",
+                "list_append_nil",
+                "function_injective_comp",
+            ],
+        )
+        self.assertEqual(
+            [case.id for case in select_cases(cases, case_group=CASE_GROUP_HEAVY)],
+            [
+                "finset_odd_sum",
+                "generated_import_fallback_probe",
+                "invalid_import_module_fallback",
+            ],
+        )
+        self.assertEqual(
+            [case.id for case in select_cases(cases, case_group=CASE_GROUP_ALL)],
+            [case.id for case in cases],
+        )
+
+    def test_comma_separated_cases_parse_correctly(self) -> None:
+        self.assertEqual(
+            parse_case_ids(("init_true,nat_arithmetic",)),
+            ("init_true", "nat_arithmetic"),
+        )
+        selected = select_cases(default_benchmark_cases(), ("init_true,nat_arithmetic",))
+        self.assertEqual([case.id for case in selected], ["init_true", "nat_arithmetic"])
+
+    def test_whitespace_separated_cases_parse_correctly(self) -> None:
+        self.assertEqual(
+            parse_case_ids(("init_true nat_arithmetic",)),
+            ("init_true", "nat_arithmetic"),
+        )
+        selected = select_cases(default_benchmark_cases(), ("init_true nat_arithmetic",))
+        self.assertEqual([case.id for case in selected], ["init_true", "nat_arithmetic"])
+
+    def test_cases_cli_alias_parses_multiple_ids(self) -> None:
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            exit_code = main(["--list-cases", "--cases", "init_true,nat_arithmetic"])
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("init_true", stdout.getvalue())
 
     def test_summary_classifies_generated_pass_faster_as_candidate_for_opt_in(self) -> None:
         summary = compute_summary(
@@ -341,6 +430,7 @@ class DirectLeanBenchmarkTests(unittest.TestCase):
         output = stdout.getvalue()
         self.assertIn("init_true", output)
         self.assertIn("invalid_import_module_fallback", output)
+        self.assertIn("group=heavy", output)
         self.assertIn("does not run Lean", output)
 
     def test_select_cases_rejects_unknown_ids(self) -> None:
@@ -354,6 +444,82 @@ class DirectLeanBenchmarkTests(unittest.TestCase):
             DirectBenchmarkConfig(repeats=0)
         with self.assertRaisesRegex(ValueError, "AI4MATH_LEAN_IMPORT_STRATEGY"):
             DirectBenchmarkConfig(import_strategies=("bad",))
+        with self.assertRaisesRegex(ValueError, "case_group"):
+            DirectBenchmarkConfig(case_group="bad")
+
+    def test_progress_events_include_start_finish_and_groups(self) -> None:
+        events: list[tuple[str, dict[str, Any]]] = []
+
+        def progress(event: str, payload: Any) -> None:
+            events.append((event, dict(payload)))
+
+        checker = FakeDirectChecker()
+        config = DirectBenchmarkConfig(
+            project_dir="/lean-project",
+            timeout_seconds=600.0,
+            backend_name="subprocess",
+            import_strategies=("mathlib",),
+            repeats=1,
+            case_group=CASE_GROUP_LIGHT,
+        )
+
+        report = run_direct_benchmark(config, checker=checker, progress=progress)
+
+        self.assertTrue(report["completed"])
+        self.assertEqual(events[0][0], "benchmark_start")
+        self.assertEqual(events[0][1]["planned_runs"], 3)
+        start_events = [payload for event, payload in events if event == "run_start"]
+        finish_events = [payload for event, payload in events if event == "run_finish"]
+        self.assertEqual(len(start_events), 3)
+        self.assertEqual(len(finish_events), 3)
+        self.assertEqual(start_events[0]["case_group"], CASE_GROUP_LIGHT)
+        self.assertEqual(finish_events[0]["status"], LeanCheckStatus.PASS_WITH_SORRY.value)
+        self.assertFalse(finish_events[0]["fallback_used"])
+
+    def test_partial_report_on_checker_exception_keeps_completed_runs(self) -> None:
+        checker = FakeDirectChecker(raise_on_call=2, exception=RuntimeError("boom"))
+        config = DirectBenchmarkConfig(
+            project_dir="/lean-project",
+            timeout_seconds=600.0,
+            backend_name="subprocess",
+            import_strategies=("mathlib",),
+            repeats=1,
+            case_group=CASE_GROUP_LIGHT,
+        )
+
+        report = run_direct_benchmark(config, checker=checker)
+
+        self.assertFalse(report["completed"])
+        self.assertTrue(report["aborted"])
+        self.assertIn("RuntimeError: boom", report["abort_reason"])
+        self.assertEqual(report["planned_runs"], 3)
+        self.assertEqual(report["completed_runs"], 2)
+        self.assertEqual(report["metrics"]["passed_runs"], 1)
+        self.assertEqual(report["error_count"], 1)
+        self.assertEqual(report["runs"][0]["status"], LeanCheckStatus.PASS_WITH_SORRY.value)
+        self.assertEqual(report["runs"][1]["status"], LeanCheckStatus.OTHER_ERROR.value)
+        self.assertFalse(report["runs"][1]["passed"])
+        self.assertIn("RuntimeError: boom", report["runs"][1]["error"])
+
+    def test_partial_report_on_keyboard_interrupt_marks_aborted(self) -> None:
+        checker = FakeDirectChecker(raise_on_call=1, exception=KeyboardInterrupt())
+        config = DirectBenchmarkConfig(
+            project_dir="/lean-project",
+            timeout_seconds=600.0,
+            backend_name="subprocess",
+            import_strategies=("mathlib",),
+            repeats=1,
+            case_group=CASE_GROUP_LIGHT,
+        )
+
+        report = run_direct_benchmark(config, checker=checker)
+
+        self.assertFalse(report["completed"])
+        self.assertTrue(report["aborted"])
+        self.assertEqual(report["abort_reason"], "KeyboardInterrupt")
+        self.assertEqual(report["completed_runs"], 1)
+        self.assertEqual(report["runs"][0]["status"], "ABORTED")
+        self.assertFalse(report["runs"][0]["passed"])
 
     def test_compute_metrics_groups_case_strategy(self) -> None:
         metrics = compute_metrics(

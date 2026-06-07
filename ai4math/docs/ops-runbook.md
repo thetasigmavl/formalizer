@@ -111,7 +111,7 @@ Do not use routine health checks or cron to call `/formalize`; direct checker
 smoke for a future worker must be operator-approved and must not run live
 OpenAI or Loogle requests.
 
-P2C.5/P2C.7 provide an operator-run direct checker benchmark for the
+P2C.5/P2C.7/P2C.8 provide an operator-run direct checker benchmark for the
 experimental import strategy. It is not a health check, cron job, public
 `/formalize` smoke, or production-default change.
 `deploy/benchmark_lean_import_strategy.example.sh` is a host-side wrapper that
@@ -127,8 +127,9 @@ The helper runs controlled theorem-statement snippets inside the API container
 against `/lean-project` and compares `mathlib` with
 `generated_with_mathlib_fallback`. It writes a JSON report under `/data` by
 default with classifications, elapsed seconds, import attempts, fallback
-frequency, and P2C.7 decision summaries. It does not call LLM providers,
-Loogle, `/formalize`, review endpoints, or trusted write paths.
+frequency, case decisions, progress/partial-report metadata, and P2C.8 case
+group information. It does not call LLM providers, Loogle, `/formalize`,
+review endpoints, or trusted write paths.
 
 List available cases without running Lean:
 
@@ -140,34 +141,65 @@ AI4MATH_P2C5_LIST_CASES=1 \
 bash deploy/benchmark_lean_import_strategy.example.sh
 ```
 
-Select a smaller subset with `AI4MATH_P2C5_CASES`, for example:
+The default case group is `light`, suitable for quick smoke checks:
 
 ```bash
 cd /opt/ai4math/app/ai4math
-AI4MATH_P2C5_CASES="init_true nat_arithmetic" \
 bash deploy/benchmark_lean_import_strategy.example.sh
 ```
 
-The P2C.7 corpus is closer to real generated theorem statements: Nat
-arithmetic, `Finset.range` finite sums, Int arithmetic, List/function
-statements, a likely fallback probe, and a safe-looking invalid generated
-Mathlib module probe. The report classifies cases as:
+Select a case group explicitly:
+
+```bash
+AI4MATH_P2C_CASE_GROUP=representative \
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+Select exact cases with comma-separated or whitespace-separated ids:
+
+```bash
+AI4MATH_P2C5_CASES="init_true,nat_arithmetic" \
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+Case groups:
+
+```text
+light
+  quick smoke cases: init_true, nat_identity, nat_arithmetic
+
+representative
+  light plus moderate Int/List/function cases; avoids known heavy fallback probes
+
+heavy
+  finset_odd_sum, generated_import_fallback_probe,
+  invalid_import_module_fallback; can take many minutes per strategy
+
+all
+  every case; requires explicit operator choice
+```
+
+Operator guidance:
+
+- prefer light cases first, such as `init_true` and `nat_arithmetic`
+- do not run `heavy` or `all` as a routine check
+- `finset_odd_sum`, `generated_import_fallback_probe`, invalid-module fallback
+  probes, and other Mathlib-heavy cases can trigger long full-Mathlib or
+  fallback checks and may produce little or no output for 10+ minutes
+- P2C.8 progress output prints planned run count, current case, group,
+  strategy, repeat index, start time, finish status, elapsed seconds, and
+  fallback use
+- partial reports include completed runs plus `completed`, `aborted`,
+  `error_count`, `started_at`, `finished_at`, `planned_runs`, and
+  `completed_runs`
+
+The report classifies cases as:
 
 ```text
 candidate_for_opt_in
 fallback_required
 not_ready
 ```
-
-Operator guidance:
-
-- prefer light cases first, such as `init_true` and `nat_arithmetic`
-- do not run the full heavier corpus as a routine check
-- `finset_odd_sum`, `generated_import_fallback_probe`, invalid-module fallback
-  probes, and other Mathlib-heavy cases can trigger long full-Mathlib or
-  fallback checks and may produce little or no output for 10+ minutes
-- until P2C.8 improves the helper UX, expect limited progress feedback during
-  long cases
 
 Only stable `PASS_WITH_SORRY`, low fallback frequency, and a significant
 direct-checker speedup on realistic cases should justify any later limited
@@ -229,10 +261,10 @@ This result shows simple Nat/Init theorem statements can drop from roughly
 safe generated imports. It is not public `/formalize` end-to-end evidence.
 `finset_odd_sum`, `generated_import_fallback_probe`, and other heavier or
 closer-to-real cases did not complete in this result, so do not claim all
-common formalize requests speed up. The next recommended P2C step is P2C.8:
-add per-case/per-strategy progress output, split light and heavy case groups,
-document safe quick checks versus possible 10+ minute checks, and then make a
-safe opt-in decision from fuller benchmark evidence.
+common formalize requests speed up. P2C.8 is now implemented; the next
+recommended P2C step is P2C.9, using representative direct checker benchmark
+results to decide whether any low-risk domain/case shape may opt in to narrow
+imports in production.
 
 ## P1A Ingress Verification
 

@@ -83,9 +83,11 @@ but it is not a public `/formalize` latency result. Production should remain
 on `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. P2C.6 now connects
 prompt/candidate import suggestions to the existing safe checker path without
 changing that default. P2C.7 adds the closer-to-real direct checker corpus and
-decision report before any production-default change. Native warm Lean
-worker/server work remains later if narrow imports do not reduce direct
-checker latency enough.
+decision report; P2C.8 hardens the helper with light/representative/heavy/all
+case groups, progress output, and partial reports before any
+production-default change. P2C.9 is the next narrow-import opt-in decision
+gate. Native warm Lean worker/server work remains later if narrow imports do
+not reduce direct checker latency enough.
 
 This does not expand scope. The system generates theorem statements with
 `by sorry`; it does not generate proofs. Lean `TIMEOUT`, `SYNTAX_ERROR`, and
@@ -381,7 +383,7 @@ until parity, timeout, memory, isolation, and rollback tests pass. If a future
 private Compose network, keep default concurrency at 1 on this small VPS until
 profiling supports more, and preserve the current fallback to subprocess mode.
 
-P2C.5/P2C.7 provide an operator-run direct checker benchmark for the
+P2C.5/P2C.7/P2C.8 provide an operator-run direct checker benchmark for the
 experimental generated-import strategy. It compares
 `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` with
 `generated_with_mathlib_fallback` through controlled theorem-statement
@@ -404,8 +406,8 @@ Optional overrides:
 
 ```bash
 AI4MATH_P2C5_REPEATS=3 \
-AI4MATH_P2C5_CASES="init_true nat_arithmetic" \
-AI4MATH_P2C5_OUTPUT_PATH=/data/p2c7-lean-import-strategy.json \
+AI4MATH_P2C_CASE_GROUP=representative \
+AI4MATH_P2C5_OUTPUT_PATH=/data/p2c8-lean-import-strategy.json \
 bash deploy/benchmark_lean_import_strategy.example.sh
 ```
 
@@ -430,13 +432,30 @@ fallback_required
 not_ready
 ```
 
-Operator benchmark guidance: start with light cases such as `init_true` and
-`nat_arithmetic`. Do not run the full heavier corpus as a routine check.
-`finset_odd_sum`, `generated_import_fallback_probe`, invalid-module fallback
-probes, and other Mathlib-heavy cases can trigger long full-Mathlib or
-fallback checks and may produce little or no output for 10+ minutes. P2C.8
-should harden the helper UX with per-case/per-strategy progress output and
-explicit light/heavy case grouping.
+P2C.8 case groups:
+
+```text
+light
+  quick smoke cases: init_true, nat_identity, nat_arithmetic
+
+representative
+  light plus moderate Int/List/function cases; avoids known heavy fallback probes
+
+heavy
+  finset_odd_sum, generated_import_fallback_probe,
+  invalid_import_module_fallback; can take many minutes per strategy
+
+all
+  every case; requires explicit operator choice
+```
+
+Operator benchmark guidance: default group is `light`. Start there, and do not
+run `heavy` or `all` as a routine check. Heavy Mathlib/fallback cases can take
+many minutes per strategy. The P2C.8 helper prints planned run count, current
+case, group, strategy, repeat index, start time, finish status, elapsed
+seconds, and fallback use. Partial reports include completed runs plus
+`completed`, `aborted`, `error_count`, `started_at`, `finished_at`,
+`planned_runs`, and `completed_runs`.
 
 The first verified VPS result used
 `AI4MATH_P2C5_CASES=init_true`, `AI4MATH_P2C5_REPEATS=1`, and
@@ -485,6 +504,11 @@ generated imports. It is not public `/formalize` end-to-end evidence.
 closer-to-real cases did not complete in this result, so do not claim all
 common formalize requests speed up. Production default remains unchanged:
 `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+
+P2C.8 is now implemented. The next P2C step is P2C.9: use representative
+direct checker benchmark results to decide whether any low-risk domain/case
+shape may opt in to narrow imports in production. This remains a direct
+checker decision gate, not a public `/formalize` latency benchmark.
 
 P2D.1 makes exact `POST /formalize` create a persisted task and enqueue
 background work quickly, while clients poll `GET /formalize/{task_id}`. This
