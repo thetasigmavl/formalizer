@@ -618,7 +618,53 @@ Keep `AI4MATH_LEAN_CHECKER_BACKEND=subprocess`,
 `AI4MATH_LEAN_TIMEOUT_SECONDS=600`, and the current public async queue behavior
 until the import strategy is proven.
 
-### P2C.5 Production Enablement
+### P2C.5 Direct Checker Benchmark
+
+Implemented as an operator-run benchmark helper, not an automatic deployment
+or production-default change:
+
+```bash
+cd /opt/ai4math/app/ai4math
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+The helper runs `python -m app.lean.direct_benchmark` inside the API container
+against `/lean-project`. It compares:
+
+```text
+mathlib
+generated_with_mathlib_fallback
+```
+
+The benchmark cases are controlled theorem-statement snippets with `by sorry`.
+They include a minimal `Init` import case, a narrow `Mathlib.Data.Nat.Basic`
+case, and a production-shaped finite-sum case with narrow generated imports.
+The JSON report records `LeanCheckResult` classifications, elapsed seconds,
+commands, stderr/stdout tails, import attempts, and whether full Mathlib
+fallback was used.
+
+The helper must not be used as cron or routine uptime monitoring. It does not
+call `/formalize`, LLM providers, Loogle, review endpoints, or trusted-data
+write paths. It measures checker runtime only; it does not validate semantic
+faithfulness and cannot promote a candidate to trusted data.
+
+Useful overrides:
+
+```bash
+AI4MATH_P2C5_REPEATS=3 \
+AI4MATH_P2C5_CASES="init_true nat_identity finset_odd_sum" \
+AI4MATH_P2C5_OUTPUT_PATH=/data/p2c5-lean-import-strategy.json \
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+If the experimental strategy fails or falls back frequently, keep production
+on:
+
+```text
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+```
+
+### Production Enablement After P2C.5
 
 Enable any faster checker/import mode in production only after:
 

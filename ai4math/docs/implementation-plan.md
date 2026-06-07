@@ -142,8 +142,14 @@ The recommended implementation is conservative:
    result.
 5. P2C.5 run an operator-approved VPS/direct checker benchmark, not live
    provider or public `/formalize`, before any production-default change.
-   Native warm worker/service work remains later if narrow imports are not
-   enough.
+   Status: implemented as an operator-run direct checker benchmark helper.
+   `app.lean.direct_benchmark` and
+   `deploy/benchmark_lean_import_strategy.example.sh` compare `mathlib`
+   against `generated_with_mathlib_fallback` through controlled Lean theorem
+   snippets only. The helper reports classifications, elapsed time, import
+   attempts, and fallback frequency. It does not call `/formalize`, LLM
+   providers, Loogle, review endpoints, or trusted-data write paths. Native
+   warm worker/service work remains later if narrow imports are not enough.
 
 The preferred production target is a separate Lean checker service/container
 with a bounded queue and a long-lived warm Lean runtime inside it, if a local
@@ -175,11 +181,10 @@ Mathlib check. Rollback is:
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
-The next latency work is P2C.5: benchmark the experimental import strategy on
-the VPS through direct checker runs only, then decide whether prompt/import
-selection should be tuned. Native warm Lean worker, Lean LSP/REPL adapter, or
-separate checker service work remains available later if imports are not
-enough.
+The next latency decision is to run P2C.5 on the VPS through direct checker
+runs only, then decide whether prompt/import selection should be tuned. Native
+warm Lean worker, Lean LSP/REPL adapter, or separate checker service work
+remains available later if imports are not enough.
 
 ## P2D Async Formalize Queue
 

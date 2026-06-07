@@ -111,6 +111,28 @@ Do not use routine health checks or cron to call `/formalize`; direct checker
 smoke for a future worker must be operator-approved and must not run live
 OpenAI or Loogle requests.
 
+P2C.5 adds an operator-run direct checker benchmark for the experimental import
+strategy. It is not a health check, cron job, public `/formalize` smoke, or
+production-default change. Run it only during an operator-approved latency
+investigation:
+
+```bash
+cd /opt/ai4math/app/ai4math
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+The helper runs controlled theorem-statement snippets inside the API container
+against `/lean-project` and compares `mathlib` with
+`generated_with_mathlib_fallback`. It writes a JSON report under `/data` by
+default with classifications, elapsed seconds, import attempts, and fallback
+frequency. It does not call LLM providers, Loogle, `/formalize`, review
+endpoints, or trusted write paths. If the experimental strategy does not show
+a clear direct-checker latency benefit, keep:
+
+```text
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+```
+
 ## P1A Ingress Verification
 
 The P1A ingress guard was verified with non-live public checks only. These

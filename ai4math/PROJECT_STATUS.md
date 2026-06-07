@@ -228,6 +228,17 @@
   `SYNTAX_ERROR`, nonzero exits, `OTHER_ERROR`, and worker crashes remain
   failures. This is not a guaranteed latency fix until an operator-approved
   VPS/direct-check benchmark proves it for real candidates.
+- P2C.5 operator-run direct checker benchmark helper is implemented for the
+  experimental generated-import strategy. `app.lean.direct_benchmark` and
+  `deploy/benchmark_lean_import_strategy.example.sh` compare the default
+  `mathlib` strategy against `generated_with_mathlib_fallback` through
+  controlled theorem-statement snippets only, reporting Lean classifications,
+  elapsed seconds, import attempts, and fallback frequency. The helper does
+  not call `/formalize`, LLM providers, Loogle, review endpoints, or trusted
+  write paths. No VPS timing result or production-default change is claimed
+  here; production should remain on `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`
+  unless operator-owned direct benchmarks show a clear benefit with unchanged
+  failure semantics and tested rollback.
 - P2D.1 async formalize queue MVP is implemented. `POST /formalize` now creates
   and persists a task with `PENDING`, enqueues it in a bounded in-process queue,
   and returns the normal task-shaped payload quickly. A background worker marks
@@ -384,9 +395,10 @@
 
 ## Deferred
 
-- P2C.5 narrow-import opt-in VPS/direct checker benchmark and production
-  decision. Compare `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` against
-  `generated_with_mathlib_fallback` on representative generated candidates,
+- Operator-owned P2C.5 VPS/direct checker benchmark results and production
+  decision. Run the implemented helper on the VPS, compare
+  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` against
+  `generated_with_mathlib_fallback` on representative direct checker snippets,
   with no live provider and no public `/formalize`.
 - Native warm Lean worker/service work after P2C.5 if narrow imports are not
   enough: prove a real warm Lean/Mathlib runtime behind the existing

@@ -75,9 +75,10 @@ persistence ~= 0ms
 This confirms the async queue and polling fix the long-request browser UX and
 504 risk. It does not solve Lean latency: the remaining bottleneck is still
 per-request Lean/Mathlib runtime, specifically Lean check taking about 490
-seconds. The next recommended latency phase remains P2C.2, an experimental
-long-lived Lean checker worker/server or equivalent behind an environment flag
-with unchanged Lean hard gates and fail-closed behavior.
+seconds. The next latency decision is the P2C.5 operator-approved direct
+checker benchmark for the experimental generated-import strategy, before any
+production-default change. Native warm Lean worker/server work remains later
+if narrow imports do not reduce direct checker latency enough.
 
 This does not expand scope. The system generates theorem statements with
 `by sorry`; it does not generate proofs. Lean `TIMEOUT`, `SYNTAX_ERROR`, and
@@ -372,6 +373,35 @@ until parity, timeout, memory, isolation, and rollback tests pass. If a future
 `ai4math-lean-checker` service is added, bind it only to localhost or the
 private Compose network, keep default concurrency at 1 on this small VPS until
 profiling supports more, and preserve the current fallback to subprocess mode.
+
+P2C.5 adds an operator-run direct checker benchmark for the experimental
+generated-import strategy. It compares `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`
+with `generated_with_mathlib_fallback` through controlled theorem-statement
+snippets only. It does not call `/formalize`, LLM providers, Loogle, review
+endpoints, or trusted-data write paths.
+
+Run it only for an operator-approved latency investigation:
+
+```bash
+cd /opt/ai4math/app/ai4math
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+Optional overrides:
+
+```bash
+AI4MATH_P2C5_REPEATS=3 \
+AI4MATH_P2C5_OUTPUT_PATH=/data/p2c5-lean-import-strategy.json \
+bash deploy/benchmark_lean_import_strategy.example.sh
+```
+
+The report records Lean classifications, elapsed seconds, import attempts, and
+fallback frequency. If it does not show a clear direct-checker latency benefit,
+keep production on:
+
+```text
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+```
 
 P2D.1 makes exact `POST /formalize` create a persisted task and enqueue
 background work quickly, while clients poll `GET /formalize/{task_id}`. This
