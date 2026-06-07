@@ -80,10 +80,12 @@ seconds. P2C.5 has now verified a direct checker-only narrow-import result for
 `PASS_WITH_SORRY` in `9.966s`, while `mathlib` returned `PASS_WITH_SORRY` in
 `440.143s`, with `fallback_runs=0`. This shows narrow imports are promising,
 but it is not a public `/formalize` latency result. Production should remain
-on `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. The next latency phase is P2C.6:
-prompt/candidate import support plus closer-to-real direct checker benchmarks
-such as `finset_odd_sum`. Native warm Lean worker/server work remains later if
-narrow imports do not reduce direct checker latency enough.
+on `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. P2C.6 now connects
+prompt/candidate import suggestions to the existing safe checker path without
+changing that default. The next latency phase is a closer-to-real VPS direct
+checker benchmark, such as `finset_odd_sum`, before any production-default
+change. Native warm Lean worker/server work remains later if narrow imports do
+not reduce direct checker latency enough.
 
 This does not expand scope. The system generates theorem statements with
 `by sorry`; it does not generate proofs. Lean `TIMEOUT`, `SYNTAX_ERROR`, and

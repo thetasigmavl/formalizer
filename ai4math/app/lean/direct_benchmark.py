@@ -40,6 +40,7 @@ class DirectBenchmarkCase:
     id: str
     description: str
     lean_code: str
+    candidate_name: str | None = None
 
     def to_dict(self) -> JsonDict:
         return asdict(self)
@@ -85,6 +86,7 @@ def default_benchmark_cases() -> tuple[DirectBenchmarkCase, ...]:
         DirectBenchmarkCase(
             id="init_true",
             description="Minimal theorem statement with a safe Init import.",
+            candidate_name="p2c5_init_true",
             lean_code="""\
 import Init
 
@@ -97,6 +99,7 @@ theorem p2c5_init_true : True := by
         DirectBenchmarkCase(
             id="nat_identity",
             description="Nat statement with a narrow Mathlib import.",
+            candidate_name="p2c5_nat_identity",
             lean_code="""\
 import Mathlib.Data.Nat.Basic
 
@@ -112,6 +115,7 @@ theorem p2c5_nat_identity (n : Nat) : n = n := by
                 "Production-shaped finite-sum statement with generated imports "
                 "that may need Mathlib fallback."
             ),
+            candidate_name="p2c5_sum_first_n_odd_numbers",
             lean_code="""\
 import Mathlib.Algebra.BigOperators.Ring.Finset
 import Mathlib.Data.Finset.Range
@@ -185,6 +189,7 @@ def run_result_to_dict(
 ) -> JsonDict:
     return {
         "case_id": case.id,
+        "candidate_name": case.candidate_name or case.id,
         "description": case.description,
         "repeat_index": repeat_index,
         "import_strategy": strategy,

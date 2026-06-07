@@ -94,16 +94,58 @@ class LLMClientTests(unittest.TestCase):
     def test_formalizer_prompt_guides_parser_stable_finset_sum_syntax(self) -> None:
         prompt = load_prompt("formalizer")
 
-        self.assertEqual(prompt.version, "v2")
+        self.assertEqual(prompt.version, "v3")
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
         self.assertIn("prefer `Nat`", prompt.text)
         self.assertIn("Unicode alias `ℕ`", prompt.text)
+        self.assertIn("Prefer a safe narrower import", prompt.text)
+        self.assertIn("Use import Mathlib when a safe narrower import is not known", prompt.text)
+        self.assertIn("Imports are suggestions for the checker", prompt.text)
+        self.assertIn("Do not generate a proof", prompt.text)
+        self.assertIn("The theorem body must be by sorry", prompt.text)
         self.assertIn("theorem sum_first_n_odd_numbers (n : Nat)", prompt.text)
         self.assertIn(
             "(Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by",
             prompt.text,
         )
+
+    def test_formalizer_candidate_imports_are_backward_compatible(self) -> None:
+        lean_code = (
+            "import Init\n\n"
+            "set_option autoImplicit false\n\n"
+            "theorem init_true_candidate : True := by\n"
+            "  sorry"
+        )
+        provider = MockLLMProvider(
+            responses={
+                "formalizer": {
+                    "candidates": [
+                        {
+                            "theorem_name": "init_true_candidate",
+                            "lean_code": lean_code,
+                            "formalization_notes": [],
+                            "possible_issues": [],
+                            "confidence": 0.8,
+                        }
+                    ]
+                }
+            }
+        )
+        client = LLMClient(provider)
+
+        result = client.formalize(
+            FormalizerRequest(
+                original_problem="True.",
+                canonical_english="True.",
+                normalized_intent={},
+                retrieved_candidates=[],
+            )
+        )
+
+        candidate = result.data.candidates[0]
+        self.assertEqual(candidate.imports, [])
+        self.assertEqual(candidate.lean_code, lean_code)
 
     def test_malformed_json_fails_with_clear_error(self) -> None:
         provider = MockLLMProvider(responses={"canonicalizer": "not json at all"})

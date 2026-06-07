@@ -75,7 +75,12 @@ canonicalization, normalization, and retrieval. The formalizer returns
 
 The pipeline converts drafts to `CandidateResult` objects and persists each
 candidate through `save_lean_candidate`. At this point the Lean code is still
-the generated candidate text. The checker later sanitizes and normalizes it.
+the generated candidate text, except that P2C.6 may apply safe suggested
+imports from the draft `imports` list to the top import block before the
+candidate is checked. Suggested imports are not trusted input: only module
+names under `Mathlib`, `Std`, or `Init` are applied, unsafe suggestions are
+ignored, and the checker later sanitizes and normalizes the final candidate
+text.
 
 ### How Lean Is Invoked
 
@@ -639,9 +644,9 @@ generated_with_mathlib_fallback
 The benchmark cases are controlled theorem-statement snippets with `by sorry`.
 They include a minimal `Init` import case, a narrow `Mathlib.Data.Nat.Basic`
 case, and a production-shaped finite-sum case with narrow generated imports.
-The JSON report records `LeanCheckResult` classifications, elapsed seconds,
-commands, stderr/stdout tails, import attempts, and whether full Mathlib
-fallback was used.
+The JSON report records candidate name, import strategy, `LeanCheckResult`
+classifications, elapsed seconds, commands, stderr/stdout tails, import
+attempts, and whether full Mathlib fallback was used.
 
 First verified VPS result:
 
@@ -707,16 +712,35 @@ AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 
 ### P2C.6 Prompt/Candidate Import Support
 
-Planned next step: make the formalizer prompt or candidate path support safe
-narrow imports more reliably while preserving the full Mathlib fallback and
-all Lean hard gates. Then benchmark closer-to-real direct checker cases such
-as `finset_odd_sum` before considering any production-default change.
+Implemented as safe wiring between candidate generation and the existing
+checker import strategy, not as a production-default change. The formalizer
+prompt now asks candidates to include top-level imports in `lean_code` and the
+same module names in the `imports` list. It prefers safe narrower imports only
+when known and otherwise uses `Mathlib`. The `imports` field is
+backward-compatible as optional.
 
-P2C.6 must stay scoped to import strategy support and measurement. It must not
-add proof generation, automatic new definitions, or broad multi-round repair
-loops. `TIMEOUT`, `SYNTAX_ERROR`, import/type errors, nonzero exits, and worker
-crashes remain failures; fallback means one additional full Mathlib check, not
-a way to turn a failed check into a pass.
+The pipeline preserves candidate imports and overlays only safe suggested
+modules under `Mathlib`, `Std`, or `Init` onto the candidate top import block
+before the checker runs. Unsafe, missing, or invalid suggestions are ignored by
+that overlay. The checker still sanitizes every candidate, and production
+still defaults to:
+
+```text
+AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+```
+
+In the opt-in `generated_with_mathlib_fallback` mode, generated-import
+`PASS_WITH_SORRY` may be returned as final. Generated-import `TIMEOUT`,
+`SYNTAX_ERROR`, import/type errors, nonzero exits, `OTHER_ERROR`, and worker
+crashes still do not pass by themselves; they trigger the full Mathlib
+fallback and remain failures if fallback fails.
+
+P2C.6 stays scoped to import strategy support and measurement. It does not add
+proof generation, automatic new definitions, or broad multi-round repair
+loops, and it does not weaken the human-review trusted write boundary. The
+next step is an operator-owned VPS direct checker benchmark on closer-to-real
+cases such as `finset_odd_sum`, still with no live provider and no public
+`/formalize`, before considering any production-default change.
 
 ### Production Enablement After P2C.6
 

@@ -17,6 +17,7 @@ from app.db.repositories import (
     create_default_repository,
 )
 from app.lean.checker import LeanCheckResult, LeanChecker, check_lean_candidate
+from app.lean.imports import apply_suggested_imports
 from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient, LLMProviderCallError, LLMResponseError
 from app.llm.errors import ProviderErrorInfo
@@ -137,11 +138,12 @@ class CandidateResult:
         provenance: Mapping[str, Any] | None = None,
     ) -> "CandidateResult":
         resolved_provenance = dict(provenance or {})
+        imports = list(draft.imports)
         return cls(
             candidate_id=str(uuid.uuid4()),
             theorem_name=draft.theorem_name,
-            lean_code=draft.lean_code,
-            imports=list(draft.imports),
+            lean_code=apply_suggested_imports(draft.lean_code, imports),
+            imports=imports,
             formalization_notes=list(draft.formalization_notes),
             possible_issues=list(draft.possible_issues),
             confidence=draft.confidence,

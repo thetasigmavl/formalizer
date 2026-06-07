@@ -153,9 +153,11 @@ This proves the narrow-import strategy is promising for direct checker latency
 on simple statements that do not need Mathlib. It does not prove public
 `/formalize` is now fast because real LLM-generated candidates may still
 include `import Mathlib`. Keep production default and rollback on
-`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. Next phase: P2C.6 prompt/candidate
-import support plus closer-to-real direct checker benchmarks such as
-`finset_odd_sum`, with full Mathlib fallback and unchanged failure semantics.
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. P2C.6 now connects
+prompt/candidate import suggestions to the existing safe checker path without
+changing that default. Next phase: closer-to-real VPS direct checker
+benchmarks such as `finset_odd_sum`, with full Mathlib fallback and unchanged
+failure semantics.
 
 ## P1A Ingress Verification
 

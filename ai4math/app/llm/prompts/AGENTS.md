@@ -43,11 +43,10 @@ The formalizer prompt must contain these constraints:
 Generate Lean 4 theorem statements using Mathlib.
 Do not generate a proof.
 Use theorem, not example.
-Use import Mathlib.
+Use a safe narrower import only when known; otherwise use import Mathlib.
 Use set_option autoImplicit false.
 The theorem body must be by sorry.
 Do not add assumptions absent from the informal theorem.
 Do not replace a structure with a stronger one unless explicitly required.
 Return JSON only.
 ```
-

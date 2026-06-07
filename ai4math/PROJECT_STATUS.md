@@ -244,6 +244,23 @@
   prove public `/formalize` is faster because real LLM candidates may still
   contain `import Mathlib`. Production remains on
   `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+- P2C.6 safe narrow-import support is connected to the real candidate
+  generation path without changing production defaults. The formalizer prompt
+  now asks for top-level imports plus an `imports` list, preferring safe
+  narrower imports only when known and otherwise using `Mathlib`. The
+  formalizer schema keeps `imports` backward-compatible as optional. The
+  pipeline preserves candidate imports and applies only safe suggested modules
+  under `Mathlib`, `Std`, or `Init` to the Lean code sent to the checker;
+  unsafe or missing suggestions remain untrusted and are ignored by that
+  overlay. The checker still sanitizes every candidate and
+  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` remains the production default and
+  rollback value. The opt-in `generated_with_mathlib_fallback` strategy still
+  accepts only generated-import `PASS_WITH_SORRY`; generated-import
+  `TIMEOUT`, `SYNTAX_ERROR`, import/type errors, nonzero exits, `OTHER_ERROR`,
+  and worker crashes fall back to full Mathlib and remain failures if fallback
+  fails. No proof generation, automatic new definitions, multi-round repair
+  loop, public `/formalize` latency claim, or trusted-review boundary change is
+  included.
 - P2D.1 async formalize queue MVP is implemented. `POST /formalize` now creates
   and persists a task with `PENDING`, enqueues it in a bounded in-process queue,
   and returns the normal task-shaped payload quickly. A background worker marks
@@ -307,8 +324,9 @@
   `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` is the default and rollback value.
   `generated_with_mathlib_fallback` is still experimental. The first P2C.5 VPS
   direct checker benchmark verified a large improvement only for the
-  `init_true` case, not for public `/formalize` latency or production-shaped
-  generated candidates.
+  `init_true` case, not for public `/formalize` latency. P2C.6 only wires safe
+  import suggestions into generated candidates; it does not enable the
+  experimental strategy by default.
 - API `/formalize` execution is now async by default through the P2D.1
   in-process queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
@@ -386,12 +404,13 @@
   do not make Lean faster; they are verified API/UX availability fixes so long
   formalization work does not block public health and polling routes. P2C.5
   verified that narrow imports can make a trivial direct checker case much
-  faster, but it is not yet a production `/formalize` latency fix. The current
-  next latency phase is P2C.6: tune the formalizer/prompt or candidate path to
-  support safe narrow imports while preserving full Mathlib fallback, then
-  benchmark closer-to-real direct checker cases such as `finset_odd_sum`.
-  Native warm Lean worker/service work remains a later option if narrow imports
-  do not deliver enough latency improvement.
+  faster, but it is not yet a production `/formalize` latency fix. P2C.6 has
+  connected safe import suggestions to the candidate path. The current next
+  latency phase is an operator-owned VPS direct checker benchmark on
+  closer-to-real cases such as `finset_odd_sum`, still with no live provider
+  and no public `/formalize`, before any production-default change. Native
+  warm Lean worker/service work remains a later option if narrow imports do
+  not deliver enough latency improvement.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -403,12 +422,11 @@
 
 ## Deferred
 
-- P2C.6 prompt/candidate import strategy support and closer-to-real benchmark
-  cases. Keep full Mathlib fallback and all hard gates unchanged, encourage or
-  carry safe narrow imports where appropriate, and benchmark cases such as
-  `finset_odd_sum` before any production-default change. Do not expand this
-  into proof generation, automatic new definitions, or broad multi-round
-  repair loops.
+- Post-P2C.6 VPS direct checker benchmark on closer-to-real cases. Keep full
+  Mathlib fallback and all hard gates unchanged, benchmark cases such as
+  `finset_odd_sum`, and do not change the production default unless direct
+  checker results prove a benefit with rollback. Do not expand this into proof
+  generation, automatic new definitions, or broad multi-round repair loops.
 - Native warm Lean worker/service work after P2C.6 if narrow imports are not
   enough: prove a real warm Lean/Mathlib runtime behind the existing
   worker/backend flag, with parity, isolation, timeout, memory-bound, non-live

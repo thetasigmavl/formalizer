@@ -259,9 +259,12 @@ The first P2C.5 VPS direct checker benchmark verified the minimal
 `440.143s`, with `fallback_runs=0`. This is promising for direct checker
 latency, but it does not prove public `/formalize` is faster because real
 generated candidates may still include `import Mathlib`. Production remains on
-`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; P2C.6 should add prompt/candidate
-import support and benchmark closer-to-real cases such as `finset_odd_sum`.
-Do not benchmark it by calling live provider paths or public `/formalize`.
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. P2C.6 connects prompt/candidate
+import suggestions to the existing safe checker path, but it still does not
+enable the experimental strategy by default or prove public `/formalize`
+latency. The next step is a VPS direct checker benchmark on closer-to-real
+cases such as `finset_odd_sum`. Do not benchmark it by calling live provider
+paths or public `/formalize`.
 
 Any future worker must preserve the same result semantics: only
 `PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`, import errors, unknown

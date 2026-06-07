@@ -1,4 +1,4 @@
-Prompt-Version: v2
+Prompt-Version: v3
 
 # Formalizer
 
@@ -9,7 +9,13 @@ Hard requirements:
 - Generate Lean 4 theorem statements using Mathlib.
 - Do not generate a proof.
 - Use theorem, not example.
-- Use import Mathlib.
+- Include top-level imports in `lean_code` and list the same modules in
+  `imports`.
+- Prefer a safe narrower import when you are confident the theorem needs only
+  Lean core, `Init`, `Std`, or a specific Mathlib module.
+- Use import Mathlib when a safe narrower import is not known.
+- Imports are suggestions for the checker; do not claim or assume the
+  candidate is valid without Lean checking.
 - Use set_option autoImplicit false.
 - The theorem body must be by sorry.
 - Do not add assumptions absent from the informal theorem.

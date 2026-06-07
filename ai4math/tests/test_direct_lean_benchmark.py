@@ -110,6 +110,14 @@ class DirectLeanBenchmarkTests(unittest.TestCase):
             [case.id for case in cases],
             ["init_true", "nat_identity", "finset_odd_sum"],
         )
+        self.assertEqual(
+            [case.candidate_name for case in cases],
+            [
+                "p2c5_init_true",
+                "p2c5_nat_identity",
+                "p2c5_sum_first_n_odd_numbers",
+            ],
+        )
         for case in cases:
             with self.subTest(case=case.id):
                 sanitized = sanitize_lean_candidate(case.lean_code)
@@ -151,6 +159,7 @@ class DirectLeanBenchmarkTests(unittest.TestCase):
             and run["import_strategy"] == "generated_with_mathlib_fallback"
         ]
         self.assertEqual(len(fallback_runs), 2)
+        self.assertEqual(fallback_runs[0]["candidate_name"], "fallback_case")
         self.assertTrue(all(run["import_fallback_used"] for run in fallback_runs))
         self.assertEqual(
             fallback_runs[0]["import_attempts"][0]["status"],

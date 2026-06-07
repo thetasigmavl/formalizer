@@ -91,7 +91,7 @@ Formalizer prompts must say:
 - Use Lean 4 and Mathlib.
 - Generate theorem statements only.
 - Use `theorem`, not `example`.
-- Use `import Mathlib` unless a specific import is known.
+- Use a safe narrower import only when known; otherwise use `import Mathlib`.
 - Use `set_option autoImplicit false`.
 - Do not add assumptions absent from the informal problem.
 - Do not use `axiom`, `constant`, `unsafe`, or custom fake definitions.
@@ -121,4 +121,3 @@ UNCERTAIN
 
 Use `UNCERTAIN` when the original problem is ambiguous or the Lean statement may
 be a reasonable but non-obvious formalization.
-

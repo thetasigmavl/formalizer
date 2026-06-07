@@ -288,6 +288,13 @@ Output:
 }
 ```
 
+The `imports` list is a backward-compatible optional candidate import
+suggestion, not trusted input. P2C.6 preserves it and may apply safe modules
+under `Mathlib`, `Std`, or `Init` to the top import block before Lean checking.
+The checker still sanitizes the candidate and owns import fallback behavior.
+Production default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; the
+experimental `generated_with_mathlib_fallback` strategy is opt-in.
+
 ### 5. Lean Check
 
 Input:

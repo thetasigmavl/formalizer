@@ -74,6 +74,28 @@ def rewrite_to_mathlib_import(sanitized_code: str) -> str:
     return rewrite_top_import_block(sanitized_code, ("Mathlib",))
 
 
+def apply_suggested_imports(lean_code: str, modules: Sequence[str]) -> str:
+    safe_modules = normalize_suggested_imports(modules)
+    if not safe_modules:
+        return lean_code
+    if lean_code.strip().startswith("```"):
+        return lean_code
+    _existing_modules, unsafe_tokens = extract_top_import_modules(lean_code)
+    if unsafe_tokens:
+        return lean_code
+    return rewrite_top_import_block(lean_code, safe_modules)
+
+
+def normalize_suggested_imports(modules: Sequence[str]) -> tuple[str, ...]:
+    normalized_modules: list[str] = []
+    for raw_module in modules:
+        module = str(raw_module).strip()
+        if not module or not is_safe_import_module(module):
+            return ()
+        normalized_modules.append(module)
+    return _dedupe_modules(normalized_modules)
+
+
 def rewrite_top_import_block(sanitized_code: str, modules: Sequence[str]) -> str:
     safe_modules = tuple(_dedupe_modules(modules))
     if not safe_modules:

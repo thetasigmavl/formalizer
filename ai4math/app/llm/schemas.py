@@ -129,7 +129,7 @@ class LeanCandidateDraft:
         return cls(
             theorem_name=_require_str(data, "theorem_name"),
             lean_code=_require_str(data, "lean_code"),
-            imports=_require_str_list(data, "imports"),
+            imports=_optional_str_list(data, "imports"),
             formalization_notes=_require_str_list(data, "formalization_notes"),
             possible_issues=_require_str_list(data, "possible_issues"),
             confidence=_require_confidence(data, "confidence"),
@@ -347,6 +347,12 @@ def _require_str_list(data: Mapping[str, Any], field_name: str) -> list[str]:
         if not isinstance(item, str):
             raise SchemaValidationError(f"{field_name} must be a list of strings")
     return list(value)
+
+
+def _optional_str_list(data: Mapping[str, Any], field_name: str) -> list[str]:
+    if field_name not in data or data.get(field_name) is None:
+        return []
+    return _require_str_list(data, field_name)
 
 
 def _require_mapping_list(data: Mapping[str, Any], field_name: str) -> list[Mapping[str, Any]]:

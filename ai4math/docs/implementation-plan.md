@@ -152,11 +152,17 @@ The recommended implementation is conservative:
    simple theorem statements that do not need Mathlib. It does not prove public
    `/formalize` latency is now about 10s, because real generated candidates
    may still contain `import Mathlib`.
-6. P2C.6 tune formalizer/prompt or candidate-path import support while keeping
-   full Mathlib fallback and all hard gates unchanged, then benchmark
-   closer-to-real direct checker cases such as `finset_odd_sum`. Do not expand
-   this phase into proof generation, automatic new definitions, or broad
-   multi-round repair loops.
+6. P2C.6 connect formalizer/prompt and candidate-path import support while
+   keeping full Mathlib fallback and all hard gates unchanged. Status:
+   implemented. The formalizer prompt now asks for top-level imports and an
+   `imports` list, preferring safe narrower imports only when known and
+   otherwise using `Mathlib`. The `imports` schema is backward-compatible as
+   optional. The pipeline preserves candidate imports and applies only safe
+   suggested modules under `Mathlib`, `Std`, or `Init` to the Lean code sent to
+   the checker. Suggestions remain untrusted; the checker still sanitizes and
+   the production default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. Do
+   not expand this phase into proof generation, automatic new definitions, or
+   broad multi-round repair loops.
 
 The preferred production target is a separate Lean checker service/container
 with a bounded queue and a long-lived warm Lean runtime inside it, if a local
@@ -188,9 +194,9 @@ Mathlib check. Rollback is:
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
-The next latency decision is P2C.6: improve prompt/import selection or the
-candidate path so safe narrow imports can reach the checker more often, then
-repeat direct checker benchmarks on cases closer to real formalization output.
+The next latency decision after P2C.6 is an operator-owned VPS direct checker
+benchmark on cases closer to real formalization output, such as
+`finset_odd_sum`, with no live provider and no public `/formalize`.
 Native warm Lean worker, Lean LSP/REPL adapter, or separate checker service
 work remains available later if imports are not enough.
 
@@ -238,9 +244,10 @@ persistence ~= 0ms
 This verifies that the async queue and frontend polling fixed the long-request
 UX and public 504 risk. It does not reduce Lean/Mathlib runtime cost. P2C.5
 has now verified a narrow-import direct checker improvement for the trivial
-`init_true` case only; the next latency phase is P2C.6 prompt/candidate import
-support plus closer-to-real direct checker benchmarks before any
-production-default change.
+`init_true` case only. P2C.6 connects safe import suggestions to candidate
+generation and the existing checker path, but still does not claim public
+`/formalize` latency improvement. The next latency phase is a closer-to-real
+VPS direct checker benchmark before any production-default change.
 
 ### P2D.1 Implementation Surface
 
