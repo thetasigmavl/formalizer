@@ -187,6 +187,13 @@ wrong_conclusion
 ambiguous_original
 ```
 
+P3A.1 adds a normalized issue taxonomy on top of these drift categories. The
+legacy `detected_drifts` list remains in reports. New reports may also include
+`issue_taxonomy`, `primary_rejection_reason`, and `review_summary`, where each
+classified issue records its category, severity, source, message, and optional
+evidence. This makes semantic rejections easier to reproduce and debug without
+changing the verdict thresholds.
+
 ## Validation Output
 
 ```json
@@ -266,6 +273,38 @@ This reinforces the existing rule: Lean type-checking and `PASS_WITH_SORRY`
 are necessary but not sufficient. `TIMEOUT`, `SYNTAX_ERROR`, and other Lean
 failures still reject candidates. A high semantic score still cannot write to
 the trusted layer without human review.
+
+### P3A.1 Offline Audit Harness
+
+P3A.1 introduces an offline semantic validation audit harness for fixed
+fixtures. It uses `MockLLMProvider` responses and fake Lean results so it does
+not call live providers, `/formalize`, or a real Lean cache. The harness checks
+expected verdicts and expected issue categories such as hidden assumptions,
+stronger statements, missing assumptions, wrong conclusions, and ambiguous
+original wording.
+
+This harness is a validation-quality tool only. It does not replace Lean
+checking, does not prove semantic correctness, does not change production
+scoring thresholds, and does not promote any candidate into the trusted
+database. Its purpose is to make semantic rejection behavior reproducible,
+explainable, and easier to tune under human review.
+
+### P3A.2 AriaScorer v0 Diagnostics
+
+P3A.2 adds `aria_scorer_v0`, a lightweight deterministic diagnostics pass over
+the normalized intent, Lean statement text, and existing validation report. It
+extracts binder/type/domain/operator surface features and emits diagnostic
+warnings for simple mismatches such as Nat/Int/Real/Rat domain drift, Group vs
+CommGroup strengthening, missing positive assumptions, obvious
+`Finset.range n` versus `Finset.range (n + 1)` indexing drift, missing surface
+claim terms, and unresolved normalized ambiguities.
+
+This pass is offline and diagnostic-only: it does not call an LLM, Lean,
+Mathlib, Loogle, network services, or environment files. It does not replace
+Lean checking, does not change `score_validation` thresholds or final verdict
+logic, does not prove semantic correctness, and cannot write trusted records.
+Its output appears as `report["semantic_diagnostics"]` and may add warning or
+info entries to `report["issue_taxonomy"]` for human review.
 
 ## Human Review Rule
 

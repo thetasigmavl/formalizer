@@ -1,0 +1,396 @@
+"""Offline semantic diagnostics for Lean theorem statements.
+
+AriaScorer v0 is deterministic report metadata. It does not call Lean, LLMs,
+Mathlib, Loogle, network services, or environment files.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any, Mapping
+
+from app.validation.assumption_check import (
+    TYPECLASS_STRENGTH,
+    extract_theorem_binders,
+)
+from app.validation.taxonomy import SemanticIssue
+
+
+JsonDict = dict[str, Any]
+SCORE_VERSION = "aria_scorer_v0"
+DOMAIN_TYPES = ("Nat", "Int", "Real", "Rat")
+TYPECLASSES = ("CommGroup", "Group", "Monoid", "Semigroup")
+
+
+@dataclass(frozen=True)
+class SemanticDiagnosticsResult:
+    score: float
+    score_version: str
+    extracted_features: JsonDict
+    matched_concepts: list[str] = field(default_factory=list)
+    diagnostic_issues: list[JsonDict] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> JsonDict:
+        return asdict(self)
+
+
+def run_semantic_diagnostics(
+    normalized_intent: Mapping[str, Any],
+    lean_code: str,
+    existing_issues: list[Mapping[str, Any]] | None = None,
+) -> SemanticDiagnosticsResult:
+    features = _extract_features(normalized_intent, lean_code)
+    existing_categories = _existing_categories(existing_issues or [])
+    issues: list[SemanticIssue] = []
+    notes: list[str] = []
+
+    issues.extend(_domain_issues(features, lean_code))
+    issues.extend(_typeclass_issues(features))
+    issues.extend(_assumption_issues(features, lean_code, existing_categories, notes))
+    issues.extend(_indexing_issues(features, lean_code))
+    issues.extend(_surface_conclusion_issues(features, lean_code))
+    issues.extend(_ambiguity_issues(normalized_intent))
+
+    matched_concepts = _matched_concepts(features, lean_code)
+    score = _diagnostic_score(issues)
+    return SemanticDiagnosticsResult(
+        score=score,
+        score_version=SCORE_VERSION,
+        extracted_features=features,
+        matched_concepts=matched_concepts,
+        diagnostic_issues=[issue.to_dict() for issue in issues],
+        warnings=[issue.message for issue in issues if issue.severity == "warning"],
+        notes=notes,
+    )
+
+
+def _extract_features(normalized_intent: Mapping[str, Any], lean_code: str) -> JsonDict:
+    binders = extract_theorem_binders(lean_code)
+    lean_typeclasses = _lean_typeclasses_from_binders(binders)
+    lean_domains_or_types = _ordered_unique(
+        token
+        for token in DOMAIN_TYPES
+        if re.search(rf"\b{re.escape(token)}\b", lean_code)
+    )
+    lean_terms = _ordered_unique(
+        token
+        for token, pattern in _operator_patterns().items()
+        if re.search(pattern, lean_code)
+    )
+    normalized_text = _normalized_text(normalized_intent)
+    return {
+        "lean_binders": [binder.to_dict() for binder in binders],
+        "lean_typeclasses": lean_typeclasses,
+        "lean_domains_or_types": lean_domains_or_types,
+        "lean_operators_or_terms": lean_terms,
+        "normalized_domains": _normalized_domains(normalized_intent, normalized_text),
+        "normalized_variables": _normalized_variables(normalized_intent),
+        "normalized_assumptions": _string_list(normalized_intent.get("assumptions")),
+        "normalized_claim_terms": _normalized_claim_terms(normalized_intent, normalized_text),
+        "normalized_text": normalized_text,
+    }
+
+
+def _domain_issues(features: Mapping[str, Any], lean_code: str) -> list[SemanticIssue]:
+    expected = [
+        item
+        for item in features.get("normalized_domains", [])
+        if item in DOMAIN_TYPES
+    ]
+    actual = [
+        item
+        for item in features.get("lean_domains_or_types", [])
+        if item in DOMAIN_TYPES
+    ]
+    if not expected:
+        return []
+    issues: list[SemanticIssue] = []
+    for expected_type in expected:
+        if expected_type in actual:
+            continue
+        other_actual = [item for item in actual if item != expected_type]
+        if other_actual or re.search(r"\b(Nat|Int|Real|Rat)\b", lean_code):
+            issues.append(
+                SemanticIssue(
+                    category="wrong_domain",
+                    severity="warning",
+                    source="diagnostics",
+                    message=(
+                        f"Normalized intent mentions {expected_type}, but Lean surface uses "
+                        f"{', '.join(other_actual) if other_actual else 'a different domain'}."
+                    ),
+                    evidence={"expected": expected_type, "actual": actual},
+                )
+            )
+    return issues
+
+
+def _typeclass_issues(features: Mapping[str, Any]) -> list[SemanticIssue]:
+    expected = [
+        item for item in features.get("normalized_domains", []) if item in TYPECLASSES
+    ]
+    actual = [
+        item for item in features.get("lean_typeclasses", []) if item in TYPECLASSES
+    ]
+    issues: list[SemanticIssue] = []
+    for actual_class in actual:
+        matching_expected = _matching_typeclass(actual_class, expected)
+        if matching_expected and _is_stronger_typeclass(actual_class, matching_expected):
+            issues.append(
+                SemanticIssue(
+                    category="stronger_statement",
+                    severity="warning",
+                    source="diagnostics",
+                    message=(
+                        f"Lean uses stronger typeclass {actual_class}; normalized intent "
+                        f"only supports {matching_expected}."
+                    ),
+                    evidence={"expected": matching_expected, "actual": actual_class},
+                )
+            )
+    return issues
+
+
+def _assumption_issues(
+    features: Mapping[str, Any],
+    lean_code: str,
+    existing_categories: set[str],
+    notes: list[str],
+) -> list[SemanticIssue]:
+    assumptions = _string_list(features.get("normalized_assumptions"))
+    issues: list[SemanticIssue] = []
+    for assumption in assumptions:
+        if _mentions_positive_assumption(assumption) and not _lean_has_positive_assumption(
+            lean_code
+        ):
+            issues.append(
+                SemanticIssue(
+                    category="missing_assumption",
+                    severity="warning",
+                    source="diagnostics",
+                    message="Normalized intent includes a positivity assumption not visible in Lean.",
+                    evidence=assumption,
+                )
+            )
+
+    if "extra_assumption" in existing_categories:
+        notes.append("Existing hidden-assumption gate already recorded an extra assumption.")
+    return issues
+
+
+def _indexing_issues(features: Mapping[str, Any], lean_code: str) -> list[SemanticIssue]:
+    text = str(features.get("normalized_text") or "").lower()
+    expects_range_n = "finset.range n" in text or "zero-based" in text
+    if not expects_range_n:
+        return []
+    if re.search(r"Finset\.range\s*\(\s*n\s*\+\s*1\s*\)", lean_code) or re.search(
+        r"Finset\.range\s*\(\s*1\s*\+\s*n\s*\)",
+        lean_code,
+    ):
+        return [
+            SemanticIssue(
+                category="off_by_one",
+                severity="warning",
+                source="diagnostics",
+                message="Normalized intent expects Finset.range n, but Lean uses range n + 1.",
+                evidence="Finset.range (n + 1)",
+            )
+        ]
+    return []
+
+
+def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> list[SemanticIssue]:
+    issues: list[SemanticIssue] = []
+    claim_terms = set(_string_list(features.get("normalized_claim_terms")))
+    lean_terms = set(_string_list(features.get("lean_operators_or_terms")))
+    for term, lean_aliases in {
+        "sum": {"sum", "Finset.range"},
+        "square": {"pow", "^"},
+        "inverse": {"inverse"},
+        "identity": {"identity"},
+    }.items():
+        if term not in claim_terms:
+            continue
+        if not lean_terms.intersection(lean_aliases):
+            issues.append(
+                SemanticIssue(
+                    category="wrong_conclusion",
+                    severity="warning",
+                    source="diagnostics",
+                    message=f"Normalized claim mentions {term}, but Lean surface lacks a matching token.",
+                    evidence={"expected_term": term, "lean_terms": sorted(lean_terms)},
+                )
+            )
+    return issues
+
+
+def _ambiguity_issues(normalized_intent: Mapping[str, Any]) -> list[SemanticIssue]:
+    ambiguities = _string_list(normalized_intent.get("ambiguities"))
+    if not ambiguities:
+        return []
+    return [
+        SemanticIssue(
+            category="ambiguous_original",
+            severity="warning",
+            source="diagnostics",
+            message="Normalized intent records unresolved ambiguity.",
+            evidence=ambiguities,
+        )
+    ]
+
+
+def _lean_typeclasses_from_binders(binders: Any) -> list[str]:
+    classes: list[str] = []
+    for binder in binders:
+        type_expr = getattr(binder, "type_expr", None) or ""
+        for item in TYPECLASSES:
+            if re.search(rf"\b{item}\b", type_expr) and item not in classes:
+                classes.append(item)
+    return classes
+
+
+def _normalized_domains(normalized_intent: Mapping[str, Any], text: str) -> list[str]:
+    domains: list[str] = []
+    for item in DOMAIN_TYPES:
+        if re.search(rf"\b{item}\b", text):
+            domains.append(item)
+    if re.search(r"\bnatural number\b", text, re.IGNORECASE):
+        domains.append("Nat")
+    if re.search(r"\binteger\b", text, re.IGNORECASE):
+        domains.append("Int")
+    if re.search(r"\breal\b", text, re.IGNORECASE):
+        domains.append("Real")
+    if re.search(r"\brational\b", text, re.IGNORECASE):
+        domains.append("Rat")
+    if re.search(r"\bcommutative group\b|\bCommGroup\b", text, re.IGNORECASE):
+        domains.append("CommGroup")
+    if re.search(r"\bgroup\b|\bGroup\b|group_theory", text, re.IGNORECASE):
+        domains.append("Group")
+    domain_value = normalized_intent.get("domain")
+    if isinstance(domain_value, str) and domain_value == "group_theory":
+        domains.append("Group")
+    return _ordered_unique(domains)
+
+
+def _normalized_variables(normalized_intent: Mapping[str, Any]) -> list[JsonDict]:
+    variables = normalized_intent.get("variables")
+    if not isinstance(variables, list):
+        return []
+    return [dict(item) for item in variables if isinstance(item, Mapping)]
+
+
+def _normalized_claim_terms(normalized_intent: Mapping[str, Any], text: str) -> list[str]:
+    terms: list[str] = []
+    claim = str(normalized_intent.get("claim") or "")
+    source = f"{claim} {text}".lower()
+    if "sum" in source or "∑" in source:
+        terms.append("sum")
+    if "n^2" in source or "n ^ 2" in source or "square" in source or "squared" in source:
+        terms.append("square")
+    if "inverse" in source or "⁻¹" in source:
+        terms.append("inverse")
+    if "identity" in source or re.search(r"\b1\b", claim):
+        terms.append("identity")
+    return _ordered_unique(terms)
+
+
+def _matched_concepts(features: Mapping[str, Any], lean_code: str) -> list[str]:
+    concepts: list[str] = []
+    for domain in _string_list(features.get("normalized_domains")):
+        if re.search(rf"\b{re.escape(domain)}\b", lean_code):
+            concepts.append(domain)
+    for term in _string_list(features.get("normalized_claim_terms")):
+        if term == "sum" and ".sum" in lean_code:
+            concepts.append("sum")
+        if term == "square" and "^ 2" in lean_code:
+            concepts.append("square")
+        if term == "inverse" and "⁻¹" in lean_code:
+            concepts.append("inverse")
+        if term == "identity" and re.search(r"(^|[^A-Za-z0-9_])1([^A-Za-z0-9_]|$)", lean_code):
+            concepts.append("identity")
+    return _ordered_unique(concepts)
+
+
+def _operator_patterns() -> dict[str, str]:
+    return {
+        "Finset.range": r"Finset\.range",
+        "sum": r"\.sum|\bsum\b",
+        "^": r"\^",
+        "pow": r"\bpow\b",
+        "inverse": r"⁻¹|\binv\b|\.symm",
+        "identity": r"(^|[^A-Za-z0-9_])1([^A-Za-z0-9_]|$)",
+        "multiplication": r"\*",
+    }
+
+
+def _matching_typeclass(actual: str, expected: list[str]) -> str | None:
+    if actual in expected:
+        return actual
+    if actual == "CommGroup" and "Group" in expected:
+        return "Group"
+    return None
+
+
+def _is_stronger_typeclass(actual: str, expected: str) -> bool:
+    return TYPECLASS_STRENGTH.get(actual, 0) > TYPECLASS_STRENGTH.get(expected, 0)
+
+
+def _mentions_positive_assumption(text: str) -> bool:
+    lowered = text.lower()
+    return (
+        "0 <" in lowered
+        or "> 0" in lowered
+        or "positive" in lowered
+        or "positivity" in lowered
+    )
+
+
+def _lean_has_positive_assumption(lean_code: str) -> bool:
+    return bool(
+        re.search(r"\([^)]*:\s*0\s*<[^)]*\)", lean_code)
+        or re.search(r"\([^)]*:\s*[^)]*>\s*0[^)]*\)", lean_code)
+    )
+
+
+def _diagnostic_score(issues: list[SemanticIssue]) -> float:
+    warning_count = sum(1 for issue in issues if issue.severity == "warning")
+    return max(0.0, min(1.0, 1.0 - 0.15 * warning_count))
+
+
+def _normalized_text(normalized_intent: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    for key in ("domain", "claim"):
+        value = normalized_intent.get(key)
+        if isinstance(value, str):
+            parts.append(value)
+    for key in ("variables", "assumptions", "formal_choices", "ambiguities"):
+        value = normalized_intent.get(key)
+        if isinstance(value, list):
+            parts.extend(str(item) for item in value)
+    return " ".join(parts)
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value]
+
+
+def _ordered_unique(values: Any) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        item = str(value)
+        if item not in result:
+            result.append(item)
+    return result
+
+
+def _existing_categories(existing_issues: list[Mapping[str, Any]]) -> set[str]:
+    return {
+        str(issue.get("category"))
+        for issue in existing_issues
+        if isinstance(issue, Mapping) and issue.get("category")
+    }

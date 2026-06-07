@@ -90,6 +90,8 @@ def _category_for_issue(issue: str) -> str | None:
         return "wrong_domain"
     if "quantifier" in lowered:
         return "wrong_quantifier"
+    if "ambiguous" in lowered:
+        return "ambiguous_original"
     if "off-by-one" in lowered or "off by one" in lowered or "index" in lowered:
         return "off_by_one"
     if "stronger" in lowered or "commgroup" in lowered:
@@ -100,11 +102,8 @@ def _category_for_issue(issue: str) -> str | None:
         return "wrong_object_model"
     if "conclusion" in lowered or "claim" in lowered:
         return "wrong_conclusion"
-    if "ambiguous" in lowered:
-        return "ambiguous_original"
     return None
 
 
 def _record_to_dict(record: LLMCallRecord) -> JsonDict:
     return record.to_dict()
-

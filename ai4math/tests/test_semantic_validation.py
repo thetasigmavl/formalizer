@@ -151,6 +151,194 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
 
         self.assertEqual(result.report["critic"]["verdict"], "FAIL")
         self.assertNotEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertIn("wrong_conclusion", _issue_categories(result.report))
+        self.assertEqual(
+            result.report["primary_rejection_reason"]["category"],
+            "wrong_conclusion",
+        )
+
+    def test_valid_odd_sum_validation_report_is_backward_compatible(self) -> None:
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="simple-pass",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                },
+                lean_code=ODD_SUM_LEAN,
+                lean_check_result=passing_lean_result(),
+            )
+        )
+
+        self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertEqual(result.report["issue_taxonomy"], [])
+        self.assertIn(
+            "human review is still required",
+            result.report["review_summary"]["message"],
+        )
+        for field in (
+            "hard_gates",
+            "hidden_assumption_check",
+            "roundtrip",
+            "critic",
+            "detected_drifts",
+            "warnings",
+            "lean_check_result",
+            "scoring",
+        ):
+            self.assertIn(field, result.report)
+
+    def test_hidden_assumption_report_classifies_extra_assumption(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem odd_sum_with_extra_h (n : Nat) (h : 0 < n) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="hidden-assumption",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                },
+                lean_code=lean_code,
+                lean_check_result=passing_lean_result(lean_code),
+            )
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        self.assertIn("extra_assumption", _issue_categories(result.report))
+        self.assertEqual(
+            result.report["primary_rejection_reason"]["category"],
+            "extra_assumption",
+        )
+        self.assertEqual(result.report["roundtrip"]["status"], "not_run")
+
+    def test_stronger_typeclass_report_classifies_stronger_statement(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
+    a * a⁻¹ = 1 := by
+  sorry
+"""
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="stronger-statement",
+                original_problem="In a group, every element times its inverse is the identity.",
+                canonical_english=(
+                    "For every group G and every element a of G, a times its inverse is one."
+                ),
+                normalized_intent={
+                    "domain": "group_theory",
+                    "variables": [{"name": "G", "type": "Group", "role": "object"}],
+                    "assumptions": ["G is a group"],
+                    "claim": "Every element times its inverse is the identity.",
+                    "formal_choices": ["Use [Group G]."],
+                },
+                lean_code=lean_code,
+                lean_check_result=passing_lean_result(lean_code),
+            )
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        self.assertIn("stronger_statement", _issue_categories(result.report))
+        self.assertEqual(
+            result.report["primary_rejection_reason"]["category"],
+            "stronger_statement",
+        )
+
+    def test_critic_missing_assumption_is_classified(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "critic": {
+                    "label": "FAIL",
+                    "score": 0.6,
+                    "issues": ["missing assumption: n is positive"],
+                    "reasoning": "The Lean statement omits a condition from the original problem.",
+                    "confidence": 0.92,
+                }
+            }
+        )
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="missing-assumption",
+                original_problem="For positive n, the sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every positive natural number n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": ["0 < n"],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                },
+                lean_code=ODD_SUM_LEAN,
+                lean_check_result=passing_lean_result(),
+            )
+        )
+
+        self.assertNotEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertIn("missing_assumption", _issue_categories(result.report))
+        self.assertEqual(
+            result.report["primary_rejection_reason"]["category"],
+            "missing_assumption",
+        )
+
+    def test_critic_uncertain_ambiguous_original_is_warning(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "critic": {
+                    "label": "UNCERTAIN",
+                    "score": 0.7,
+                    "issues": ["ambiguous original: first n odd numbers could be indexed differently"],
+                    "reasoning": "The original wording leaves an indexing convention implicit.",
+                    "confidence": 0.7,
+                }
+            }
+        )
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="ambiguous-original",
+                original_problem="The first n odd numbers sum to n squared.",
+                canonical_english="The first n odd numbers sum to n squared.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                },
+                lean_code=ODD_SUM_LEAN,
+                lean_check_result=passing_lean_result(),
+            )
+        )
+
+        self.assertIn("ambiguous_original", _issue_categories(result.report))
+        self.assertIn("ambiguous_original", result.report["review_summary"]["warning_categories"])
+        self.assertTrue(any("ambiguous original" in warning for warning in result.report["warnings"]))
 
     def test_hard_gate_failure_is_rejected(self) -> None:
         result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
@@ -171,6 +359,10 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
         self.assertFalse(result.hard_gates_passed)
         self.assertEqual(result.verdict, "REJECTED")
         self.assertEqual(result.normalized_score, 0.0)
+        self.assertEqual(
+            result.report["primary_rejection_reason"]["category"],
+            "lean_typecheck",
+        )
 
     def test_not_run_checks_do_not_reduce_scoring_denominator(self) -> None:
         result = score_validation(
@@ -187,6 +379,17 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
         self.assertEqual(result.breakdown.not_run, ["retrieval_consistency", "small_instance_tests"])
         self.assertEqual(result.normalized_score, 1.0)
         self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
+
+
+def _issue_categories(report: dict[str, object]) -> set[str]:
+    issues = report.get("issue_taxonomy")
+    if not isinstance(issues, list):
+        return set()
+    categories: set[str] = set()
+    for issue in issues:
+        if isinstance(issue, dict) and isinstance(issue.get("category"), str):
+            categories.add(issue["category"])
+    return categories
 
 
 if __name__ == "__main__":

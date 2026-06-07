@@ -40,6 +40,9 @@ class BenchmarkRunnerTests(unittest.TestCase):
                 "n ^ 2",
             ],
         )
+        self.assertEqual(cases[0].expected_semantic_label, "semantically_correct")
+        self.assertEqual(cases[0].expected_drift_categories, [])
+        self.assertIsNone(cases[0].expected_validation_verdict)
 
     def test_invalid_jsonl_gives_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -150,6 +153,10 @@ class BenchmarkRunnerTests(unittest.TestCase):
                     "lean_check_passed": True,
                     "validation_verdict": "HIGH_CONFIDENCE",
                     "validation_score": 0.9,
+                    "expected_semantic_label": "semantically_correct",
+                    "expected_drift_categories": [],
+                    "expected_validation_verdict": "HIGH_CONFIDENCE",
+                    "actual_drift_categories": [],
                     "expected_contains_applicable": True,
                     "expected_contains_passed": True,
                     "errors": [],
@@ -158,6 +165,10 @@ class BenchmarkRunnerTests(unittest.TestCase):
                     "lean_check_passed": False,
                     "validation_verdict": "REJECTED",
                     "validation_score": 0.0,
+                    "expected_semantic_label": "semantic_mismatch",
+                    "expected_drift_categories": ["wrong_domain", "missing_assumption"],
+                    "expected_validation_verdict": "REJECTED",
+                    "actual_drift_categories": ["wrong_domain"],
                     "expected_contains_applicable": True,
                     "expected_contains_passed": False,
                     "errors": [{"stage": "lean_check", "details": {"category": "TYPE_MISMATCH"}}],
@@ -166,6 +177,10 @@ class BenchmarkRunnerTests(unittest.TestCase):
                     "lean_check_passed": True,
                     "validation_verdict": "HUMAN_REVIEW",
                     "validation_score": 0.8,
+                    "expected_semantic_label": None,
+                    "expected_drift_categories": [],
+                    "expected_validation_verdict": None,
+                    "actual_drift_categories": [],
                     "expected_contains_applicable": False,
                     "expected_contains_passed": None,
                     "runner_error": "boom",
@@ -186,8 +201,91 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(metrics["expected_contains_pass_count"], 1)
         self.assertEqual(metrics["expected_contains_case_count"], 2)
         self.assertEqual(metrics["expected_contains_pass_rate"], 0.5)
+        self.assertEqual(metrics["semantic_label_total"], 2)
+        self.assertEqual(metrics["semantic_expected_category_total"], 2)
+        self.assertEqual(metrics["semantic_expected_category_match_count"], 1)
+        self.assertEqual(metrics["semantic_expected_category_match_rate"], 0.5)
+        self.assertEqual(metrics["expected_validation_verdict_match_count"], 2)
+        self.assertEqual(metrics["expected_validation_verdict_match_rate"], 1.0)
         self.assertEqual(metrics["error_category_counts"]["TYPE_MISMATCH"], 1)
         self.assertEqual(metrics["error_category_counts"]["runner_error"], 1)
+
+    def test_runner_preserves_semantic_labels_and_drift_categories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dataset_path = Path(tmp_dir) / "semantic_labels.jsonl"
+            dataset_path.write_text(
+                json.dumps(
+                    {
+                        "id": "nt_semantic_label",
+                        "domain": "number_theory",
+                        "language": "en",
+                        "problem": "The sum of the first n odd numbers is n squared.",
+                        "expected_semantic_label": "semantically_correct",
+                        "expected_drift_categories": [],
+                        "expected_validation_verdict": "HIGH_CONFIDENCE",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            report = run_benchmark(RunnerConfig(dataset_path=str(dataset_path), mock=True))
+
+        result = report["per_case_results"][0]
+        self.assertEqual(result["expected_semantic_label"], "semantically_correct")
+        self.assertEqual(result["expected_drift_categories"], [])
+        self.assertEqual(result["expected_validation_verdict"], "HIGH_CONFIDENCE")
+        self.assertEqual(result["validation_verdict"], "HIGH_CONFIDENCE")
+        self.assertEqual(result["actual_drift_categories"], [])
+        self.assertEqual(report["metrics"]["semantic_label_total"], 1)
+        self.assertEqual(report["metrics"]["expected_validation_verdict_match_rate"], 1.0)
+
+    def test_runner_semantic_category_metrics_use_validation_report(self) -> None:
+        metrics = compute_metrics(
+            [
+                {
+                    "expected_drift_categories": ["wrong_conclusion", "missing_assumption"],
+                    "actual_drift_categories": ["wrong_conclusion"],
+                },
+                {
+                    "expected_drift_categories": ["ambiguous_original"],
+                    "actual_drift_categories": ["ambiguous_original", "off_by_one"],
+                },
+                {
+                    "expected_drift_categories": [],
+                    "actual_drift_categories": ["wrong_domain"],
+                },
+            ]
+        )
+
+        self.assertEqual(metrics["semantic_expected_category_total"], 3)
+        self.assertEqual(metrics["semantic_expected_category_match_count"], 2)
+        self.assertAlmostEqual(metrics["semantic_expected_category_match_rate"], 2 / 3)
+
+    def test_old_dataset_without_semantic_labels_remains_compatible(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dataset_path = Path(tmp_dir) / "old_schema.jsonl"
+            dataset_path.write_text(
+                json.dumps(
+                    {
+                        "id": "old_case",
+                        "domain": "number_theory",
+                        "language": "en",
+                        "problem": "The sum of the first n odd numbers is n squared.",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            report = run_benchmark(RunnerConfig(dataset_path=str(dataset_path), mock=True))
+
+        result = report["per_case_results"][0]
+        self.assertIsNone(result["expected_semantic_label"])
+        self.assertEqual(result["expected_drift_categories"], [])
+        self.assertIsNone(result["expected_validation_verdict"])
+        self.assertEqual(report["metrics"]["semantic_label_total"], 0)
+        self.assertIsNone(report["metrics"]["semantic_expected_category_match_rate"])
 
     def test_error_category_counts_use_stage_or_unknown_when_category_missing(self) -> None:
         metrics = compute_metrics(

@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+import unittest
+
+from app.lean.parser import LeanCheckStatus
+from app.validation.audit import SemanticAuditCase, run_semantic_validation_audit
+
+
+ODD_SUM_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem number_theory_sum_first_n_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
+EXTRA_ASSUMPTION_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem odd_sum_with_extra_h (n : Nat) (h : 0 < n) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
+COMM_GROUP_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
+    a * a⁻¹ = 1 := by
+  sorry
+"""
+
+ODD_SUM_INTENT = {
+    "domain": "number_theory",
+    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+    "assumptions": [],
+    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+    "formal_choices": ["Use Finset.range n"],
+}
+
+
+class SemanticValidationAuditTests(unittest.TestCase):
+    def test_audit_harness_reports_expected_verdicts_and_categories(self) -> None:
+        summary = run_semantic_validation_audit(
+            [
+                SemanticAuditCase(
+                    case_id="simple_pass",
+                    original_problem="The sum of the first n odd numbers is n squared.",
+                    canonical_english=(
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=ODD_SUM_LEAN,
+                    expected_verdict="HIGH_CONFIDENCE",
+                ),
+                SemanticAuditCase(
+                    case_id="semantic_mismatch",
+                    original_problem="The sum of the first n odd numbers is n squared.",
+                    canonical_english=(
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=ODD_SUM_LEAN,
+                    expected_categories=("wrong_conclusion",),
+                    critic_response={
+                        "label": "FAIL",
+                        "score": 1.0,
+                        "issues": ["wrong conclusion"],
+                        "reasoning": "The Lean conclusion differs from the normalized claim.",
+                        "confidence": 0.95,
+                    },
+                ),
+                SemanticAuditCase(
+                    case_id="hidden_assumption",
+                    original_problem="The sum of the first n odd numbers is n squared.",
+                    canonical_english=(
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=EXTRA_ASSUMPTION_LEAN,
+                    expected_verdict="REJECTED",
+                    expected_categories=("extra_assumption",),
+                ),
+                SemanticAuditCase(
+                    case_id="stronger_statement",
+                    original_problem="In a group, every element times its inverse is the identity.",
+                    canonical_english=(
+                        "For every group G and every element a of G, a times its inverse is one."
+                    ),
+                    normalized_intent={
+                        "domain": "group_theory",
+                        "variables": [{"name": "G", "type": "Group", "role": "object"}],
+                        "assumptions": ["G is a group"],
+                        "claim": "Every element times its inverse is the identity.",
+                        "formal_choices": ["Use [Group G]."],
+                    },
+                    lean_code=COMM_GROUP_LEAN,
+                    expected_verdict="REJECTED",
+                    expected_categories=("stronger_statement",),
+                ),
+                SemanticAuditCase(
+                    case_id="missing_assumption",
+                    original_problem=(
+                        "For positive n, the sum of the first n odd numbers is n squared."
+                    ),
+                    canonical_english=(
+                        "For every positive natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent={
+                        **ODD_SUM_INTENT,
+                        "assumptions": ["0 < n"],
+                    },
+                    lean_code=ODD_SUM_LEAN,
+                    expected_categories=("missing_assumption",),
+                    critic_response={
+                        "label": "FAIL",
+                        "score": 0.6,
+                        "issues": ["missing assumption: n is positive"],
+                        "reasoning": "The Lean statement omits a condition from the original problem.",
+                        "confidence": 0.92,
+                    },
+                ),
+                SemanticAuditCase(
+                    case_id="ambiguous_original",
+                    original_problem="The first n odd numbers sum to n squared.",
+                    canonical_english="The first n odd numbers sum to n squared.",
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=ODD_SUM_LEAN,
+                    expected_categories=("ambiguous_original",),
+                    critic_response={
+                        "label": "UNCERTAIN",
+                        "score": 0.7,
+                        "issues": [
+                            "ambiguous original: first n odd numbers could be indexed differently"
+                        ],
+                        "reasoning": "The original wording leaves an indexing convention implicit.",
+                        "confidence": 0.7,
+                    },
+                ),
+                SemanticAuditCase(
+                    case_id="hard_gate_failure",
+                    original_problem="A theorem.",
+                    canonical_english="A theorem.",
+                    normalized_intent={"assumptions": []},
+                    lean_code="example : True := by\n  sorry\n",
+                    expected_verdict="REJECTED",
+                    expected_categories=("lean_typecheck",),
+                    lean_check_result={
+                        "status": LeanCheckStatus.SYNTAX_ERROR.value,
+                        "classification": LeanCheckStatus.SYNTAX_ERROR.value,
+                        "passed": False,
+                    },
+                ),
+                SemanticAuditCase(
+                    case_id="critic_uncertain",
+                    original_problem="The first n odd numbers sum to n squared.",
+                    canonical_english="The first n odd numbers sum to n squared.",
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=ODD_SUM_LEAN,
+                    expected_categories=("ambiguous_original",),
+                    critic_response={
+                        "label": "UNCERTAIN",
+                        "score": 0.4,
+                        "issues": [],
+                        "reasoning": "The semantic match needs human review.",
+                        "confidence": 0.5,
+                    },
+                ),
+            ]
+        )
+
+        self.assertEqual(summary["total_cases"], 8)
+        self.assertEqual(summary["failed_cases"], 0)
+        self.assertEqual(summary["passed_cases"], 8)
+        by_id = {item["case_id"]: item for item in summary["per_case_results"]}
+        self.assertEqual(by_id["simple_pass"]["actual_verdict"], "HIGH_CONFIDENCE")
+        self.assertIn("validation_report", by_id["simple_pass"])
+        self.assertIn("semantic_diagnostics", by_id["simple_pass"]["validation_report"])
+        self.assertEqual(
+            by_id["semantic_mismatch"]["primary_rejection_reason"]["category"],
+            "wrong_conclusion",
+        )
+        self.assertEqual(
+            by_id["hidden_assumption"]["primary_rejection_reason"]["category"],
+            "extra_assumption",
+        )
+        self.assertIn("ambiguous_original", by_id["ambiguous_original"]["detected_categories"])
+        self.assertEqual(
+            by_id["hard_gate_failure"]["primary_rejection_reason"]["source"],
+            "hard_gate",
+        )
+        self.assertIn("lean_typecheck", by_id["hard_gate_failure"]["detected_categories"])
+        self.assertIn(
+            "ambiguous_original",
+            by_id["critic_uncertain"]["validation_report"]["review_summary"]["warning_categories"],
+        )
+
+    def test_audit_harness_can_omit_validation_report(self) -> None:
+        summary = run_semantic_validation_audit(
+            [
+                SemanticAuditCase(
+                    case_id="simple_pass",
+                    original_problem="The sum of the first n odd numbers is n squared.",
+                    canonical_english=(
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=ODD_SUM_LEAN,
+                    expected_verdict="HIGH_CONFIDENCE",
+                )
+            ],
+            include_validation_report=False,
+        )
+
+        self.assertIsNone(summary["per_case_results"][0]["validation_report"])
+
+
+if __name__ == "__main__":
+    unittest.main()

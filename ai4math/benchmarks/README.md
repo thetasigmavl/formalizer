@@ -30,6 +30,23 @@ Required fields are `id`, `domain`, `language`, and `problem`.
 `expected_lean_contains` is checked as a benchmark warning signal; it is not a
 semantic correctness proof.
 
+Semantic calibration labels are also optional:
+
+```json
+{
+  "expected_semantic_label": "semantically_correct",
+  "expected_drift_categories": ["wrong_domain", "missing_assumption"],
+  "expected_validation_verdict": "REJECTED"
+}
+```
+
+Allowed semantic labels are descriptive, for example
+`semantically_correct`, `semantic_mismatch`, `ambiguous`, `under_specified`,
+and `over_specified`. These labels are for benchmark calibration and
+evaluation only. They are not proofs, do not replace Lean checking, do not
+change production validation thresholds, and do not promote any candidate to
+the trusted database.
+
 ## Checked-In Smoke Datasets
 
 - `benchmarks/datasets/number_theory_smoke.jsonl`
@@ -87,6 +104,10 @@ Rejected formalizations are counted through `validation_verdict_counts` and
 `null` for empty datasets. `average_validation_score` averages cases that have
 a numeric validation score and ignores cases without one. Cases without
 `expected_lean_contains` are excluded from the expected-fragment denominator.
+Cases without semantic labels or expected drift categories are excluded from
+semantic-label and category-match denominators. The runner reports
+`actual_drift_categories` extracted from validation `issue_taxonomy` and
+legacy `detected_drifts`.
 
 Generated files under `benchmarks/reports/` are ignored by git. Keep fixture
 datasets checked in; do not commit generated reports.

@@ -42,6 +42,9 @@ class BenchmarkCase:
     problem: str
     expected_concepts: list[str] = field(default_factory=list)
     expected_lean_contains: list[str] = field(default_factory=list)
+    expected_semantic_label: str | None = None
+    expected_drift_categories: list[str] = field(default_factory=list)
+    expected_validation_verdict: str | None = None
     notes: str | None = None
 
     @classmethod
@@ -71,6 +74,21 @@ class BenchmarkCase:
             expected_lean_contains=_optional_str_list(
                 data,
                 "expected_lean_contains",
+                line_number=line_number,
+            ),
+            expected_semantic_label=_optional_string(
+                data,
+                "expected_semantic_label",
+                line_number=line_number,
+            ),
+            expected_drift_categories=_optional_str_list(
+                data,
+                "expected_drift_categories",
+                line_number=line_number,
+            ),
+            expected_validation_verdict=_optional_string(
+                data,
+                "expected_validation_verdict",
                 line_number=line_number,
             ),
             notes=_optional_notes(data, line_number=line_number),
@@ -204,6 +222,34 @@ def compute_metrics(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
     expected_contains_pass_count = sum(
         1 for result in expected_applicable if result.get("expected_contains_passed")
     )
+    semantic_label_cases = [
+        result
+        for result in per_case_results
+        if result.get("expected_semantic_label")
+    ]
+    expected_category_cases = [
+        result
+        for result in per_case_results
+        if result.get("expected_drift_categories")
+    ]
+    semantic_expected_category_total = sum(
+        len(result.get("expected_drift_categories") or [])
+        for result in expected_category_cases
+    )
+    semantic_expected_category_match_count = sum(
+        _semantic_category_match_count(result)
+        for result in expected_category_cases
+    )
+    expected_verdict_cases = [
+        result
+        for result in per_case_results
+        if result.get("expected_validation_verdict")
+    ]
+    expected_validation_verdict_match_count = sum(
+        1
+        for result in expected_verdict_cases
+        if result.get("expected_validation_verdict") == result.get("validation_verdict")
+    )
     error_category_counts: Counter[str] = Counter()
     for result in per_case_results:
         for error in result.get("errors") or []:
@@ -231,6 +277,18 @@ def compute_metrics(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
         "expected_contains_pass_rate": _rate(
             expected_contains_pass_count,
             len(expected_applicable),
+        ),
+        "semantic_label_total": len(semantic_label_cases),
+        "semantic_expected_category_total": semantic_expected_category_total,
+        "semantic_expected_category_match_count": semantic_expected_category_match_count,
+        "semantic_expected_category_match_rate": _rate(
+            semantic_expected_category_match_count,
+            semantic_expected_category_total,
+        ),
+        "expected_validation_verdict_match_count": expected_validation_verdict_match_count,
+        "expected_validation_verdict_match_rate": _rate(
+            expected_validation_verdict_match_count,
+            len(expected_verdict_cases),
         ),
         "error_category_counts": dict(sorted(error_category_counts.items())),
     }
@@ -355,6 +413,10 @@ def _run_case(
             "lean_check_passed": False,
             "validation_score": None,
             "validation_verdict": None,
+            "expected_semantic_label": case.expected_semantic_label,
+            "expected_drift_categories": list(case.expected_drift_categories),
+            "expected_validation_verdict": case.expected_validation_verdict,
+            "actual_drift_categories": [],
             "expected_lean_contains": list(case.expected_lean_contains),
             "expected_contains_applicable": bool(case.expected_lean_contains),
             "expected_contains_passed": False if case.expected_lean_contains else None,
@@ -382,6 +444,8 @@ def _case_result(case: BenchmarkCase, task: FormalizationTask) -> JsonDict:
         else task.lean_check_result
     ) or {}
     warnings = list(expected_check["warnings"])
+    validation_report = dict(task.validation_report or {})
+    actual_drift_categories = _actual_drift_categories(validation_report)
 
     return {
         "id": case.id,
@@ -402,6 +466,10 @@ def _case_result(case: BenchmarkCase, task: FormalizationTask) -> JsonDict:
         "lean_check_passed": bool(lean_result.get("passed")),
         "validation_score": task.validation_score,
         "validation_verdict": task.validation_verdict,
+        "expected_semantic_label": case.expected_semantic_label,
+        "expected_drift_categories": list(case.expected_drift_categories),
+        "expected_validation_verdict": case.expected_validation_verdict,
+        "actual_drift_categories": actual_drift_categories,
         "expected_lean_contains": list(case.expected_lean_contains),
         "expected_contains_applicable": bool(case.expected_lean_contains),
         "expected_contains_passed": expected_check["passed"],
@@ -475,6 +543,49 @@ def _optional_notes(data: Mapping[str, Any], *, line_number: int) -> str | None:
     if not isinstance(value, str):
         raise BenchmarkDatasetError(f"Line {line_number}: notes must be a string when present")
     return value
+
+
+def _optional_string(
+    data: Mapping[str, Any],
+    field_name: str,
+    *,
+    line_number: int,
+) -> str | None:
+    value = data.get(field_name)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise BenchmarkDatasetError(
+            f"Line {line_number}: {field_name} must be a string when present"
+        )
+    return value
+
+
+def _actual_drift_categories(validation_report: Mapping[str, Any]) -> list[str]:
+    categories: list[str] = []
+    for field_name in ("issue_taxonomy", "detected_drifts"):
+        items = validation_report.get(field_name)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            category = item.get("category")
+            if isinstance(category, str) and category not in categories:
+                categories.append(category)
+    return categories
+
+
+def _semantic_category_match_count(result: Mapping[str, Any]) -> int:
+    actual = set(_optional_result_str_list(result.get("actual_drift_categories")))
+    expected = _optional_result_str_list(result.get("expected_drift_categories"))
+    return sum(1 for category in expected if category in actual)
+
+
+def _optional_result_str_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if isinstance(item, str)]
 
 
 def _benchmark_mock_responses() -> dict[str, MockResponse]:

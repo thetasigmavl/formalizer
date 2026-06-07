@@ -7,21 +7,10 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping
 
 from app.lean.sanitizer import strip_comments_and_strings
+from app.validation.taxonomy import DRIFT_CATEGORIES
 
 
 JsonDict = dict[str, Any]
-DRIFT_CATEGORIES = {
-    "extra_assumption",
-    "missing_assumption",
-    "wrong_domain",
-    "wrong_quantifier",
-    "off_by_one",
-    "stronger_statement",
-    "weaker_statement",
-    "wrong_object_model",
-    "wrong_conclusion",
-    "ambiguous_original",
-}
 TYPECLASS_STRENGTH = {
     "Semigroup": 1,
     "Monoid": 2,

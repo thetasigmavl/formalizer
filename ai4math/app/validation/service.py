@@ -11,6 +11,17 @@ from app.validation.critic import CriticValidationResult, run_critic
 from app.validation.hard_gates import HardGateResult, evaluate_hard_gates
 from app.validation.roundtrip import RoundTripResult, run_roundtrip
 from app.validation.scoring import ScoringResult, score_validation
+from app.validation.semantic_diagnostics import run_semantic_diagnostics
+from app.validation.taxonomy import (
+    SemanticIssue,
+    choose_primary_issue,
+    critic_issues,
+    hard_gate_issues,
+    hidden_assumption_issues,
+    issue_from_drift,
+    review_summary,
+    scoring_issues,
+)
 
 
 JsonDict = dict[str, Any]
@@ -101,6 +112,8 @@ class SemanticValidator:
             lean_code=request.lean_code,
         )
         report = _build_report(
+            normalized_intent=request.normalized_intent,
+            lean_code=request.lean_code,
             hard_gates=hard_gates,
             assumption_check=assumption_check,
             roundtrip=roundtrip,
@@ -125,6 +138,8 @@ class SemanticValidator:
 
 def _build_report(
     *,
+    normalized_intent: Mapping[str, Any],
+    lean_code: str,
     hard_gates: HardGateResult,
     assumption_check: AssumptionCheckResult,
     roundtrip: RoundTripResult | None,
@@ -135,20 +150,43 @@ def _build_report(
     detected_drifts = [drift.to_dict() for drift in assumption_check.detected_drifts]
     if critic is not None:
         detected_drifts.extend(critic.detected_drifts)
+    critic_report = critic.to_dict() if critic else _not_run("hard_gates_or_assumptions_failed")
+    issue_taxonomy = [
+        *hard_gate_issues(hard_gates.to_dict()),
+        *hidden_assumption_issues(detected_drifts[: len(assumption_check.detected_drifts)]),
+        *critic_issues(critic_report),
+    ]
+    diagnostics = run_semantic_diagnostics(
+        normalized_intent=normalized_intent,
+        lean_code=lean_code,
+        existing_issues=[issue.to_dict() for issue in issue_taxonomy],
+    )
+    issue_taxonomy.extend(_issues_from_diagnostics(diagnostics.diagnostic_issues))
+    if not issue_taxonomy and scoring.verdict == "REJECTED":
+        issue_taxonomy.extend(scoring_issues(scoring.to_dict()))
     warnings = [
-        drift["message"]
-        for drift in detected_drifts
-        if drift.get("severity") != "fail"
+        issue.message
+        for issue in issue_taxonomy
+        if issue.severity == "warning"
     ]
     return {
         "hard_gates": hard_gates.to_dict(),
         "hidden_assumption_check": assumption_check.to_dict(),
         "roundtrip": roundtrip.to_dict() if roundtrip else _not_run("hard_gates_or_assumptions_failed"),
-        "critic": critic.to_dict() if critic else _not_run("hard_gates_or_assumptions_failed"),
+        "critic": critic_report,
         "retrieval_consistency": _not_run("not_implemented_phase_5"),
         "small_instance_tests": _not_run("not_implemented_phase_5"),
         "scoring": scoring.to_dict(),
+        "semantic_diagnostics": diagnostics.to_dict(),
         "detected_drifts": detected_drifts,
+        "issue_taxonomy": [issue.to_dict() for issue in issue_taxonomy],
+        "primary_rejection_reason": choose_primary_issue(issue_taxonomy),
+        "review_summary": review_summary(
+            verdict=scoring.verdict,
+            issues=issue_taxonomy,
+            hard_gates_passed=hard_gates.passed,
+            hidden_assumption_passed=assumption_check.passed,
+        ),
         "warnings": warnings,
         "lean_check_result": dict(lean_check_result or {}),
     }
@@ -160,3 +198,9 @@ def _not_run(reason: str) -> JsonDict:
         "reason": reason,
     }
 
+
+def _issues_from_diagnostics(items: list[JsonDict]) -> list[SemanticIssue]:
+    return [
+        issue_from_drift(item, source="diagnostics", default_severity="warning")
+        for item in items
+    ]
