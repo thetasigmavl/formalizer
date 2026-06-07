@@ -126,12 +126,16 @@ The recommended implementation is conservative:
    subprocess, sends sanitized Lean code only, validates responses strictly,
    fails closed on invalid JSON/protocol violations/crashes, restarts on
    timeout, and keeps `subprocess` as the default and rollback path.
-3. P2C.3 add non-live tests for backend selection, worker result mapping,
-   timeout/crash handling, sanitizer bypass prevention, and no stale state
-   leakage. Status: initial fake-worker protocol tests are in place; deeper
-   native warm-worker parity and isolation tests remain future work.
-4. P2C.4 run operator-approved VPS direct checker smoke, not live provider or
-   public `/formalize`, and verify rollback to subprocess mode.
+3. P2C.3 prove warm-worker feasibility. Status: completed as a non-live
+   feasibility audit and report-only harness. No real warm Lean worker was
+   implemented and no latency improvement is claimed, because the repo does
+   not yet have a proven native Lean API, LSP/REPL adapter, or checker service
+   that can reuse Mathlib imports while proving isolation, timeout
+   cancellation, diagnostic parity, restart, and memory bounds. Mocked
+   isolation/fail-closed tests are in place and do not run real Mathlib.
+4. P2C.4 run an operator-approved native/LSP/REPL checker spike and direct
+   non-live benchmark/parity smoke, not live provider or public `/formalize`,
+   and verify rollback to subprocess mode.
 5. P2C.5 enable in production only after parity, bounded memory, deterministic
    timeout handling, and real latency improvement are proven.
 
@@ -149,6 +153,13 @@ subprocess checker and should not be used to claim Lean latency improvement.
 Real latency improvement still requires a native warm Lean worker/server or
 equivalent runtime proven later, with unchanged Lean hard gates and fail-closed
 behavior.
+
+The P2C.3 report-only harness `app.lean.warm_worker_feasibility` records the
+current blocker: a Python JSON-lines wrapper around `lake env lean` cannot
+reuse Lean/Mathlib startup/import work. The next latency work is P2C.4/P2C.5:
+prove a native warm Lean worker, Lean LSP/REPL adapter, or separate checker
+service with request isolation, diagnostic parity, cancellation, restart,
+bounded memory, and one-env rollback to subprocess.
 
 ## P2D Async Formalize Queue
 

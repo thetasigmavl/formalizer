@@ -18,6 +18,15 @@ Lean/Mathlib checker, not a proven latency fix by itself. It does not
 implement proof generation, trust promotion, or any relaxation of Lean hard
 gates.
 
+P2C.3 records the feasibility result: no real warm Lean worker is implemented
+yet and no latency improvement is claimed. The repository has no proven native
+Lean API, LSP/REPL adapter, or checker service that can reuse a loaded Mathlib
+environment while also proving fresh per-candidate isolation, diagnostic
+parity, timeout cancellation, restart behavior, and memory bounds. The
+P2C.2 JSON-lines framework remains useful as the opt-in supervisor/protocol
+path for future experiments, but the reference subprocess worker is not a
+warm-runtime solution.
+
 P2D.1 adds an API-level in-process formalize queue so `POST /formalize`
 returns quickly and a background worker runs the existing pipeline. This
 changes request scheduling only: the default Lean checker backend is still
@@ -136,7 +145,9 @@ The bundled `app.lean.workers.subprocess_json_worker` is a reference protocol
 worker only. It delegates each request to `SubprocessLeanCheckerBackend`, so it
 still pays per-request `lake env lean` and is not expected to reduce Mathlib
 latency. A real speedup requires a native warm Lean worker/server or equivalent
-runtime proven against the pinned Lean/Mathlib version.
+runtime proven against the pinned Lean/Mathlib version. P2C.3 adds the
+report-only `app.lean.warm_worker_feasibility` harness to record this blocker
+and future proof points without running Lean or Lake.
 
 ### Sanitizer Contract
 
@@ -495,23 +506,39 @@ Required worker behavior:
 The current reference subprocess JSON worker is for protocol/parity tests only
 and does not solve latency because it still shells out per request.
 
-### P2C.3 Non-Live Tests
+### P2C.3 Warm Worker Feasibility
 
-Tests should not require live OpenAI, Loogle, or public `/formalize`.
+Completed as a feasibility audit and non-live harness, not as a native warm
+worker implementation. The conclusion is blocked for now: wrapping
+`lake env lean` in a Python JSON-lines worker cannot reduce the measured
+5-8 minute Lean/Mathlib cost because it still starts Lean and imports Mathlib
+for each request. A safe latency claim requires a native warm worker/server,
+Lean LSP/REPL adapter, or separate checker service that proves import reuse and
+fresh candidate isolation.
 
-Minimum tests:
+Current non-live tests do not require live OpenAI, Loogle, public
+`/formalize`, or real Mathlib startup. They cover:
 
 - backend factory selects subprocess by default
 - worker backend is selected only by explicit env flag
 - mock worker pass, syntax error, type mismatch, unknown identifier, timeout,
   and crash responses map to current `LeanCheckResult` fields
 - sanitizer rejection does not reach the worker
-- repeated checks do not leak declarations or options across requests
+- repeated mocked isolation probes do not leak declarations or options across
+  requests
 - timeout remains failed and does not pass validation
 - API tests with injected fake checker still behave as today
 
 Optional controlled Lean tests can be marked slow/manual and run only against a
 local prepared Lean project.
+
+P2C.4 should be an operator-approved native/LSP/REPL checker spike and non-live
+benchmark. It must prove classification parity, isolation, timeout
+cancellation, crash restart, bounded memory growth, and rollback to:
+
+```text
+AI4MATH_LEAN_CHECKER_BACKEND=subprocess
+```
 
 ### P2C.4 VPS Direct Smoke And Rollback Plan
 

@@ -203,6 +203,17 @@
   production default and rollback path. No real warm Lean worker, VPS smoke,
   proof generation, Lean weakening, or trusted-review boundary change is
   included.
+- P2C.3 warm Lean worker feasibility is recorded without a latency claim. The
+  P2C.2 JSON-lines backend framework remains available, but a real warm
+  Lean/Mathlib worker was not implemented because this repo does not yet have
+  a proven native Lean API, LSP/REPL adapter, or checker service that can reuse
+  a loaded Mathlib environment while proving fresh per-candidate isolation,
+  timeout cancellation, crash restart, diagnostic parity, and memory bounds.
+  The reference subprocess JSON worker still delegates to `lake env lean` per
+  request and therefore still pays startup/import cost. A report-only
+  feasibility harness now lives in `app/lean/warm_worker_feasibility.py`, with
+  mocked isolation/fail-closed tests that do not run real Lean/Mathlib. The
+  production default remains `AI4MATH_LEAN_CHECKER_BACKEND=subprocess`.
 - P2D.1 async formalize queue MVP is implemented. `POST /formalize` now creates
   and persists a task with `PENDING`, enqueues it in a bounded in-process queue,
   and returns the normal task-shaped payload quickly. A background worker marks
@@ -260,7 +271,8 @@
   `AI4MATH_LEAN_CHECKER_BACKEND=subprocess` is the default and production
   rollback value. `worker` is experimental and opt-in through
   `AI4MATH_LEAN_WORKER_COMMAND`; it is a supervisor/protocol framework, not a
-  proven warm Mathlib latency fix.
+  proven warm Mathlib latency fix. P2C.3 did not implement a real warm worker
+  and makes no Lean latency improvement claim.
 - API `/formalize` execution is now async by default through the P2D.1
   in-process queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
@@ -337,9 +349,10 @@
   context, and unchanged Lean hard gates. P2D async queue and frontend polling
   do not make Lean faster; they are verified API/UX availability fixes so long
   formalization work does not block public health and polling routes. The
-  current next latency phase is beyond the P2C.2 protocol scaffold: implement
-  and prove a real native warm Lean checker worker/server or equivalent behind
-  an environment flag, preserving Lean hard gates and fail-closed behavior.
+  current next latency phases are P2C.4/P2C.5: operator-approved native
+  Lean/LSP/REPL worker or separate checker-service proof-of-concept, non-live
+  benchmark/parity/isolation/timeout/memory/restart evidence, and only then any
+  production enablement behind an environment flag.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -351,10 +364,10 @@
 
 ## Deferred
 
-- P2C.3+ native warm Lean worker/service work: prove a real warm Lean/Mathlib
-  runtime behind the existing worker/backend flag, with parity, isolation,
-  timeout, memory-bound, VPS direct checker smoke, and rollback tests before
-  any production enablement.
+- P2C.4/P2C.5 native warm Lean worker/service work: prove a real warm
+  Lean/Mathlib runtime behind the existing worker/backend flag, with parity,
+  isolation, timeout, memory-bound, non-live direct checker smoke/benchmark,
+  and rollback tests before any production enablement.
 - Durable/distributed async formalize queue beyond P2D.1: persistent queued
   work across restarts, Redis/Postgres/Celery/RQ-style workers if needed,
   cross-process queue coordination, and richer queued/started/completed

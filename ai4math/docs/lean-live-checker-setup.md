@@ -225,6 +225,15 @@ reduce Mathlib latency. A real latency improvement still requires a native warm
 Lean worker/server or equivalent runtime proven against the pinned
 Lean/Mathlib version. The subprocess checker remains the rollback path.
 
+P2C.3 did not add a real warm worker and makes no latency improvement claim.
+The current blocker is that this repo has no proven native Lean API,
+LSP/REPL-style adapter, or separate checker service that can reuse a loaded
+Mathlib environment while preserving fresh per-candidate isolation, diagnostic
+parity, timeout cancellation, crash restart, and memory bounds. The
+`app.lean.warm_worker_feasibility` harness records those proof points without
+running Lean. P2C.4/P2C.5 should be operator-approved, non-live checker
+experiments before any production worker/service enablement.
+
 Any future worker must preserve the same result semantics: only
 `PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`, import errors, unknown
 identifiers, type errors, crashes, and protocol failures remain failed hard
