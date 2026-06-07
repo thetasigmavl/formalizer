@@ -157,6 +157,35 @@ P2D.1 implementation status: the in-process async queue MVP is implemented.
 background work runs the existing pipeline and `GET /formalize/{task_id}`
 serves polling/result reads.
 
+P2D.1/P2D.2 verification status: verified on the public VPS at
+`https://leanformalizer.com`. The P2D.1 async formalize queue MVP is deployed,
+and the P2D.2 frontend polling fix is deployed and passed browser live smoke.
+After a public `/formalize` submission, the frontend first showed an
+in-progress task and continued polling `GET /formalize/{task_id}` until the
+same task automatically updated to `status=HUMAN_REVIEW`,
+`validation=HIGH_CONFIDENCE`, `score=0.992`, `lean=PASS_WITH_SORRY`, and
+`errors=No pipeline errors`.
+
+Recorded timings for that live smoke were:
+
+```text
+total ~= 521.8s
+canonicalize ~= 5.45s
+normalize ~= 7.48s
+retrieval ~= 6ms
+formalize ~= 7.29s
+lean_check ~= 490.2s
+validation ~= 11.2s
+persistence ~= 0ms
+```
+
+This verifies that the async queue and frontend polling fixed the long-request
+UX and public 504 risk. It does not reduce Lean/Mathlib runtime cost. The next
+latency phase remains P2C.2: experiment with a long-lived Lean checker
+worker/server or equivalent behind an environment flag, while preserving
+subprocess rollback, Lean hard gates, fail-closed behavior, and the
+human-review trusted write boundary.
+
 ### P2D.1 Implementation Surface
 
 Implemented smallest in-process async queue:

@@ -51,6 +51,34 @@ The full live smoke
 `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.992`, Lean
 `PASS_WITH_SORRY`, and no pipeline errors.
 
+P2D.1/P2D.2 live verification is also complete on this public VPS. The P2D.1
+async formalize queue MVP is deployed, and the P2D.2 frontend polling fix is
+deployed and passed browser live smoke. After a user submitted public
+`/formalize`, the frontend first showed an in-progress task and continued
+polling `GET /formalize/{task_id}` until the same task automatically updated
+to `status=HUMAN_REVIEW`, `validation=HIGH_CONFIDENCE`, `score=0.992`,
+`lean=PASS_WITH_SORRY`, and `errors=No pipeline errors`.
+
+Recorded timing diagnostics:
+
+```text
+total ~= 521.8s
+canonicalize ~= 5.45s
+normalize ~= 7.48s
+retrieval ~= 6ms
+formalize ~= 7.29s
+lean_check ~= 490.2s
+validation ~= 11.2s
+persistence ~= 0ms
+```
+
+This confirms the async queue and polling fix the long-request browser UX and
+504 risk. It does not solve Lean latency: the remaining bottleneck is still
+per-request Lean/Mathlib runtime, specifically Lean check taking about 490
+seconds. The next recommended latency phase remains P2C.2, an experimental
+long-lived Lean checker worker/server or equivalent behind an environment flag
+with unchanged Lean hard gates and fail-closed behavior.
+
 This does not expand scope. The system generates theorem statements with
 `by sorry`; it does not generate proofs. Lean `TIMEOUT`, `SYNTAX_ERROR`, and
 other checker failures remain failed hard gates, and only human review can

@@ -211,6 +211,20 @@
   Lean failures such as `TIMEOUT` and `SYNTAX_ERROR` remain visible failures;
   no backend API contract, Lean checker semantics, proof generation, provider
   behavior, or human-review trusted write boundary changed.
+- P2D.1/P2D.2 public VPS live verification passed at
+  `https://leanformalizer.com`. The P2D.1 async formalize queue MVP is
+  deployed, and the P2D.2 frontend polling fix is deployed and verified by
+  browser live smoke. After a public `/formalize` submission, the frontend
+  first showed an in-progress task and kept polling the same task until it
+  automatically updated to `status=HUMAN_REVIEW`,
+  `validation=HIGH_CONFIDENCE`, `score=0.992`,
+  `lean=PASS_WITH_SORRY`, and `errors=No pipeline errors`. Timing diagnostics
+  were `total ~= 521.8s`, `canonicalize ~= 5.45s`, `normalize ~= 7.48s`,
+  `retrieval ~= 6ms`, `formalize ~= 7.29s`, `lean_check ~= 490.2s`,
+  `validation ~= 11.2s`, and `persistence ~= 0ms`. This confirms the async
+  queue and polling solved the long-request UX and 504 risk, but did not solve
+  Lean latency. The remaining bottleneck is still per-request Lean/Mathlib
+  runtime, specifically the Lean check stage at about 490 seconds.
 
 ## Current
 
@@ -228,8 +242,8 @@
   `SYNTAX_ERROR`, and other Lean failures still reject the candidate.
 - Lean checker backend selection is currently conservative:
   `AI4MATH_LEAN_CHECKER_BACKEND=subprocess` is the default and only implemented
-  value. The selector exists for later P2D async queue and P2C.2 experimental
-  worker work; it does not enable a worker/server today.
+  value. The selector exists for P2C.2 experimental worker work; it does not
+  enable a worker/server today.
 - API `/formalize` execution is now async by default through the P2D.1
   in-process queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
@@ -303,9 +317,12 @@
   latency is several minutes. P2C design recommends keeping the subprocess
   checker as default/rollback, then testing a long-lived Lean checker
   worker/service with bounded queue, strict timeout, fresh per-candidate
-  context, and unchanged Lean hard gates. P2D async queue does not make Lean
-  faster; it is an API availability fix so long formalization work does not
-  block public health and polling routes.
+  context, and unchanged Lean hard gates. P2D async queue and frontend polling
+  do not make Lean faster; they are verified API/UX availability fixes so long
+  formalization work does not block public health and polling routes. The
+  current next latency phase remains P2C.2: an experimental long-lived Lean
+  checker worker/server or equivalent behind an environment flag, preserving
+  Lean hard gates and fail-closed behavior.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful

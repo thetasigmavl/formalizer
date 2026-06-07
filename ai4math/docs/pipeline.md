@@ -40,6 +40,13 @@ The sequence below describes the pipeline stage execution once a task is
 running; for public HTTP requests these steps run in the background worker, not
 inside the POST request.
 
+For the public frontend, a successful `POST /formalize` response is an
+intermediate task state, not a completed formalization. The UI should render
+that task immediately and keep polling `GET /formalize/{task_id}` while the
+status is `PENDING`, `RUNNING`, or any active pipeline stage. Polling stops
+only when the same task reaches `HUMAN_REVIEW`, `HUMAN_ACCEPTED`, or
+`REJECTED`.
+
 ```mermaid
 sequenceDiagram
     participant User as User
@@ -152,6 +159,14 @@ without changing direct `FormalizationPipeline.run(...)`.
 The queue is single-process only. Multiple uvicorn workers get independent
 queues, and container/server restart can lose in-memory queued or running
 work. Durable queue recovery is future work.
+
+Public VPS live smoke has verified this behavior at
+`https://leanformalizer.com`: after a public `/formalize` submission, the
+frontend displayed an in-progress task and kept polling until the same task
+updated to `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score `0.992`, Lean
+`PASS_WITH_SORRY`, and no pipeline errors. The total run was about 521.8s, with
+Lean check about 490.2s, so P2D fixes request UX and 504 risk but not Lean
+runtime latency.
 
 ## Stage Contracts
 
