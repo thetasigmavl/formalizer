@@ -12,6 +12,7 @@ from app.retrieval.service import MAX_EXTERNAL_RETRIEVAL_TOP_K
 
 
 SUPPORTED_LLM_PROVIDERS = {"mock", "openai"}
+SUPPORTED_LEAN_CHECKER_BACKENDS = {"subprocess", "worker"}
 
 
 class ConfigurationError(RuntimeError):
@@ -31,6 +32,9 @@ class AppSettings:
     lean_project_dir: str | None = None
     lean_timeout_seconds: float = 30.0
     lean_checker_backend: str = "subprocess"
+    lean_worker_command: str | None = None
+    lean_worker_startup_timeout_seconds: float = 30.0
+    lean_worker_max_checks: int = 100
     database_url: str = "sqlite:///./ai4math.db"
     enable_external_retrieval: bool = False
     retrieval_timeout_seconds: float = 5.0
@@ -50,12 +54,27 @@ class AppSettings:
         normalized_keys = _normalize_api_keys(self.product_api_keys)
         object.__setattr__(self, "product_api_keys", normalized_keys)
         normalized_backend = self.lean_checker_backend.strip().lower()
-        if normalized_backend not in {"subprocess"}:
+        if normalized_backend not in SUPPORTED_LEAN_CHECKER_BACKENDS:
             raise ConfigurationError(
                 "AI4MATH_LEAN_CHECKER_BACKEND must be one of "
-                f"{['subprocess']}, got {normalized_backend!r}"
+                f"{sorted(SUPPORTED_LEAN_CHECKER_BACKENDS)}, got {normalized_backend!r}"
             )
         object.__setattr__(self, "lean_checker_backend", normalized_backend)
+        normalized_worker_command = _optional_str(self.lean_worker_command)
+        object.__setattr__(self, "lean_worker_command", normalized_worker_command)
+        if normalized_backend == "worker" and normalized_worker_command is None:
+            raise ConfigurationError(
+                "AI4MATH_LEAN_CHECKER_BACKEND=worker requires "
+                "AI4MATH_LEAN_WORKER_COMMAND"
+            )
+        if self.lean_worker_startup_timeout_seconds <= 0:
+            raise ConfigurationError(
+                "AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS must be at least 0.001"
+            )
+        if self.lean_worker_max_checks < 1:
+            raise ConfigurationError(
+                "AI4MATH_LEAN_WORKER_MAX_CHECKS must be at least 1"
+            )
         if self.require_api_key and not normalized_keys:
             raise ConfigurationError(
                 "AI4MATH_REQUIRE_API_KEY=true requires AI4MATH_API_KEYS to include "
@@ -112,7 +131,20 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         env_map,
         "AI4MATH_LEAN_CHECKER_BACKEND",
         default="subprocess",
-        choices={"subprocess"},
+        choices=SUPPORTED_LEAN_CHECKER_BACKENDS,
+    )
+    lean_worker_command = _optional_str(env_map.get("AI4MATH_LEAN_WORKER_COMMAND"))
+    lean_worker_startup_timeout_seconds = _float_env(
+        env_map,
+        "AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS",
+        default=30.0,
+        minimum=0.001,
+    )
+    lean_worker_max_checks = _int_env(
+        env_map,
+        "AI4MATH_LEAN_WORKER_MAX_CHECKS",
+        default=100,
+        minimum=1,
     )
     database_url = _optional_str(env_map.get("AI4MATH_DATABASE_URL")) or "sqlite:///./ai4math.db"
     enable_external_retrieval = _bool_env(
@@ -208,6 +240,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         lean_project_dir=lean_project_dir,
         lean_timeout_seconds=lean_timeout_seconds,
         lean_checker_backend=lean_checker_backend,
+        lean_worker_command=lean_worker_command,
+        lean_worker_startup_timeout_seconds=lean_worker_startup_timeout_seconds,
+        lean_worker_max_checks=lean_worker_max_checks,
         database_url=database_url,
         enable_external_retrieval=enable_external_retrieval,
         retrieval_timeout_seconds=retrieval_timeout_seconds,

@@ -121,10 +121,15 @@ The recommended implementation is conservative:
 1. P2C.1 add an explicit checker backend abstraction while keeping the current
    subprocess checker as the default and rollback path.
 2. P2C.2 implement an experimental long-lived worker behind an environment
-   flag only after the abstraction exists.
+   flag only after the abstraction exists. Status: implemented as an opt-in
+   JSON-lines worker supervisor/protocol framework. It starts one long-lived
+   subprocess, sends sanitized Lean code only, validates responses strictly,
+   fails closed on invalid JSON/protocol violations/crashes, restarts on
+   timeout, and keeps `subprocess` as the default and rollback path.
 3. P2C.3 add non-live tests for backend selection, worker result mapping,
    timeout/crash handling, sanitizer bypass prevention, and no stale state
-   leakage.
+   leakage. Status: initial fake-worker protocol tests are in place; deeper
+   native warm-worker parity and isolation tests remain future work.
 4. P2C.4 run operator-approved VPS direct checker smoke, not live provider or
    public `/formalize`, and verify rollback to subprocess mode.
 5. P2C.5 enable in production only after parity, bounded memory, deterministic
@@ -137,6 +142,13 @@ that still shells out to `lake env lean` per request is not expected to solve
 the P2B bottleneck. Narrow imports and language-server/REPL-style approaches
 are possible later experiments, but must not be assumed correct without local
 parity tests against the subprocess checker.
+
+The P2C.2 reference `app.lean.workers.subprocess_json_worker` is for protocol
+and parity experiments only. It still shells out through the existing
+subprocess checker and should not be used to claim Lean latency improvement.
+Real latency improvement still requires a native warm Lean worker/server or
+equivalent runtime proven later, with unchanged Lean hard gates and fail-closed
+behavior.
 
 ## P2D Async Formalize Queue
 
@@ -181,8 +193,8 @@ persistence ~= 0ms
 
 This verifies that the async queue and frontend polling fixed the long-request
 UX and public 504 risk. It does not reduce Lean/Mathlib runtime cost. The next
-latency phase remains P2C.2: experiment with a long-lived Lean checker
-worker/server or equivalent behind an environment flag, while preserving
+latency phase is to prove a real native warm Lean checker worker/server or
+equivalent behind the existing environment flag path, while preserving
 subprocess rollback, Lean hard gates, fail-closed behavior, and the
 human-review trusted write boundary.
 

@@ -12,9 +12,11 @@ loading/checking. It is not primarily DNS, HTTPS, Nginx, frontend, LLM
 provider, product API key, or a missing Mathlib cache.
 
 P2C.1 has implemented the backend abstraction described here while preserving
-the current subprocess behavior. This document still treats worker/server
-runtime designs as future work. It does not implement a worker, a checker
-service, proof generation, or any relaxation of Lean hard gates.
+the current subprocess behavior. P2C.2 adds an experimental opt-in JSON-lines
+worker backend framework. It is a supervisor/protocol path for a future warm
+Lean/Mathlib checker, not a proven latency fix by itself. It does not
+implement proof generation, trust promotion, or any relaxation of Lean hard
+gates.
 
 P2D.1 adds an API-level in-process formalize queue so `POST /formalize`
 returns quickly and a background worker runs the existing pipeline. This
@@ -63,8 +65,8 @@ the generated candidate text. The checker later sanitizes and normalizes it.
 ### How Lean Is Invoked
 
 `FormalizationPipeline.__init__` builds the default checker from
-`AppSettings` when no test checker is injected. P2C.1 adds an explicit backend
-selector, but the default and only implemented backend remains `subprocess`:
+`AppSettings` when no test checker is injected. P2C adds an explicit backend
+selector. The production default remains `subprocess`:
 
 ```text
 check_lean_candidate(
@@ -75,9 +77,10 @@ check_lean_candidate(
 )
 ```
 
-`AI4MATH_LEAN_CHECKER_BACKEND` defaults to `subprocess`. Unknown backend names
-fail closed at settings load or checker construction time; they do not fall
-back to an unimplemented or unsafe runtime.
+`AI4MATH_LEAN_CHECKER_BACKEND` defaults to `subprocess`. `worker` is accepted
+only when `AI4MATH_LEAN_WORKER_COMMAND` is configured. Unknown backend names
+or missing worker command fail closed at settings load or checker construction
+time; they do not fall back to an unimplemented or unsafe runtime.
 
 `check_lean_candidate` constructs `LeanChecker`, which delegates to a
 `LeanCheckerBackend`. The current `SubprocessLeanCheckerBackend` resolves the
@@ -105,6 +108,35 @@ directory exists and contains:
 
 The subprocess runner is `subprocess.run(..., capture_output=True, text=True,
 check=False, timeout=timeout_seconds)`.
+
+The experimental worker backend path is:
+
+```text
+LeanChecker(worker)
+  -> sanitize_lean_candidate
+  -> JSON line request with sanitized lean_code only
+  -> long-lived worker subprocess stdin/stdout
+  -> strict response validation
+  -> LeanCheckResult
+```
+
+The worker backend starts the command from `AI4MATH_LEAN_WORKER_COMMAND`,
+performs a JSON-lines readiness ping, serializes checks with a lock, and
+expects one JSON object response per check. The response must include a valid
+`LeanCheckStatus`. `passed=true` is accepted only with
+`PASS_WITH_SORRY`; `PASS_WITH_SORRY` with `passed=false`, nonzero return code
+with pass, invalid JSON, invalid status, mismatched request id, and other
+protocol violations all become `OTHER_ERROR` with `passed=false`. Per-check
+timeout kills/restarts the worker and returns `TIMEOUT` with `passed=false`.
+Worker crash, short-lived exit after a response, or process exit without a
+response returns `OTHER_ERROR` with `passed=false`. The backend recycles the
+worker after `AI4MATH_LEAN_WORKER_MAX_CHECKS` checks.
+
+The bundled `app.lean.workers.subprocess_json_worker` is a reference protocol
+worker only. It delegates each request to `SubprocessLeanCheckerBackend`, so it
+still pays per-request `lake env lean` and is not expected to reduce Mathlib
+latency. A real speedup requires a native warm Lean worker/server or equivalent
+runtime proven against the pinned Lean/Mathlib version.
 
 ### Sanitizer Contract
 
@@ -427,22 +459,41 @@ Acceptance:
 
 ### P2C.2 Experimental Worker Behind Env Flag
 
-Implement a local experimental worker only after P2C.1. It must remain disabled
-by default.
+Implemented as an experimental JSON-lines worker backend framework. It remains
+disabled by default and is enabled only with:
+
+```text
+AI4MATH_LEAN_CHECKER_BACKEND=worker
+AI4MATH_LEAN_WORKER_COMMAND=<json-lines-worker-command>
+AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS=30
+AI4MATH_LEAN_WORKER_MAX_CHECKS=100
+```
+
+Subprocess remains the default and rollback path:
+
+```text
+AI4MATH_LEAN_CHECKER_BACKEND=subprocess
+```
 
 Required worker behavior:
 
-- load or prepare Mathlib once at startup if the local Lean interface supports
-  it
-- run the same sanitizer before checking
-- check each candidate in a fresh Lean context or prove equivalent isolation
+- run the same sanitizer before checking; sanitizer rejection must not call the
+  worker
+- send sanitized Lean code only over JSON Lines
 - enforce per-job timeout
 - return deterministic normalized classifications
-- kill and restart the worker on timeout, crash, protocol error, or excessive
-  memory growth
-- expose readiness that only passes after the warm checker is actually ready
-- keep concurrency at 1 on the current small VPS until measurements justify
-  more
+- kill and restart the worker on timeout, crash, protocol error, or max-check
+  recycle
+- expose readiness through a startup ping
+- serialize checks with a single-flight lock unless a later service layer
+  proves safe concurrency
+- for any native warm implementation, load or prepare Mathlib once at startup
+  only if the local Lean interface supports it
+- for any native warm implementation, check each candidate in a fresh Lean
+  context or prove equivalent isolation
+
+The current reference subprocess JSON worker is for protocol/parity tests only
+and does not solve latency because it still shells out per request.
 
 ### P2C.3 Non-Live Tests
 

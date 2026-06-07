@@ -113,6 +113,9 @@ class LLMProviderSelectionTests(unittest.TestCase):
         self.assertIsNone(settings.lean_project_dir)
         self.assertEqual(settings.lean_timeout_seconds, 30.0)
         self.assertEqual(settings.lean_checker_backend, "subprocess")
+        self.assertIsNone(settings.lean_worker_command)
+        self.assertEqual(settings.lean_worker_startup_timeout_seconds, 30.0)
+        self.assertEqual(settings.lean_worker_max_checks, 100)
         self.assertEqual(settings.retrieval_timeout_seconds, 5.0)
         self.assertEqual(settings.external_retrieval_top_k, 5)
         self.assertEqual(settings.external_retrieval_max_top_k, 20)
@@ -166,9 +169,49 @@ class LLMProviderSelectionTests(unittest.TestCase):
 
         self.assertEqual(settings.lean_checker_backend, "subprocess")
 
+    def test_lean_checker_worker_config_requires_command(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_WORKER_COMMAND"):
+            load_settings({"AI4MATH_LEAN_CHECKER_BACKEND": "worker"})
+
+    def test_lean_checker_worker_config_reads_environment(self) -> None:
+        settings = load_settings(
+            {
+                "AI4MATH_LEAN_CHECKER_BACKEND": "worker",
+                "AI4MATH_LEAN_WORKER_COMMAND": "python -m fake.worker",
+                "AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS": "12.5",
+                "AI4MATH_LEAN_WORKER_MAX_CHECKS": "7",
+            }
+        )
+
+        self.assertEqual(settings.lean_checker_backend, "worker")
+        self.assertEqual(settings.lean_worker_command, "python -m fake.worker")
+        self.assertEqual(settings.lean_worker_startup_timeout_seconds, 12.5)
+        self.assertEqual(settings.lean_worker_max_checks, 7)
+
+    def test_lean_checker_worker_config_rejects_invalid_worker_values(self) -> None:
+        with self.assertRaisesRegex(
+            ConfigurationError,
+            "AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS",
+        ):
+            load_settings(
+                {
+                    "AI4MATH_LEAN_CHECKER_BACKEND": "worker",
+                    "AI4MATH_LEAN_WORKER_COMMAND": "python -m fake.worker",
+                    "AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS": "0",
+                }
+            )
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_WORKER_MAX_CHECKS"):
+            load_settings(
+                {
+                    "AI4MATH_LEAN_CHECKER_BACKEND": "worker",
+                    "AI4MATH_LEAN_WORKER_COMMAND": "python -m fake.worker",
+                    "AI4MATH_LEAN_WORKER_MAX_CHECKS": "0",
+                }
+            )
+
     def test_lean_checker_backend_config_rejects_unknown_backend(self) -> None:
         with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_CHECKER_BACKEND"):
-            load_settings({"AI4MATH_LEAN_CHECKER_BACKEND": "worker"})
+            load_settings({"AI4MATH_LEAN_CHECKER_BACKEND": "not-a-backend"})
 
     def test_async_formalize_queue_config_defaults_to_small_vps_settings(self) -> None:
         settings = load_settings({})
@@ -207,12 +250,18 @@ class LLMProviderSelectionTests(unittest.TestCase):
             project_dir: str | None,
             timeout_seconds: float,
             backend_name: str,
+            worker_command: str | None,
+            worker_startup_timeout_seconds: float,
+            worker_max_checks: int,
         ) -> dict[str, object]:
             calls.append(
                 {
                     "project_dir": project_dir,
                     "timeout_seconds": timeout_seconds,
                     "backend_name": backend_name,
+                    "worker_command": worker_command,
+                    "worker_startup_timeout_seconds": worker_startup_timeout_seconds,
+                    "worker_max_checks": worker_max_checks,
                 }
             )
             return {
@@ -263,7 +312,99 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "project_dir": str(Path(project_dir)),
                     "timeout_seconds": 180.0,
                     "backend_name": "subprocess",
+                    "worker_command": None,
+                    "worker_startup_timeout_seconds": 30.0,
+                    "worker_max_checks": 100,
                 }
+            ],
+        )
+
+    def test_default_pipeline_passes_worker_settings_to_lean_checker(self) -> None:
+        calls: list[dict[str, object]] = []
+
+        class FakeConfiguredLeanChecker:
+            def __init__(
+                self,
+                *,
+                project_dir: str | None,
+                timeout_seconds: float,
+                backend_name: str,
+                worker_command: str | None,
+                worker_startup_timeout_seconds: float,
+                worker_max_checks: int,
+            ) -> None:
+                calls.append(
+                    {
+                        "project_dir": project_dir,
+                        "timeout_seconds": timeout_seconds,
+                        "backend_name": backend_name,
+                        "worker_command": worker_command,
+                        "worker_startup_timeout_seconds": worker_startup_timeout_seconds,
+                        "worker_max_checks": worker_max_checks,
+                    }
+                )
+
+            def check(self, lean_code: str) -> dict[str, object]:
+                return {
+                    "status": LeanCheckStatus.PASS_WITH_SORRY.value,
+                    "classification": LeanCheckStatus.PASS_WITH_SORRY.value,
+                    "passed": True,
+                    "stdout": "",
+                    "stderr": "warning: declaration uses 'sorry'",
+                    "command": ("worker", "jsonl"),
+                    "timeout_seconds": 180.0,
+                    "returncode": 0,
+                    "elapsed_seconds": 0.01,
+                    "project_dir": "/fake/project",
+                    "candidate_path": None,
+                    "sanitized_code": lean_code,
+                    "message": LeanCheckStatus.PASS_WITH_SORRY.value,
+                }
+
+            def close(self) -> None:
+                calls.append({"closed": True})
+
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            with patch.dict(
+                "os.environ",
+                {
+                    "AI4MATH_LLM_PROVIDER": "mock",
+                    "AI4MATH_LEAN_PROJECT_DIR": project_dir,
+                    "AI4MATH_LEAN_TIMEOUT_SECONDS": "180",
+                    "AI4MATH_LEAN_CHECKER_BACKEND": "worker",
+                    "AI4MATH_LEAN_WORKER_COMMAND": "python -m fake.worker",
+                    "AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS": "9",
+                    "AI4MATH_LEAN_WORKER_MAX_CHECKS": "3",
+                    "AI4MATH_DATABASE_URL": "sqlite:///:memory:",
+                },
+                clear=True,
+            ):
+                with patch(
+                    "app.core.pipeline.LeanChecker",
+                    side_effect=FakeConfiguredLeanChecker,
+                ):
+                    pipeline = create_default_pipeline()
+                    pipeline.run(
+                        FormalizationInput(
+                            problem="The sum of the first n odd numbers is n squared.",
+                            max_candidates=1,
+                        )
+                    )
+                    pipeline.close()
+
+        self.assertEqual(
+            calls,
+            [
+                {
+                    "project_dir": str(Path(project_dir)),
+                    "timeout_seconds": 180.0,
+                    "backend_name": "worker",
+                    "worker_command": "python -m fake.worker",
+                    "worker_startup_timeout_seconds": 9.0,
+                    "worker_max_checks": 3,
+                },
+                {"closed": True},
             ],
         )
 

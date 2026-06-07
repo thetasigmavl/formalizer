@@ -200,13 +200,30 @@ sanitize candidate
   -> lake env lean .ai4math_tmp/candidate_*/Candidate.lean
 ```
 
-P2C.1 implements the checker backend abstraction only. The default and only
-implemented backend remains `AI4MATH_LEAN_CHECKER_BACKEND=subprocess`; unknown
-backend values fail closed. No long-lived worker, checker service, or async
-formalization queue is enabled by this setting yet. The intended next direction
-is an experimental long-lived Lean checker worker or service that can keep
-Mathlib warm if a local Lean interface proves safe on the pinned Lean/Mathlib
-version. The subprocess checker remains the default and rollback path.
+P2C.1 implements the checker backend abstraction, and P2C.2 adds an
+experimental JSON-lines worker backend framework. The default production
+backend remains:
+
+```dotenv
+AI4MATH_LEAN_CHECKER_BACKEND=subprocess
+```
+
+The experimental worker is opt-in only:
+
+```dotenv
+AI4MATH_LEAN_CHECKER_BACKEND=worker
+AI4MATH_LEAN_WORKER_COMMAND=replace-with-json-lines-worker-command
+AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS=30
+AI4MATH_LEAN_WORKER_MAX_CHECKS=100
+```
+
+If `worker` is selected without `AI4MATH_LEAN_WORKER_COMMAND`, startup fails
+closed. Unknown backend values also fail closed. The bundled reference
+`app.lean.workers.subprocess_json_worker` is for protocol/parity experiments
+only; it still delegates to `lake env lean` per request and is not expected to
+reduce Mathlib latency. A real latency improvement still requires a native warm
+Lean worker/server or equivalent runtime proven against the pinned
+Lean/Mathlib version. The subprocess checker remains the rollback path.
 
 Any future worker must preserve the same result semantics: only
 `PASS_WITH_SORRY` passes; `TIMEOUT`, `SYNTAX_ERROR`, import errors, unknown

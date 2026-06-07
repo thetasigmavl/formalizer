@@ -16,7 +16,7 @@ from app.db.repositories import (
     InMemoryFormalizationRepository,
     create_default_repository,
 )
-from app.lean.checker import LeanCheckResult, check_lean_candidate
+from app.lean.checker import LeanCheckResult, LeanChecker, check_lean_candidate
 from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient, LLMProviderCallError, LLMResponseError
 from app.llm.errors import ProviderErrorInfo
@@ -597,6 +597,7 @@ class FormalizationPipeline:
         settings: AppSettings | None = None,
     ) -> None:
         resolved_settings: AppSettings | None = settings
+        self._close_callbacks: list[Callable[[], None]] = []
         self._store: FormalizationRepository | None = repository or store
         if llm_client is None:
             if resolved_settings is None:
@@ -610,12 +611,31 @@ class FormalizationPipeline:
             lean_timeout_seconds = resolved_settings.lean_timeout_seconds
             lean_project_dir = resolved_settings.lean_project_dir
             lean_checker_backend = resolved_settings.lean_checker_backend
-            self.lean_checker = lambda lean_code: check_lean_candidate(
-                lean_code,
-                project_dir=lean_project_dir,
-                timeout_seconds=lean_timeout_seconds,
-                backend_name=lean_checker_backend,
-            )
+            if lean_checker_backend == "worker":
+                checker = LeanChecker(
+                    project_dir=lean_project_dir,
+                    timeout_seconds=lean_timeout_seconds,
+                    backend_name=lean_checker_backend,
+                    worker_command=resolved_settings.lean_worker_command,
+                    worker_startup_timeout_seconds=(
+                        resolved_settings.lean_worker_startup_timeout_seconds
+                    ),
+                    worker_max_checks=resolved_settings.lean_worker_max_checks,
+                )
+                self.lean_checker = checker.check
+                self._close_callbacks.append(checker.close)
+            else:
+                self.lean_checker = lambda lean_code: check_lean_candidate(
+                    lean_code,
+                    project_dir=lean_project_dir,
+                    timeout_seconds=lean_timeout_seconds,
+                    backend_name=lean_checker_backend,
+                    worker_command=resolved_settings.lean_worker_command,
+                    worker_startup_timeout_seconds=(
+                        resolved_settings.lean_worker_startup_timeout_seconds
+                    ),
+                    worker_max_checks=resolved_settings.lean_worker_max_checks,
+                )
         else:
             self.lean_checker = lean_checker
         self.settings = resolved_settings or AppSettings()
@@ -807,6 +827,12 @@ class FormalizationPipeline:
 
     def persist_task(self, task: FormalizationTask) -> None:
         self._persist_task(task)
+
+    def close(self) -> None:
+        callbacks = list(self._close_callbacks)
+        self._close_callbacks.clear()
+        for callback in callbacks:
+            callback()
 
     def mark_task_failed(
         self,

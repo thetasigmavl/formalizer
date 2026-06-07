@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -13,6 +15,7 @@ from app.lean.checker import (
     SubprocessLeanCheckerBackend,
     create_lean_checker_backend,
 )
+from app.lean.worker_backend import JSONLinesLeanWorkerBackend
 from app.lean.parser import LeanCheckStatus
 
 
@@ -132,7 +135,27 @@ class LeanCheckerTests(unittest.TestCase):
 
     def test_unknown_backend_fails_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "AI4MATH_LEAN_CHECKER_BACKEND"):
-            create_lean_checker_backend("worker", runner=FakeLeanRunner())
+            create_lean_checker_backend("definitely-not-a-backend", runner=FakeLeanRunner())
+
+    def test_worker_backend_requires_command(self) -> None:
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            with self.assertRaisesRegex(ValueError, "AI4MATH_LEAN_WORKER_COMMAND"):
+                create_lean_checker_backend("worker", project_dir=project_dir)
+
+    def test_worker_backend_can_be_selected_with_command(self) -> None:
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            backend = create_lean_checker_backend(
+                "worker",
+                project_dir=project_dir,
+                worker_command=(sys.executable, "-c", "import sys; sys.exit(0)"),
+            )
+            try:
+                self.assertIsInstance(backend, JSONLinesLeanWorkerBackend)
+                self.assertEqual(backend.name, "worker")
+            finally:
+                backend.close()
 
     def test_valid_theorem_with_sorry_passes(self) -> None:
         result, runner = self.check_with_fake_runner(VALID_THEOREM)
@@ -308,6 +331,477 @@ theorem other_error_test : True := by
         self.assertFalse(result.passed)
         self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
         self.assertEqual(result.returncode, 1)
+
+    def test_worker_pass_with_sorry_maps_to_passed_true(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            project_dir = Path(tmp_dir) / "project"
+            project_dir.mkdir()
+            write_minimal_lake_project(project_dir)
+            log_path = Path(tmp_dir) / "worker.log"
+            worker_script = write_fake_worker(
+                tmp_dir,
+                behavior="""
+response = {
+    "id": request["id"],
+    "status": "PASS_WITH_SORRY",
+    "passed": True,
+    "stdout": "",
+    "stderr": "warning: declaration uses 'sorry'",
+    "returncode": 0,
+    "candidate_path": None,
+    "message": "PASS_WITH_SORRY",
+}
+print(json.dumps(response), flush=True)
+""",
+            )
+            backend = JSONLinesLeanWorkerBackend(
+                project_dir=project_dir,
+                timeout_seconds=1.0,
+                worker_command=(sys.executable, str(worker_script), str(log_path)),
+            )
+            try:
+                result = backend.check(VALID_THEOREM)
+            finally:
+                backend.close()
+
+            self.assertTrue(result.passed)
+            self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+            self.assertEqual(result.command[:2], (sys.executable, str(worker_script)))
+            assert result.sanitized_code is not None
+            self.assertIn("set_option autoImplicit false", result.sanitized_code)
+            self.assertEqual(read_worker_log(log_path)["count"], 1)
+
+    def test_worker_failure_statuses_map_to_passed_false(self) -> None:
+        cases = (
+            (LeanCheckStatus.SYNTAX_ERROR, 1),
+            (LeanCheckStatus.TIMEOUT, None),
+            (LeanCheckStatus.OTHER_ERROR, 2),
+        )
+        for status, returncode in cases:
+            with self.subTest(status=status.value):
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    project_dir = Path(tmp_dir) / "project"
+                    project_dir.mkdir()
+                    write_minimal_lake_project(project_dir)
+                    worker_script = write_fake_worker(
+                        tmp_dir,
+                        behavior=f"""
+response = {{
+    "id": request["id"],
+    "status": {status.value!r},
+    "passed": False,
+    "stdout": "",
+    "stderr": "simulated failure",
+    "returncode": {returncode!r},
+    "message": {status.value!r},
+}}
+print(json.dumps(response), flush=True)
+""",
+                    )
+                    backend = JSONLinesLeanWorkerBackend(
+                        project_dir=project_dir,
+                        timeout_seconds=1.0,
+                        worker_command=(sys.executable, str(worker_script)),
+                    )
+                    try:
+                        result = backend.check(VALID_THEOREM)
+                    finally:
+                        backend.close()
+
+                    self.assertFalse(result.passed)
+                    self.assertEqual(result.status, status)
+
+    def test_worker_protocol_rejects_passed_true_for_failing_status(self) -> None:
+        result = self.run_single_worker_behavior(
+            """
+print(json.dumps({
+    "id": request["id"],
+    "status": "SYNTAX_ERROR",
+    "passed": True,
+    "stdout": "",
+    "stderr": "bad worker",
+    "returncode": 1,
+}), flush=True)
+"""
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertIn("passed=true", result.stderr)
+
+    def test_worker_protocol_rejects_nonzero_pass(self) -> None:
+        result = self.run_single_worker_behavior(
+            """
+print(json.dumps({
+    "id": request["id"],
+    "status": "PASS_WITH_SORRY",
+    "passed": True,
+    "stdout": "",
+    "stderr": "",
+    "returncode": 9,
+}), flush=True)
+"""
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertIn("nonzero", result.stderr)
+
+    def test_worker_protocol_rejects_pass_status_with_passed_false(self) -> None:
+        result = self.run_single_worker_behavior(
+            """
+print(json.dumps({
+    "id": request["id"],
+    "status": "PASS_WITH_SORRY",
+    "passed": False,
+    "stdout": "",
+    "stderr": "",
+    "returncode": 0,
+}), flush=True)
+"""
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertIn("passed=false", result.stderr)
+
+    def test_worker_invalid_json_maps_to_other_error(self) -> None:
+        result = self.run_single_worker_behavior(
+            """
+print("not-json", flush=True)
+"""
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertIn("invalid JSON", result.message)
+
+    def test_worker_invalid_status_maps_to_other_error(self) -> None:
+        result = self.run_single_worker_behavior(
+            """
+print(json.dumps({
+    "id": request["id"],
+    "status": "NOT_A_STATUS",
+    "passed": False,
+}), flush=True)
+"""
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertIn("invalid status", result.message)
+
+    def test_worker_crash_maps_to_other_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            project_dir = Path(tmp_dir) / "project"
+            project_dir.mkdir()
+            write_minimal_lake_project(project_dir)
+            worker_script = write_fake_worker(
+                tmp_dir,
+                behavior="""
+sys.exit(7)
+""",
+            )
+            backend = JSONLinesLeanWorkerBackend(
+                project_dir=project_dir,
+                timeout_seconds=1.0,
+                worker_command=(sys.executable, str(worker_script)),
+            )
+            try:
+                result = backend.check(VALID_THEOREM)
+            finally:
+                backend.close()
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertEqual(result.returncode, 7)
+
+    def test_worker_bad_startup_readiness_maps_to_other_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            project_dir = Path(tmp_dir) / "project"
+            project_dir.mkdir()
+            write_minimal_lake_project(project_dir)
+            worker_script = Path(tmp_dir) / "bad_startup_worker.py"
+            worker_script.write_text(
+                """\
+from __future__ import annotations
+
+import json
+import sys
+
+for line in sys.stdin:
+    request = json.loads(line)
+    print(json.dumps({"id": request.get("id"), "ready": False}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            backend = JSONLinesLeanWorkerBackend(
+                project_dir=project_dir,
+                timeout_seconds=1.0,
+                worker_command=(sys.executable, str(worker_script)),
+            )
+            try:
+                result = backend.check(VALID_THEOREM)
+            finally:
+                backend.close()
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertIn("readiness", result.stderr)
+
+    def test_worker_exit_after_response_maps_to_other_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            project_dir = Path(tmp_dir) / "project"
+            project_dir.mkdir()
+            write_minimal_lake_project(project_dir)
+            worker_script = Path(tmp_dir) / "short_lived_worker.py"
+            worker_script.write_text(
+                """\
+from __future__ import annotations
+
+import json
+import sys
+
+for line in sys.stdin:
+    request = json.loads(line)
+    if request.get("method") == "ping":
+        print(json.dumps({"id": request["id"], "ready": True}), flush=True)
+        continue
+    print(json.dumps({
+        "id": request["id"],
+        "status": "PASS_WITH_SORRY",
+        "passed": True,
+        "stdout": "",
+        "stderr": "warning: declaration uses 'sorry'",
+        "returncode": 0,
+    }), flush=True)
+    sys.exit(0)
+""",
+                encoding="utf-8",
+            )
+            backend = JSONLinesLeanWorkerBackend(
+                project_dir=project_dir,
+                timeout_seconds=1.0,
+                worker_command=(sys.executable, str(worker_script)),
+            )
+            try:
+                result = backend.check(VALID_THEOREM)
+            finally:
+                backend.close()
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertIn("exited", result.stderr)
+
+    def test_worker_timeout_kills_and_restarts_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            project_dir = Path(tmp_dir) / "project"
+            project_dir.mkdir()
+            write_minimal_lake_project(project_dir)
+            log_path = Path(tmp_dir) / "worker.log"
+            worker_script = write_fake_worker(
+                tmp_dir,
+                behavior="""
+if "slow_worker_test" in request["lean_code"]:
+    time.sleep(5)
+else:
+    print(json.dumps({
+        "id": request["id"],
+        "status": "PASS_WITH_SORRY",
+        "passed": True,
+        "stdout": "",
+        "stderr": "warning: declaration uses 'sorry'",
+        "returncode": 0,
+    }), flush=True)
+""",
+            )
+            backend = JSONLinesLeanWorkerBackend(
+                project_dir=project_dir,
+                timeout_seconds=0.1,
+                worker_command=(sys.executable, str(worker_script), str(log_path)),
+            )
+            try:
+                timeout_result = backend.check(
+                    """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem slow_worker_test : True := by
+  sorry
+"""
+                )
+                pass_result = backend.check(VALID_THEOREM)
+            finally:
+                backend.close()
+
+            self.assertFalse(timeout_result.passed)
+            self.assertEqual(timeout_result.status, LeanCheckStatus.TIMEOUT)
+            self.assertTrue(pass_result.passed)
+            self.assertEqual(pass_result.status, LeanCheckStatus.PASS_WITH_SORRY)
+            self.assertEqual(read_worker_log(log_path)["starts"], 2)
+
+    def test_worker_max_checks_recycles_process(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            project_dir = Path(tmp_dir) / "project"
+            project_dir.mkdir()
+            write_minimal_lake_project(project_dir)
+            log_path = Path(tmp_dir) / "worker.log"
+            worker_script = write_fake_worker(
+                tmp_dir,
+                behavior="""
+print(json.dumps({
+    "id": request["id"],
+    "status": "PASS_WITH_SORRY",
+    "passed": True,
+    "stdout": "",
+    "stderr": "warning: declaration uses 'sorry'",
+    "returncode": 0,
+}), flush=True)
+""",
+            )
+            backend = JSONLinesLeanWorkerBackend(
+                project_dir=project_dir,
+                timeout_seconds=1.0,
+                worker_command=(sys.executable, str(worker_script), str(log_path)),
+                max_checks=1,
+            )
+            try:
+                first = backend.check(VALID_THEOREM)
+                second = backend.check(VALID_THEOREM)
+            finally:
+                backend.close()
+
+            self.assertTrue(first.passed)
+            self.assertTrue(second.passed)
+            self.assertEqual(read_worker_log(log_path)["starts"], 2)
+
+    def test_worker_sanitizer_rejection_happens_before_worker_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            project_dir = Path(tmp_dir) / "project"
+            project_dir.mkdir()
+            write_minimal_lake_project(project_dir)
+            log_path = Path(tmp_dir) / "worker.log"
+            worker_script = write_fake_worker(
+                tmp_dir,
+                behavior="""
+print(json.dumps({
+    "id": request["id"],
+    "status": "PASS_WITH_SORRY",
+    "passed": True,
+}), flush=True)
+""",
+            )
+            backend = JSONLinesLeanWorkerBackend(
+                project_dir=project_dir,
+                timeout_seconds=1.0,
+                worker_command=(sys.executable, str(worker_script), str(log_path)),
+            )
+            try:
+                result = backend.check("example : True := by\n  sorry\n")
+            finally:
+                backend.close()
+
+            self.assertFalse(result.passed)
+            self.assertTrue(result.rejected_by_sanitizer)
+            self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+            self.assertFalse(log_path.exists())
+
+    def test_worker_receives_sanitized_code_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            project_dir = Path(tmp_dir) / "project"
+            project_dir.mkdir()
+            write_minimal_lake_project(project_dir)
+            log_path = Path(tmp_dir) / "worker.log"
+            worker_script = write_fake_worker(
+                tmp_dir,
+                behavior="""
+print(json.dumps({
+    "id": request["id"],
+    "status": "PASS_WITH_SORRY",
+    "passed": True,
+    "stdout": request["lean_code"],
+    "stderr": "",
+    "returncode": 0,
+}), flush=True)
+""",
+            )
+            backend = JSONLinesLeanWorkerBackend(
+                project_dir=project_dir,
+                timeout_seconds=1.0,
+                worker_command=(sys.executable, str(worker_script), str(log_path)),
+            )
+            try:
+                result = backend.check("theorem inserts_required_headers : True := by\n  sorry\n")
+            finally:
+                backend.close()
+
+            self.assertTrue(result.passed)
+            self.assertIn("import Mathlib", result.stdout)
+            self.assertIn("set_option autoImplicit false", result.stdout)
+            self.assertEqual(read_worker_log(log_path)["count"], 1)
+
+    def run_single_worker_behavior(self, behavior: str) -> LeanCheckResult:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            project_dir = Path(tmp_dir) / "project"
+            project_dir.mkdir()
+            write_minimal_lake_project(project_dir)
+            worker_script = write_fake_worker(tmp_dir, behavior=behavior)
+            backend = JSONLinesLeanWorkerBackend(
+                project_dir=project_dir,
+                timeout_seconds=1.0,
+                worker_command=(sys.executable, str(worker_script)),
+            )
+            try:
+                return backend.check(VALID_THEOREM)
+            finally:
+                backend.close()
+
+
+def write_fake_worker(tmp_dir: str | Path, *, behavior: str) -> Path:
+    script_path = Path(tmp_dir) / "fake_lean_worker.py"
+    script_path.write_text(
+        f"""\
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import time
+
+log_path = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+if log_path is not None:
+    if log_path.exists():
+        state = json.loads(log_path.read_text(encoding="utf-8"))
+    else:
+        state = {{"starts": 0, "count": 0}}
+    state["starts"] = state.get("starts", 0) + 1
+    log_path.write_text(json.dumps(state), encoding="utf-8")
+
+for line in sys.stdin:
+    request = json.loads(line)
+    if request.get("method") == "ping":
+        print(json.dumps({{"id": request["id"], "ready": True}}), flush=True)
+        continue
+    if log_path is not None:
+        state = json.loads(log_path.read_text(encoding="utf-8"))
+        state["count"] = state.get("count", 0) + 1
+        state["last_code"] = request.get("lean_code")
+        log_path.write_text(json.dumps(state), encoding="utf-8")
+{indent_fake_worker_behavior(behavior)}
+""",
+        encoding="utf-8",
+    )
+    return script_path
+
+
+def indent_fake_worker_behavior(behavior: str) -> str:
+    lines = behavior.strip("\n").splitlines()
+    return "\n".join(f"    {line}" if line else "" for line in lines) + "\n"
+
+
+def read_worker_log(log_path: Path) -> dict[str, object]:
+    return json.loads(log_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

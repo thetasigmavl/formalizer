@@ -174,11 +174,11 @@
   `docs/lean-runtime-architecture.md`. The current checker path is traced from
   `CandidateResult.lean_code` through sanitizer, temporary candidate file,
   `lake env lean`, `LeanCheckResult`, semantic hard gates, and ranking. The
-  staged plan remains: backend abstraction first, then an experimental
-  long-lived worker behind an environment flag, non-live parity and isolation
-  tests, VPS direct checker smoke with rollback, and only then production
-  enablement. No worker, proof generation, Lean weakening, or trusted-review
-  boundary change has been implemented.
+  staged plan remains: backend abstraction first, then an experimental worker
+  protocol behind an environment flag, non-live parity and isolation tests,
+  VPS direct checker smoke with rollback, and only then any production
+  enablement of a proven warm runtime. No proof generation, Lean weakening, or
+  trusted-review boundary change has been implemented.
 - P2C.1 Lean checker backend abstraction is implemented as a
   behavior-preserving refactor. `LeanChecker` now delegates to a
   `LeanCheckerBackend`; `SubprocessLeanCheckerBackend` contains the existing
@@ -187,6 +187,22 @@
   `subprocess`, and unknown backend names fail closed. No long-lived worker,
   checker service, async queue, proof generation, Lean weakening, public API
   response change, or trusted-review boundary change is included.
+- P2C.2 experimental JSON-lines Lean worker backend framework is implemented
+  behind an explicit environment flag. `AI4MATH_LEAN_CHECKER_BACKEND=worker`
+  is accepted only when `AI4MATH_LEAN_WORKER_COMMAND` is configured; missing
+  command or unknown backend values fail closed. The worker backend supervises
+  one long-lived subprocess, sends sanitized Lean code only, serializes checks
+  with a single-flight lock, validates response status/passed/returncode
+  strictly, maps invalid JSON/protocol violations/crashes to `OTHER_ERROR`,
+  maps per-check timeout to `TIMEOUT`, kills/restarts on timeout or protocol
+  failure, and supports max-check recycling. App shutdown closes any worker
+  through the pipeline close hook. A reference
+  `app.lean.workers.subprocess_json_worker` exists for protocol/parity
+  experiments only; because it still delegates to `lake env lean` per request,
+  it is not expected to reduce Mathlib latency. Subprocess remains the
+  production default and rollback path. No real warm Lean worker, VPS smoke,
+  proof generation, Lean weakening, or trusted-review boundary change is
+  included.
 - P2D.1 async formalize queue MVP is implemented. `POST /formalize` now creates
   and persists a task with `PENDING`, enqueues it in a bounded in-process queue,
   and returns the normal task-shaped payload quickly. A background worker marks
@@ -241,9 +257,10 @@
 - Lean hard gates remain strict. Only `PASS_WITH_SORRY` passes; `TIMEOUT`,
   `SYNTAX_ERROR`, and other Lean failures still reject the candidate.
 - Lean checker backend selection is currently conservative:
-  `AI4MATH_LEAN_CHECKER_BACKEND=subprocess` is the default and only implemented
-  value. The selector exists for P2C.2 experimental worker work; it does not
-  enable a worker/server today.
+  `AI4MATH_LEAN_CHECKER_BACKEND=subprocess` is the default and production
+  rollback value. `worker` is experimental and opt-in through
+  `AI4MATH_LEAN_WORKER_COMMAND`; it is a supervisor/protocol framework, not a
+  proven warm Mathlib latency fix.
 - API `/formalize` execution is now async by default through the P2D.1
   in-process queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
@@ -320,9 +337,9 @@
   context, and unchanged Lean hard gates. P2D async queue and frontend polling
   do not make Lean faster; they are verified API/UX availability fixes so long
   formalization work does not block public health and polling routes. The
-  current next latency phase remains P2C.2: an experimental long-lived Lean
-  checker worker/server or equivalent behind an environment flag, preserving
-  Lean hard gates and fail-closed behavior.
+  current next latency phase is beyond the P2C.2 protocol scaffold: implement
+  and prove a real native warm Lean checker worker/server or equivalent behind
+  an environment flag, preserving Lean hard gates and fail-closed behavior.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -334,9 +351,10 @@
 
 ## Deferred
 
-- P2C.2+ implementation: add an experimental long-lived Lean worker/service
-  behind an environment flag, with parity, isolation, timeout, memory-bound,
-  VPS smoke, and rollback tests before any production enablement.
+- P2C.3+ native warm Lean worker/service work: prove a real warm Lean/Mathlib
+  runtime behind the existing worker/backend flag, with parity, isolation,
+  timeout, memory-bound, VPS direct checker smoke, and rollback tests before
+  any production enablement.
 - Durable/distributed async formalize queue beyond P2D.1: persistent queued
   work across restarts, Redis/Postgres/Celery/RQ-style workers if needed,
   cross-process queue coordination, and richer queued/started/completed

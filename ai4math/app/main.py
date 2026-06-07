@@ -50,6 +50,7 @@ def create_app(
             queue = app.state.formalize_queue
             if queue is not None:
                 await queue.shutdown()
+            app.state.pipeline.close()
 
     app = FastAPI(title="AI4Math API", version="0.1.0", lifespan=lifespan)
     app.state.settings = resolved_settings

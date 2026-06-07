@@ -19,9 +19,15 @@ from app.lean.sanitizer import SanitizationError, sanitize_lean_candidate
 PROJECT_DIR = Path(__file__).resolve().parent / "project"
 LEAN_PROJECT_DIR_ENV = "AI4MATH_LEAN_PROJECT_DIR"
 LEAN_CHECKER_BACKEND_ENV = "AI4MATH_LEAN_CHECKER_BACKEND"
+LEAN_WORKER_COMMAND_ENV = "AI4MATH_LEAN_WORKER_COMMAND"
 DEFAULT_LEAN_CHECKER_BACKEND = "subprocess"
-SUPPORTED_LEAN_CHECKER_BACKENDS = frozenset({DEFAULT_LEAN_CHECKER_BACKEND})
+WORKER_LEAN_CHECKER_BACKEND = "worker"
+SUPPORTED_LEAN_CHECKER_BACKENDS = frozenset(
+    {DEFAULT_LEAN_CHECKER_BACKEND, WORKER_LEAN_CHECKER_BACKEND}
+)
 DEFAULT_TIMEOUT_SECONDS = 30.0
+DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS = 30.0
+DEFAULT_WORKER_MAX_CHECKS = 100
 
 CommandRunner = Callable[[Sequence[str], Path, float], subprocess.CompletedProcess[str]]
 
@@ -61,6 +67,9 @@ class LeanCheckerBackend(Protocol):
 
     def check(self, lean_code: str) -> LeanCheckResult:
         """Return the normalized Lean check result for one candidate."""
+
+    def close(self) -> None:
+        """Release backend resources, if any."""
 
 
 class SubprocessLeanCheckerBackend:
@@ -169,6 +178,9 @@ class SubprocessLeanCheckerBackend:
                 message=status.value,
             )
 
+    def close(self) -> None:
+        return None
+
 
 class LeanChecker:
     """Facade for the configured Lean checker backend."""
@@ -181,12 +193,18 @@ class LeanChecker:
         runner: CommandRunner | None = None,
         backend_name: str | None = None,
         backend: LeanCheckerBackend | None = None,
+        worker_command: str | Sequence[str] | None = None,
+        worker_startup_timeout_seconds: float = DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS,
+        worker_max_checks: int = DEFAULT_WORKER_MAX_CHECKS,
     ) -> None:
         self.backend = backend or create_lean_checker_backend(
             backend_name,
             project_dir=project_dir,
             timeout_seconds=timeout_seconds,
             runner=runner,
+            worker_command=worker_command,
+            worker_startup_timeout_seconds=worker_startup_timeout_seconds,
+            worker_max_checks=worker_max_checks,
         )
         self.backend_name = self.backend.name
 
@@ -198,6 +216,9 @@ class LeanChecker:
     def check(self, lean_code: str) -> LeanCheckResult:
         return self.backend.check(lean_code)
 
+    def close(self) -> None:
+        self.backend.close()
+
 
 def check_lean_candidate(
     lean_code: str,
@@ -206,13 +227,23 @@ def check_lean_candidate(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     runner: CommandRunner | None = None,
     backend_name: str | None = None,
+    worker_command: str | Sequence[str] | None = None,
+    worker_startup_timeout_seconds: float = DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS,
+    worker_max_checks: int = DEFAULT_WORKER_MAX_CHECKS,
 ) -> LeanCheckResult:
-    return LeanChecker(
+    checker = LeanChecker(
         project_dir=project_dir,
         timeout_seconds=timeout_seconds,
         runner=runner,
         backend_name=backend_name,
-    ).check(lean_code)
+        worker_command=worker_command,
+        worker_startup_timeout_seconds=worker_startup_timeout_seconds,
+        worker_max_checks=worker_max_checks,
+    )
+    try:
+        return checker.check(lean_code)
+    finally:
+        checker.close()
 
 
 def create_lean_checker_backend(
@@ -221,6 +252,9 @@ def create_lean_checker_backend(
     project_dir: Path | str | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     runner: CommandRunner | None = None,
+    worker_command: str | Sequence[str] | None = None,
+    worker_startup_timeout_seconds: float = DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS,
+    worker_max_checks: int = DEFAULT_WORKER_MAX_CHECKS,
 ) -> LeanCheckerBackend:
     resolved_backend = _resolve_backend_name(backend_name)
     if resolved_backend == DEFAULT_LEAN_CHECKER_BACKEND:
@@ -228,6 +262,31 @@ def create_lean_checker_backend(
             project_dir=project_dir,
             timeout_seconds=timeout_seconds,
             runner=runner,
+        )
+    if resolved_backend == WORKER_LEAN_CHECKER_BACKEND:
+        if runner is not None:
+            raise ValueError("runner injection is supported only for the subprocess backend")
+        resolved_project_dir = _resolve_project_dir(project_dir)
+        _validate_project_dir(resolved_project_dir)
+        resolved_worker_command = _resolve_worker_command(worker_command)
+        if not resolved_worker_command:
+            raise ValueError(
+                f"{LEAN_WORKER_COMMAND_ENV} is required when "
+                f"{LEAN_CHECKER_BACKEND_ENV}=worker"
+            )
+        if worker_startup_timeout_seconds <= 0:
+            raise ValueError("AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS must be positive")
+        if worker_max_checks < 1:
+            raise ValueError("AI4MATH_LEAN_WORKER_MAX_CHECKS must be at least 1")
+
+        from app.lean.worker_backend import JSONLinesLeanWorkerBackend
+
+        return JSONLinesLeanWorkerBackend(
+            project_dir=resolved_project_dir,
+            timeout_seconds=timeout_seconds,
+            worker_command=resolved_worker_command,
+            startup_timeout_seconds=worker_startup_timeout_seconds,
+            max_checks=worker_max_checks,
         )
 
     raise ValueError(
@@ -251,6 +310,21 @@ def _resolve_backend_name(backend_name: str | None = None) -> str:
             f"{sorted(SUPPORTED_LEAN_CHECKER_BACKENDS)}, got {normalized!r}"
         )
     return normalized
+
+
+def _resolve_worker_command(command: str | Sequence[str] | None = None) -> str | tuple[str, ...] | None:
+    if command is not None:
+        if isinstance(command, str):
+            normalized = command.strip()
+            return normalized or None
+        normalized_parts = tuple(str(part) for part in command if str(part))
+        return normalized_parts or None
+
+    env_command = os.environ.get(LEAN_WORKER_COMMAND_ENV)
+    if env_command is None:
+        return None
+    normalized = env_command.strip()
+    return normalized or None
 
 
 def _resolve_project_dir(project_dir: Path | str | None = None) -> Path:
@@ -324,6 +398,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help=f"Lean checker backend. Defaults to ${LEAN_CHECKER_BACKEND_ENV} or subprocess.",
     )
+    cli.add_argument(
+        "--worker-command",
+        default=None,
+        help=f"JSON-lines worker command. Required when backend is worker.",
+    )
     args = cli.parse_args(argv)
 
     if args.file:
@@ -338,6 +417,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         project_dir=args.project_dir,
         timeout_seconds=args.timeout,
         backend_name=args.backend,
+        worker_command=args.worker_command,
     )
     print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
     return 0 if result.passed else 1
