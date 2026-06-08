@@ -319,6 +319,37 @@ logic, does not prove semantic correctness, and cannot write trusted records.
 Its output appears as `report["semantic_diagnostics"]` and may add warning or
 info entries to `report["issue_taxonomy"]` for human review.
 
+### P3A.5 Context-Aware Diagnostics v0
+
+P3A.5 lets deterministic semantic diagnostics consume the offline
+`report["mathlib_context"]` metadata from P3A.4. The validator builds the
+fixture Mathlib context once from the Lean statement, passes that context into
+`run_semantic_diagnostics(...)`, and stores both `semantic_diagnostics` and
+`mathlib_context` in the report. Diagnostics do not call the resolver
+themselves.
+
+This is still metadata-only. Context-aware diagnostics do not call live Lean,
+Lake, Mathlib search, Loogle, providers, network services, `/formalize`, or
+environment files. They do not change `score_validation`, score thresholds,
+final verdicts, hard gates, trusted writes, or the requirement that human
+review confirms accepted formalizations.
+
+`semantic_diagnostics["grounded_context_summary"]` records:
+
+- resolved canonical Mathlib names used by diagnostics
+- relevant semantic tags from the offline fixture resolver
+- unresolved symbols
+- reviewer/debug notes
+
+Diagnostic issue evidence can now include resolved context tags and
+descriptions. Examples include `CommGroup` tags such as `commutative` and
+`stronger_than_group` for a Group-vs-CommGroup warning, `Monoid` tags such as
+`no_inverse` for inverse claims modeled with only a monoid, `Finset.range`
+tags such as `finite_index_range` and `zero_based` for off-by-one range
+warnings, and `Nat`/`Int`/`Real`/`Rat` domain tags for wrong-domain warnings.
+Unresolved symbols are surfaced in the grounded summary for reviewer/debug
+visibility only; they are not warnings or failures by default.
+
 Diagnostics warnings are deduplicated by category, source, and evidence.
 Diagnostics issues use `source="diagnostics"` and remain warning/info metadata;
 hard gates, hidden-assumption failures, and critic FAIL issues keep higher

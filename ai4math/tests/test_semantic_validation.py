@@ -204,6 +204,13 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
             self.assertIn(field, result.report)
         self.assertIn("resolved_items", result.report["mathlib_context"])
         self.assertIn("unresolved_symbols", result.report["mathlib_context"])
+        grounded = result.report["semantic_diagnostics"]["grounded_context_summary"]
+        self.assertIn("used_context_symbols", grounded)
+        self.assertIn("relevant_semantic_tags", grounded)
+        self.assertIn("unresolved_symbols", grounded)
+        self.assertIn("notes", grounded)
+        self.assertIn("Finset.range", grounded["used_context_symbols"])
+        self.assertIn("finite_index_range", grounded["relevant_semantic_tags"])
 
     def test_mathlib_context_unresolved_symbols_do_not_change_verdict(self) -> None:
         lean_code = """\
@@ -238,6 +245,13 @@ theorem unknown_statement (x : MysteryType) :
             "Custom.Namespace.foo",
             result.report["mathlib_context"]["unresolved_symbols"],
         )
+        self.assertIn(
+            "MysteryType",
+            result.report["semantic_diagnostics"]["grounded_context_summary"][
+                "unresolved_symbols"
+            ],
+        )
+        self.assertNotIn("MysteryType", str(result.report["issue_taxonomy"]))
         self.assertIsNone(result.report["primary_rejection_reason"])
 
     def test_hidden_assumption_report_classifies_extra_assumption(self) -> None:

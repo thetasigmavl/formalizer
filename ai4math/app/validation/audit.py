@@ -99,7 +99,11 @@ def run_semantic_validation_audit(
     }
 
 
-def render_semantic_audit_markdown(summary: Mapping[str, Any]) -> str:
+def render_semantic_audit_markdown(
+    summary: Mapping[str, Any],
+    *,
+    include_context_summary: bool = False,
+) -> str:
     lines = [
         "# Semantic Validation Audit",
         "",
@@ -122,6 +126,11 @@ def render_semantic_audit_markdown(summary: Mapping[str, Any]) -> str:
         lines.append("- None")
     else:
         for item in failed:
+            context_summary = (
+                _markdown_context_summary(item)
+                if include_context_summary
+                else []
+            )
             lines.extend(
                 [
                     f"- `{item.get('case_id')}`",
@@ -130,6 +139,7 @@ def render_semantic_audit_markdown(summary: Mapping[str, Any]) -> str:
                     f"  - Actual verdict: `{item.get('actual_verdict')}`",
                     "  - Primary rejection reason: "
                     f"`{json.dumps(item.get('primary_rejection_reason'), sort_keys=True)}`",
+                    *context_summary,
                 ]
             )
     lines.extend(["", "## Cases", ""])
@@ -142,6 +152,8 @@ def render_semantic_audit_markdown(summary: Mapping[str, Any]) -> str:
             f"passed `{item.get('passed')}`. "
             f"{item.get('review_summary_message') or ''}"
         )
+        if include_context_summary:
+            lines.extend(_markdown_context_summary(item))
     return "\n".join(lines) + "\n"
 
 
@@ -272,3 +284,81 @@ def _review_summary_message(report: Mapping[str, Any]) -> str | None:
         if isinstance(message, str):
             return message
     return None
+
+
+def _markdown_context_summary(item: Mapping[str, Any]) -> list[str]:
+    validation_report = item.get("validation_report")
+    if not isinstance(validation_report, Mapping):
+        return ["  - Context: `validation report omitted`"]
+
+    mathlib_context = validation_report.get("mathlib_context")
+    diagnostics = validation_report.get("semantic_diagnostics")
+    canonical_names = _context_canonical_names(mathlib_context)
+    unresolved = _context_unresolved_symbols(mathlib_context)
+    tags = _diagnostic_context_tags(diagnostics)
+
+    details: list[str] = []
+    if canonical_names:
+        details.append("resolved=" + ", ".join(canonical_names[:5]))
+    else:
+        details.append("resolved=none")
+    if unresolved:
+        details.append(
+            "unresolved="
+            + str(len(unresolved))
+            + " ("
+            + ", ".join(unresolved[:5])
+            + ")"
+        )
+    else:
+        details.append("unresolved=0")
+    if tags:
+        details.append("tags=" + ", ".join(tags[:8]))
+    return ["  - Context: `" + "; ".join(details) + "`"]
+
+
+def _context_canonical_names(value: Any) -> list[str]:
+    if not isinstance(value, Mapping):
+        return []
+    resolved_items = value.get("resolved_items")
+    if not isinstance(resolved_items, list):
+        return []
+    names: list[str] = []
+    for item in resolved_items:
+        if not isinstance(item, Mapping):
+            continue
+        canonical_name = item.get("canonical_name")
+        if isinstance(canonical_name, str) and canonical_name not in names:
+            names.append(canonical_name)
+    return names
+
+
+def _context_unresolved_symbols(value: Any) -> list[str]:
+    if not isinstance(value, Mapping):
+        return []
+    unresolved_symbols = value.get("unresolved_symbols")
+    if not isinstance(unresolved_symbols, list):
+        return []
+    result: list[str] = []
+    for item in unresolved_symbols:
+        symbol = str(item)
+        if symbol and symbol not in result:
+            result.append(symbol)
+    return result
+
+
+def _diagnostic_context_tags(value: Any) -> list[str]:
+    if not isinstance(value, Mapping):
+        return []
+    summary = value.get("grounded_context_summary")
+    if not isinstance(summary, Mapping):
+        return []
+    tags = summary.get("relevant_semantic_tags")
+    if not isinstance(tags, list):
+        return []
+    result: list[str] = []
+    for item in tags:
+        tag = str(item)
+        if tag and tag not in result:
+            result.append(tag)
+    return result

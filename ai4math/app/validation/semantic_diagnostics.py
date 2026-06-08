@@ -29,6 +29,7 @@ class SemanticDiagnosticsResult:
     score_version: str
     extracted_features: JsonDict
     matched_concepts: list[str] = field(default_factory=list)
+    grounded_context_summary: JsonDict = field(default_factory=dict)
     diagnostic_issues: list[JsonDict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -41,18 +42,21 @@ def run_semantic_diagnostics(
     normalized_intent: Mapping[str, Any],
     lean_code: str,
     existing_issues: list[Mapping[str, Any]] | None = None,
+    mathlib_context: Mapping[str, Any] | None = None,
 ) -> SemanticDiagnosticsResult:
     features = _extract_features(normalized_intent, lean_code)
+    context = _context_view(mathlib_context)
+    grounded_context_summary = _grounded_context_summary(context)
     existing_categories = _existing_categories(existing_issues or [])
     issues: list[SemanticIssue] = []
-    notes: list[str] = []
+    notes: list[str] = _string_list(grounded_context_summary.get("notes"))
 
-    issues.extend(_domain_issues(features, lean_code))
-    issues.extend(_typeclass_issues(features))
+    issues.extend(_domain_issues(features, lean_code, context))
+    issues.extend(_typeclass_issues(features, context))
     issues.extend(_assumption_issues(features, lean_code, existing_categories, notes))
-    issues.extend(_indexing_issues(features, lean_code))
+    issues.extend(_indexing_issues(features, lean_code, context))
     issues.extend(_surface_conclusion_issues(features, lean_code))
-    issues.extend(_ambiguity_issues(normalized_intent))
+    issues.extend(_ambiguity_issues(normalized_intent, grounded_context_summary, notes))
 
     issues = _dedupe_issues(issues)
     matched_concepts = _matched_concepts(features, lean_code)
@@ -62,9 +66,10 @@ def run_semantic_diagnostics(
         score_version=SCORE_VERSION,
         extracted_features=features,
         matched_concepts=matched_concepts,
+        grounded_context_summary=grounded_context_summary,
         diagnostic_issues=[issue.to_dict() for issue in issues],
         warnings=_unique_messages(issue.message for issue in issues if issue.severity == "warning"),
-        notes=notes,
+        notes=_unique_messages(notes),
     )
 
 
@@ -95,7 +100,11 @@ def _extract_features(normalized_intent: Mapping[str, Any], lean_code: str) -> J
     }
 
 
-def _domain_issues(features: Mapping[str, Any], lean_code: str) -> list[SemanticIssue]:
+def _domain_issues(
+    features: Mapping[str, Any],
+    lean_code: str,
+    context: Mapping[str, Any],
+) -> list[SemanticIssue]:
     expected = [
         item
         for item in features.get("normalized_domains", [])
@@ -114,19 +123,29 @@ def _domain_issues(features: Mapping[str, Any], lean_code: str) -> list[Semantic
             continue
         other_actual = [item for item in actual if item != expected_type]
         if other_actual:
+            evidence: JsonDict = {"expected": expected_type, "actual": other_actual}
+            expected_context = _context_reference(context, expected_type)
+            actual_context = _context_references(context, other_actual)
+            if expected_context is not None:
+                evidence["expected_context"] = expected_context
+            if actual_context:
+                evidence["actual_context"] = actual_context
             issues.append(
                 SemanticIssue(
                     category="wrong_domain",
                     severity="warning",
                     source="diagnostics",
                     message="Lean domain differs from normalized intent.",
-                    evidence={"expected": expected_type, "actual": actual},
+                    evidence=evidence,
                 )
             )
     return issues
 
 
-def _typeclass_issues(features: Mapping[str, Any]) -> list[SemanticIssue]:
+def _typeclass_issues(
+    features: Mapping[str, Any],
+    context: Mapping[str, Any],
+) -> list[SemanticIssue]:
     expected = [
         item for item in features.get("normalized_domains", []) if item in TYPECLASSES
     ]
@@ -137,13 +156,20 @@ def _typeclass_issues(features: Mapping[str, Any]) -> list[SemanticIssue]:
     for actual_class in actual:
         matching_expected = _matching_typeclass(actual_class, expected)
         if matching_expected and _is_stronger_typeclass(actual_class, matching_expected):
+            evidence: JsonDict = {"expected": matching_expected, "actual": actual_class}
+            expected_context = _context_reference(context, matching_expected)
+            actual_context = _context_reference(context, actual_class)
+            if expected_context is not None:
+                evidence["expected_context"] = expected_context
+            if actual_context is not None:
+                evidence["actual_context"] = actual_context
             issues.append(
                 SemanticIssue(
                     category="stronger_statement",
                     severity="warning",
                     source="diagnostics",
                     message="Lean uses a stronger typeclass than normalized intent.",
-                    evidence={"expected": matching_expected, "actual": actual_class},
+                    evidence=evidence,
                 )
             )
         if (
@@ -151,13 +177,25 @@ def _typeclass_issues(features: Mapping[str, Any]) -> list[SemanticIssue]:
             and "Group" in expected
             and "inverse" in _string_list(features.get("normalized_claim_terms"))
         ):
+            evidence = {
+                "expected": "Group",
+                "expected_capability": "inverse",
+                "actual": actual_class,
+                "actual_capability": "no_inverse",
+            }
+            expected_context = _context_reference(context, "Group")
+            actual_context = _context_reference(context, actual_class)
+            if expected_context is not None:
+                evidence["expected_context"] = expected_context
+            if actual_context is not None:
+                evidence["actual_context"] = actual_context
             issues.append(
                 SemanticIssue(
                     category="wrong_object_model",
                     severity="warning",
                     source="diagnostics",
                     message="Lean object model lacks inverse structure required by the claim.",
-                    evidence={"expected": "Group", "actual": actual_class},
+                    evidence=evidence,
                 )
             )
     return issues
@@ -190,7 +228,11 @@ def _assumption_issues(
     return issues
 
 
-def _indexing_issues(features: Mapping[str, Any], lean_code: str) -> list[SemanticIssue]:
+def _indexing_issues(
+    features: Mapping[str, Any],
+    lean_code: str,
+    context: Mapping[str, Any],
+) -> list[SemanticIssue]:
     text = str(features.get("normalized_text") or "").lower()
     expects_range_n = "finset.range n" in text or "zero-based" in text
     if not expects_range_n:
@@ -199,13 +241,20 @@ def _indexing_issues(features: Mapping[str, Any], lean_code: str) -> list[Semant
         r"Finset\.range\s*\(\s*1\s*\+\s*n\s*\)",
         lean_code,
     ):
+        evidence: JsonDict = {
+            "expected": "Finset.range n",
+            "actual": "Finset.range (n + 1)",
+        }
+        range_context = _context_reference(context, "Finset.range")
+        if range_context is not None:
+            evidence["mathlib_context"] = range_context
         return [
             SemanticIssue(
                 category="off_by_one",
                 severity="warning",
                 source="diagnostics",
                 message="Lean range appears off by one.",
-                evidence={"expected": "Finset.range n", "actual": "Finset.range (n + 1)"},
+                evidence=evidence,
             )
         ]
     return []
@@ -236,17 +285,33 @@ def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> l
     return issues
 
 
-def _ambiguity_issues(normalized_intent: Mapping[str, Any]) -> list[SemanticIssue]:
+def _ambiguity_issues(
+    normalized_intent: Mapping[str, Any],
+    grounded_context_summary: Mapping[str, Any],
+    notes: list[str],
+) -> list[SemanticIssue]:
     ambiguities = _string_list(normalized_intent.get("ambiguities"))
     if not ambiguities:
         return []
+    context_symbols = _string_list(grounded_context_summary.get("used_context_symbols"))
+    evidence: Any = ambiguities
+    if context_symbols:
+        evidence = {
+            "ambiguities": ambiguities,
+            "context_symbols": context_symbols[:5],
+        }
+        notes.append(
+            "Ambiguous normalized intent has resolved Mathlib context symbols: "
+            + ", ".join(context_symbols[:5])
+            + "."
+        )
     return [
         SemanticIssue(
             category="ambiguous_original",
             severity="warning",
             source="diagnostics",
             message="Normalized intent has unresolved ambiguity.",
-            evidence=ambiguities,
+            evidence=evidence,
         )
     ]
 
@@ -345,6 +410,102 @@ def _matching_typeclass(actual: str, expected: list[str]) -> str | None:
 
 def _is_stronger_typeclass(actual: str, expected: str) -> bool:
     return TYPECLASS_STRENGTH.get(actual, 0) > TYPECLASS_STRENGTH.get(expected, 0)
+
+
+def _context_view(mathlib_context: Mapping[str, Any] | None) -> JsonDict:
+    if not isinstance(mathlib_context, Mapping):
+        return {"by_canonical_name": {}, "unresolved_symbols": []}
+
+    by_canonical_name: dict[str, JsonDict] = {}
+    resolved_items = mathlib_context.get("resolved_items")
+    if isinstance(resolved_items, list):
+        for item in resolved_items:
+            if not isinstance(item, Mapping):
+                continue
+            canonical_name = item.get("canonical_name")
+            if not isinstance(canonical_name, str) or not canonical_name:
+                continue
+            by_canonical_name[canonical_name] = {
+                "canonical_name": canonical_name,
+                "semantic_tags": _string_list(item.get("semantic_tags")),
+                "description": str(item.get("description") or ""),
+                "kind": str(item.get("kind") or ""),
+                "mathlib_area": str(item.get("mathlib_area") or ""),
+            }
+
+    unresolved_symbols = [
+        str(item)
+        for item in _string_list(mathlib_context.get("unresolved_symbols"))
+        if item
+    ]
+    return {
+        "by_canonical_name": by_canonical_name,
+        "unresolved_symbols": _ordered_unique(unresolved_symbols),
+    }
+
+
+def _grounded_context_summary(context: Mapping[str, Any]) -> JsonDict:
+    by_canonical_name = context.get("by_canonical_name")
+    items = by_canonical_name if isinstance(by_canonical_name, Mapping) else {}
+    used_context_symbols = _ordered_unique(str(name) for name in items)
+    relevant_semantic_tags = _ordered_unique(
+        tag
+        for item in items.values()
+        if isinstance(item, Mapping)
+        for tag in _string_list(item.get("semantic_tags"))
+    )
+    unresolved_symbols = _string_list(context.get("unresolved_symbols"))
+    notes: list[str] = []
+    if used_context_symbols:
+        notes.append(
+            "Diagnostics grounded explanations in offline Mathlib context for: "
+            + ", ".join(used_context_symbols[:5])
+            + "."
+        )
+    if unresolved_symbols:
+        notes.append(
+            "Unresolved Mathlib context symbols are metadata only: "
+            + ", ".join(unresolved_symbols[:5])
+            + "."
+        )
+    return {
+        "used_context_symbols": used_context_symbols,
+        "relevant_semantic_tags": relevant_semantic_tags,
+        "unresolved_symbols": unresolved_symbols,
+        "notes": notes,
+    }
+
+
+def _context_reference(
+    context: Mapping[str, Any],
+    canonical_name: str,
+) -> JsonDict | None:
+    by_canonical_name = context.get("by_canonical_name")
+    if not isinstance(by_canonical_name, Mapping):
+        return None
+    item = by_canonical_name.get(canonical_name)
+    if not isinstance(item, Mapping):
+        return None
+    reference: JsonDict = {
+        "canonical_name": str(item.get("canonical_name") or canonical_name),
+        "semantic_tags": _string_list(item.get("semantic_tags")),
+    }
+    description = str(item.get("description") or "")
+    if description:
+        reference["description"] = description
+    return reference
+
+
+def _context_references(
+    context: Mapping[str, Any],
+    canonical_names: list[str],
+) -> list[JsonDict]:
+    references: list[JsonDict] = []
+    for canonical_name in canonical_names:
+        reference = _context_reference(context, canonical_name)
+        if reference is not None:
+            references.append(reference)
+    return references
 
 
 def _mentions_positive_assumption(text: str) -> bool:

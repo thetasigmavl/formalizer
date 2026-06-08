@@ -6,6 +6,7 @@ from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider
 from app.validation import SemanticValidationInput, SemanticValidator
+from app.validation.mathlib_context import build_fixture_mathlib_context
 from app.validation.semantic_diagnostics import run_semantic_diagnostics
 
 
@@ -119,6 +120,26 @@ class SemanticDiagnosticsTests(unittest.TestCase):
 
         self.assertIn("stronger_statement", _diagnostic_categories(result.to_dict()))
 
+    def test_commgroup_context_tags_ground_stronger_statement_evidence(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "group_theory",
+                "variables": [{"name": "G", "type": "Group", "role": "object"}],
+                "assumptions": ["G is a group"],
+                "claim": "Every element times its inverse is the identity.",
+                "formal_choices": ["Use [Group G]."],
+            },
+            COMM_GROUP_LEAN,
+            mathlib_context=build_fixture_mathlib_context(COMM_GROUP_LEAN),
+        )
+
+        issue = _diagnostic_issue(result.to_dict(), "stronger_statement")
+        evidence_text = str(issue["evidence"])
+        self.assertIn("CommGroup", evidence_text)
+        self.assertIn("stronger_than_group", evidence_text)
+        self.assertIn("commutative", evidence_text)
+        self.assertIn("stronger_than_group", result.grounded_context_summary["relevant_semantic_tags"])
+
     def test_group_monoid_inverse_claim_is_wrong_object_model_warning(self) -> None:
         result = run_semantic_diagnostics(
             {
@@ -133,6 +154,25 @@ class SemanticDiagnosticsTests(unittest.TestCase):
 
         categories = _diagnostic_categories(result.to_dict())
         self.assertTrue({"wrong_object_model", "weaker_statement"}.intersection(categories))
+
+    def test_monoid_context_tags_ground_inverse_model_evidence(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "group_theory",
+                "variables": [{"name": "G", "type": "Group", "role": "object"}],
+                "assumptions": ["G is a group"],
+                "claim": "Every element times its inverse is the identity.",
+                "formal_choices": ["Use [Group G]."],
+            },
+            MONOID_LEAN,
+            mathlib_context=build_fixture_mathlib_context(MONOID_LEAN),
+        )
+
+        issue = _diagnostic_issue(result.to_dict(), "wrong_object_model")
+        evidence_text = str(issue["evidence"])
+        self.assertIn("Monoid", evidence_text)
+        self.assertIn("no_inverse", evidence_text)
+        self.assertIn("monoid", evidence_text)
 
     def test_positive_assumption_missing_is_warning(self) -> None:
         result = run_semantic_diagnostics(
@@ -162,6 +202,58 @@ class SemanticDiagnosticsTests(unittest.TestCase):
 
         self.assertIn("off_by_one", _diagnostic_categories(result.to_dict()))
 
+    def test_finset_range_context_tags_ground_off_by_one_evidence(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                "formal_choices": ["Use zero-based indexing", "Use Finset.range n"],
+            },
+            RANGE_OFF_BY_ONE_LEAN,
+            mathlib_context=build_fixture_mathlib_context(RANGE_OFF_BY_ONE_LEAN),
+        )
+
+        issue = _diagnostic_issue(result.to_dict(), "off_by_one")
+        evidence_text = str(issue["evidence"])
+        self.assertIn("Finset.range", evidence_text)
+        self.assertTrue(
+            "finite_index_range" in evidence_text or "zero_based" in evidence_text
+        )
+
+    def test_nat_int_domain_context_tags_ground_wrong_domain_evidence(self) -> None:
+        mathlib_context = _context_with_items(
+            [
+                {
+                    "canonical_name": "Nat",
+                    "semantic_tags": ["natural_number"],
+                    "description": "Natural numbers.",
+                },
+                {
+                    "canonical_name": "Int",
+                    "semantic_tags": ["integer"],
+                    "description": "Integers.",
+                },
+            ]
+        )
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "n = n",
+                "formal_choices": ["Use Nat for n"],
+            },
+            INT_LEAN,
+            mathlib_context=mathlib_context,
+        )
+
+        issue = _diagnostic_issue(result.to_dict(), "wrong_domain")
+        evidence_text = str(issue["evidence"])
+        self.assertIn("natural_number", evidence_text)
+        self.assertIn("integer", evidence_text)
+
     def test_ambiguity_in_normalized_intent_is_warning(self) -> None:
         result = run_semantic_diagnostics(
             {
@@ -177,6 +269,23 @@ class SemanticDiagnosticsTests(unittest.TestCase):
 
         self.assertIn("ambiguous_original", _diagnostic_categories(result.to_dict()))
         self.assertEqual(result.warnings.count("Normalized intent has unresolved ambiguity."), 1)
+
+    def test_ambiguity_with_context_adds_note_without_duplicate_warning(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "n = n",
+                "formal_choices": ["Use Nat for n"],
+                "ambiguities": ["The domain of n is not explicit."],
+            },
+            NAT_LEAN,
+            mathlib_context=build_fixture_mathlib_context(NAT_LEAN),
+        )
+
+        self.assertEqual(result.warnings.count("Normalized intent has unresolved ambiguity."), 1)
+        self.assertTrue(any("resolved Mathlib context" in note for note in result.notes))
 
     def test_diagnostic_issues_are_deduplicated_by_category_source_evidence(self) -> None:
         result = run_semantic_diagnostics(
@@ -197,6 +306,36 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         ]
         self.assertEqual(len(issues), 1)
         self.assertEqual(result.warnings.count("Lean range appears off by one."), 1)
+
+    def test_grounded_context_summary_surfaces_resolved_tags_and_unresolved_info(self) -> None:
+        mathlib_context = {
+            "resolved_items": [
+                {
+                    "canonical_name": "Nat",
+                    "semantic_tags": ["natural_number", "number_theory"],
+                    "description": "Natural numbers.",
+                }
+            ],
+            "unresolved_symbols": ["MysteryType"],
+        }
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "n = n",
+                "formal_choices": ["Use Nat for n"],
+            },
+            NAT_LEAN,
+            mathlib_context=mathlib_context,
+        )
+
+        summary = result.grounded_context_summary
+        self.assertEqual(summary["used_context_symbols"], ["Nat"])
+        self.assertIn("natural_number", summary["relevant_semantic_tags"])
+        self.assertEqual(summary["unresolved_symbols"], ["MysteryType"])
+        self.assertTrue(any("metadata only" in note for note in summary["notes"]))
+        self.assertNotIn("MysteryType", str(result.diagnostic_issues))
 
     def test_diagnostics_metadata_does_not_change_validation_verdict(self) -> None:
         provider = MockLLMProvider(
@@ -269,6 +408,27 @@ def _issue_categories(report: dict[str, object]) -> set[str]:
         issue["category"]
         for issue in issues
         if isinstance(issue, dict) and isinstance(issue.get("category"), str)
+    }
+
+
+def _context_with_items(items: list[dict[str, object]]) -> dict[str, object]:
+    return {
+        "resolved_items": [
+            {
+                "symbol": item["canonical_name"],
+                "canonical_name": item["canonical_name"],
+                "kind": item.get("kind", "type"),
+                "mathlib_area": item.get("mathlib_area", "fixture"),
+                "description": item.get("description", ""),
+                "semantic_tags": item.get("semantic_tags", []),
+                "aliases": [item["canonical_name"]],
+                "source": "fixture",
+                "confidence": 1.0,
+                "type_signature": item.get("type_signature"),
+            }
+            for item in items
+        ],
+        "unresolved_symbols": [],
     }
 
 

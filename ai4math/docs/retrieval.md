@@ -123,6 +123,15 @@ validation, and resolved context does not change scores, verdict thresholds,
 Lean gates, or trusted writes. A real local Mathlib metadata resolver remains
 future opt-in work.
 
+P3A.5 uses that offline `mathlib_context` inside deterministic semantic
+diagnostics for explanation only. The diagnostics report can cite resolved
+canonical names, semantic tags, descriptions, and unresolved-symbol summaries
+when explaining issues such as Group versus CommGroup strengthening,
+Group-inverse claims modeled as Monoid, `Finset.range` off-by-one indexing,
+and Nat/Int/Real/Rat domain mismatches. This does not add live retrieval and
+does not change validation thresholds, final verdicts, Lean gates, or trusted
+writes.
+
 ## Matching and Warnings
 
 The retriever can flag possible mismatches, but validation owns final judgment.

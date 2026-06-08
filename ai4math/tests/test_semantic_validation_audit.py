@@ -40,6 +40,16 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
   sorry
 """
 
+UNKNOWN_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem unknown_statement (x : MysteryType) :
+    Custom.Namespace.foo x = x := by
+  sorry
+"""
+
 ODD_SUM_INTENT = {
     "domain": "number_theory",
     "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
@@ -253,6 +263,8 @@ class SemanticValidationAuditTests(unittest.TestCase):
         self.assertIn("Failed cases: `0`", markdown)
         self.assertIn("- None", markdown)
         self.assertIn("simple_pass", markdown)
+        self.assertNotIn("Context:", markdown)
+        self.assertNotIn("Finset.range", markdown)
 
         failed = run_semantic_validation_audit(
             [
@@ -272,6 +284,65 @@ class SemanticValidationAuditTests(unittest.TestCase):
         self.assertIn("expected_gap", failed_markdown)
         self.assertIn("Expected categories", failed_markdown)
         self.assertIn("Detected categories", failed_markdown)
+        self.assertNotIn("Context:", failed_markdown)
+
+    def test_audit_markdown_context_summary_is_optional(self) -> None:
+        summary = run_semantic_validation_audit(
+            [
+                SemanticAuditCase(
+                    case_id="odd_sum_context",
+                    original_problem="The sum of the first n odd numbers is n squared.",
+                    canonical_english=(
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=ODD_SUM_LEAN,
+                    expected_verdict="HIGH_CONFIDENCE",
+                ),
+                SemanticAuditCase(
+                    case_id="group_context",
+                    original_problem="In a group, every element times its inverse is the identity.",
+                    canonical_english=(
+                        "For every group G and every element a of G, a times its inverse is one."
+                    ),
+                    normalized_intent={
+                        "domain": "group_theory",
+                        "variables": [{"name": "G", "type": "Group", "role": "object"}],
+                        "assumptions": ["G is a group"],
+                        "claim": "Every element times its inverse is the identity.",
+                        "formal_choices": ["Use [Group G]."],
+                    },
+                    lean_code=COMM_GROUP_LEAN,
+                    expected_categories=("wrong_domain",),
+                ),
+                SemanticAuditCase(
+                    case_id="unresolved_context",
+                    original_problem="For every object x, foo x equals x.",
+                    canonical_english="For every object x, foo x equals x.",
+                    normalized_intent={
+                        "domain": "abstract",
+                        "variables": [{"name": "x", "type": "MysteryType", "role": "object"}],
+                        "assumptions": [],
+                        "claim": "foo x = x",
+                        "formal_choices": [],
+                    },
+                    lean_code=UNKNOWN_LEAN,
+                    expected_verdict="HIGH_CONFIDENCE",
+                ),
+            ]
+        )
+
+        compact = render_semantic_audit_markdown(summary)
+        expanded = render_semantic_audit_markdown(summary, include_context_summary=True)
+
+        self.assertNotIn("Context:", compact)
+        self.assertIn("Context:", expanded)
+        self.assertIn("Finset.range", expanded)
+        self.assertIn("CommGroup", expanded)
+        self.assertIn("unresolved=2", expanded)
+        self.assertIn("MysteryType", expanded)
+        self.assertIn("group_context", expanded)
+        self.assertIn("Failed Cases", expanded)
 
 
 def _context_canonical_names(report: dict[str, object]) -> set[str]:

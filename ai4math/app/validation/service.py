@@ -157,12 +157,13 @@ def _build_report(
         *hidden_assumption_issues(detected_drifts[: len(assumption_check.detected_drifts)]),
         *critic_issues(critic_report),
     ]
+    mathlib_context = build_fixture_mathlib_context(lean_code)
     diagnostics = run_semantic_diagnostics(
         normalized_intent=normalized_intent,
         lean_code=lean_code,
         existing_issues=[issue.to_dict() for issue in issue_taxonomy],
+        mathlib_context=mathlib_context,
     )
-    mathlib_context = build_fixture_mathlib_context(lean_code)
     issue_taxonomy.extend(_issues_from_diagnostics(diagnostics.diagnostic_issues))
     if not issue_taxonomy and scoring.verdict == "REJECTED":
         issue_taxonomy.extend(scoring_issues(scoring.to_dict()))
