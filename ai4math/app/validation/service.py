@@ -8,6 +8,7 @@ from typing import Any, Mapping
 from app.llm.client import LLMClient
 from app.validation.assumption_check import AssumptionCheckResult, check_hidden_assumptions
 from app.validation.critic import CriticValidationResult, run_critic
+from app.validation.concept_diagnostics import run_concept_diagnostics
 from app.validation.hard_gates import HardGateResult, evaluate_hard_gates
 from app.validation.mathlib_context import build_fixture_mathlib_context
 from app.validation.roundtrip import RoundTripResult, run_roundtrip
@@ -164,6 +165,11 @@ def _build_report(
         existing_issues=[issue.to_dict() for issue in issue_taxonomy],
         mathlib_context=mathlib_context,
     )
+    concept_diagnostics = run_concept_diagnostics(
+        normalized_intent=normalized_intent,
+        lean_code=lean_code,
+        mathlib_context=mathlib_context,
+    )
     issue_taxonomy.extend(_issues_from_diagnostics(diagnostics.diagnostic_issues))
     if not issue_taxonomy and scoring.verdict == "REJECTED":
         issue_taxonomy.extend(scoring_issues(scoring.to_dict()))
@@ -182,6 +188,7 @@ def _build_report(
         "scoring": scoring.to_dict(),
         "semantic_diagnostics": diagnostics.to_dict(),
         "mathlib_context": mathlib_context,
+        "concept_diagnostics": concept_diagnostics.to_dict(),
         "detected_drifts": detected_drifts,
         "issue_taxonomy": [issue.to_dict() for issue in issue_taxonomy],
         "primary_rejection_reason": choose_primary_issue(issue_taxonomy),

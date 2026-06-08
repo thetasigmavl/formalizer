@@ -103,6 +103,7 @@ def render_semantic_audit_markdown(
     summary: Mapping[str, Any],
     *,
     include_context_summary: bool = False,
+    include_concept_summary: bool = False,
 ) -> str:
     lines = [
         "# Semantic Validation Audit",
@@ -131,6 +132,11 @@ def render_semantic_audit_markdown(
                 if include_context_summary
                 else []
             )
+            concept_summary = (
+                _markdown_concept_summary(item)
+                if include_concept_summary
+                else []
+            )
             lines.extend(
                 [
                     f"- `{item.get('case_id')}`",
@@ -140,6 +146,7 @@ def render_semantic_audit_markdown(
                     "  - Primary rejection reason: "
                     f"`{json.dumps(item.get('primary_rejection_reason'), sort_keys=True)}`",
                     *context_summary,
+                    *concept_summary,
                 ]
             )
     lines.extend(["", "## Cases", ""])
@@ -154,6 +161,8 @@ def render_semantic_audit_markdown(
         )
         if include_context_summary:
             lines.extend(_markdown_context_summary(item))
+        if include_concept_summary:
+            lines.extend(_markdown_concept_summary(item))
     return "\n".join(lines) + "\n"
 
 
@@ -361,4 +370,82 @@ def _diagnostic_context_tags(value: Any) -> list[str]:
         tag = str(item)
         if tag and tag not in result:
             result.append(tag)
+    return result
+
+
+def _markdown_concept_summary(item: Mapping[str, Any]) -> list[str]:
+    validation_report = item.get("validation_report")
+    if not isinstance(validation_report, Mapping):
+        return ["  - Concepts: `validation report omitted`"]
+
+    diagnostics = validation_report.get("concept_diagnostics")
+    if not isinstance(diagnostics, Mapping):
+        return ["  - Concepts: `not available`"]
+
+    expected = _concept_ids(diagnostics.get("expected_concepts"))
+    actual = _concept_ids(diagnostics.get("actual_concepts"))
+    missing = _string_items(diagnostics.get("missing_concepts"))
+    stronger = _warning_messages(diagnostics.get("stronger_concepts"))
+    weaker = _warning_messages(diagnostics.get("weaker_concepts"))
+    dependency = _warning_messages(diagnostics.get("dependency_warnings"))
+    model = _warning_messages(diagnostics.get("model_mismatch_warnings"))
+    summary = str(diagnostics.get("summary") or "")
+
+    details = [
+        "expected=" + (", ".join(expected[:8]) if expected else "none"),
+        "actual=" + (", ".join(actual[:8]) if actual else "none"),
+        "missing=" + (", ".join(missing[:8]) if missing else "none"),
+        "stronger=" + str(len(stronger)),
+        "weaker=" + str(len(weaker)),
+        "dependency_warnings=" + str(len(dependency)),
+        "model_warnings=" + str(len(model)),
+    ]
+    if stronger:
+        details.append("stronger_notes=" + " | ".join(stronger[:2]))
+    if weaker:
+        details.append("weaker_notes=" + " | ".join(weaker[:2]))
+    if dependency:
+        details.append("dependency_notes=" + " | ".join(dependency[:2]))
+    if model:
+        details.append("model_notes=" + " | ".join(model[:2]))
+    if summary:
+        details.append("summary=" + summary)
+    return ["  - Concepts: `" + "; ".join(details) + "`"]
+
+
+def _concept_ids(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        concept_id = item.get("concept_id")
+        if isinstance(concept_id, str) and concept_id not in result:
+            result.append(concept_id)
+    return result
+
+
+def _string_items(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    result: list[str] = []
+    for item in value:
+        text = str(item)
+        if text and text not in result:
+            result.append(text)
+    return result
+
+
+def _warning_messages(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    result: list[str] = []
+    for item in value:
+        if isinstance(item, Mapping):
+            text = str(item.get("message") or item)
+        else:
+            text = str(item)
+        if text and text not in result:
+            result.append(text)
     return result

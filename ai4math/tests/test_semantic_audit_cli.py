@@ -78,6 +78,25 @@ class SemanticAuditCliTests(unittest.TestCase):
             self.assertIn("Finset.range", markdown)
             self.assertIn("Group", markdown)
 
+    def test_cli_concept_summary_requires_validation_report_for_markdown_details(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "p3b-audit-concepts.md"
+
+            exit_code = _run_cli(
+                [
+                    "--markdown-output",
+                    str(path),
+                    "--include-concept-summary",
+                ]
+            )
+
+            self.assertEqual(exit_code, 0)
+            markdown = path.read_text(encoding="utf-8")
+            self.assertIn("Concepts:", markdown)
+            self.assertIn("finite_sum", markdown)
+            self.assertIn("group", markdown)
+            self.assertIn("summary=Concept diagnostics compared", markdown)
+
     def test_cli_fail_on_audit_failure_returns_nonzero_for_patched_fixture(self) -> None:
         failing_case = SemanticAuditCase(
             case_id="patched_failure",
@@ -152,6 +171,7 @@ class SemanticAuditCliTests(unittest.TestCase):
             self.assertIsInstance(validation_report, dict)
             self.assertIn("semantic_diagnostics", validation_report)
             self.assertIn("mathlib_context", validation_report)
+            self.assertIn("concept_diagnostics", validation_report)
 
     def test_cli_honors_nonpassing_fake_lean_result_without_real_lean(self) -> None:
         failing_lean_case = SemanticAuditCase(

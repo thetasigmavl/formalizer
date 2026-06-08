@@ -1,4 +1,4 @@
-"""Offline P3A semantic validation audit CLI."""
+"""Offline P3A/P3B semantic validation audit CLI."""
 
 from __future__ import annotations
 
@@ -32,7 +32,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         _write_json(summary, args.json_output)
     if args.markdown_output is not None:
         markdown_summary = summary
-        if args.include_context_summary and not args.include_validation_report:
+        needs_markdown_report = args.include_context_summary or args.include_concept_summary
+        if needs_markdown_report and not args.include_validation_report:
             markdown_summary = run_semantic_validation_audit(
                 curated_semantic_audit_cases(),
                 include_validation_report=True,
@@ -41,6 +42,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             markdown_summary,
             args.markdown_output,
             include_context_summary=args.include_context_summary,
+            include_concept_summary=args.include_concept_summary,
         )
 
     if args.fail_on_audit_failure and int(summary.get("failed_cases") or 0) > 0:
@@ -78,6 +80,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Include compact Mathlib context summaries in Markdown output.",
     )
     parser.add_argument(
+        "--include-concept-summary",
+        action="store_true",
+        help="Include compact P3B concept diagnostic summaries in Markdown output.",
+    )
+    parser.add_argument(
         "--fail-on-audit-failure",
         action="store_true",
         help="Exit nonzero if any curated audit case fails calibration.",
@@ -111,12 +118,14 @@ def _write_markdown(
     path: Path,
     *,
     include_context_summary: bool,
+    include_concept_summary: bool,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         render_semantic_audit_markdown(
             summary,
             include_context_summary=include_context_summary,
+            include_concept_summary=include_concept_summary,
         ),
         encoding="utf-8",
     )

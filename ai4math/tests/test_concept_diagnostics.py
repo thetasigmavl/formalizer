@@ -1,0 +1,300 @@
+from __future__ import annotations
+
+import unittest
+
+from app.validation.concept_diagnostics import (
+    extract_actual_concepts,
+    extract_expected_concepts,
+    fixture_concept_graph,
+    run_concept_diagnostics,
+)
+from app.validation.mathlib_context import build_fixture_mathlib_context
+
+
+ODD_SUM_INTENT = {
+    "domain": "number_theory",
+    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+    "assumptions": [],
+    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+    "formal_choices": ["Use Nat", "Use Finset.range n", "Use zero-based indexing"],
+    "ambiguities": [],
+}
+
+ODD_SUM_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem number_theory_sum_first_n_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
+INT_DOMAIN_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem odd_sum_int_domain (n : Int) :
+    n = n := by
+  sorry
+"""
+
+COMM_GROUP_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
+    a * a⁻¹ = 1 := by
+  sorry
+"""
+
+MONOID_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem monoid_candidate {G : Type*} [Monoid G] (a : G) :
+    a = a := by
+  sorry
+"""
+
+GROUP_INVERSE_INTENT = {
+    "domain": "group_theory",
+    "variables": [
+        {"name": "G", "type": "Group", "role": "object"},
+        {"name": "a", "type": "G", "role": "element"},
+    ],
+    "assumptions": ["G is a group"],
+    "claim": "Every element times its inverse is the identity.",
+    "formal_choices": ["Use [Group G]", "Use inverse notation", "Use multiplication"],
+    "ambiguities": [],
+}
+
+
+class ConceptDiagnosticsTests(unittest.TestCase):
+    def test_fixture_graph_has_required_nodes_and_relationships(self) -> None:
+        graph = fixture_concept_graph()
+
+        for concept_id in (
+            "natural_number",
+            "integer",
+            "finite_sum",
+            "finite_index_range",
+            "group",
+            "commutative_group",
+            "monoid",
+            "semigroup",
+            "inverse",
+            "identity_element",
+        ):
+            self.assertIn(concept_id, graph)
+        self.assertIn("group", graph["commutative_group"].stronger_than)
+        self.assertIn("monoid", graph["group"].implies)
+        self.assertIn("inverse", graph["group"].implies)
+        self.assertIn("identity_element", graph["group"].implies)
+        self.assertIn("finite_index_range", graph["finite_sum"].requires)
+        self.assertIn("finite_set", graph["finite_sum"].requires)
+
+    def test_expected_extraction_for_odd_sum_intent(self) -> None:
+        concepts = _ids(extract_expected_concepts(ODD_SUM_INTENT))
+
+        self.assertTrue(
+            {
+                "natural_number",
+                "finite_sum",
+                "finite_index_range",
+                "odd_number",
+                "square",
+                "power",
+                "equality",
+            }.issubset(concepts)
+        )
+
+    def test_expected_extraction_for_group_inverse_intent(self) -> None:
+        concepts = _ids(extract_expected_concepts(GROUP_INVERSE_INTENT))
+
+        self.assertTrue(
+            {
+                "group",
+                "algebraic_structure",
+                "group_element",
+                "inverse",
+                "identity_element",
+                "multiplication",
+            }.issubset(concepts)
+        )
+
+    def test_expected_extraction_for_positive_intent(self) -> None:
+        concepts = _ids(
+            extract_expected_concepts({**ODD_SUM_INTENT, "assumptions": ["0 < n"]})
+        )
+
+        self.assertIn("positive_assumption", concepts)
+        self.assertIn("order_relation", concepts)
+
+    def test_actual_extraction_for_odd_sum_lean(self) -> None:
+        concepts = _ids(
+            extract_actual_concepts(ODD_SUM_LEAN, build_fixture_mathlib_context(ODD_SUM_LEAN))
+        )
+
+        self.assertTrue(
+            {
+                "natural_number",
+                "finite_sum",
+                "finite_index_range",
+                "finite_set",
+                "zero_based_indexing",
+                "power",
+                "equality",
+            }.issubset(concepts)
+        )
+
+    def test_actual_extraction_for_commgroup_lean(self) -> None:
+        concepts = _ids(
+            extract_actual_concepts(COMM_GROUP_LEAN, build_fixture_mathlib_context(COMM_GROUP_LEAN))
+        )
+
+        self.assertTrue(
+            {"commutative_group", "group", "commutativity", "inverse"}.issubset(
+                concepts
+            )
+        )
+
+    def test_actual_extraction_for_monoid_lean_has_no_inverse(self) -> None:
+        concepts = _ids(
+            extract_actual_concepts(MONOID_LEAN, build_fixture_mathlib_context(MONOID_LEAN))
+        )
+
+        self.assertTrue({"monoid", "identity_element", "multiplication"}.issubset(concepts))
+        self.assertNotIn("inverse", concepts)
+
+    def test_correct_odd_sum_has_no_missing_critical_concepts(self) -> None:
+        result = run_concept_diagnostics(
+            ODD_SUM_INTENT,
+            ODD_SUM_LEAN,
+            build_fixture_mathlib_context(ODD_SUM_LEAN),
+        )
+
+        self.assertNotIn("natural_number", result.missing_concepts)
+        self.assertNotIn("finite_sum", result.missing_concepts)
+        self.assertNotIn("finite_index_range", result.missing_concepts)
+        self.assertEqual(result.dependency_warnings, [])
+
+    def test_nat_expected_int_actual_warns_wrong_domain_model(self) -> None:
+        result = run_concept_diagnostics(
+            ODD_SUM_INTENT,
+            INT_DOMAIN_LEAN,
+            build_fixture_mathlib_context(INT_DOMAIN_LEAN),
+        )
+
+        self.assertIn("natural_number", result.missing_concepts)
+        self.assertTrue(
+            any(
+                warning["category"] == "wrong_domain_model"
+                and warning["expected"] == "natural_number"
+                and "integer" in warning["actual"]
+                for warning in result.model_mismatch_warnings
+            )
+        )
+
+    def test_group_expected_commgroup_actual_reports_stronger_concept(self) -> None:
+        result = run_concept_diagnostics(
+            GROUP_INVERSE_INTENT,
+            COMM_GROUP_LEAN,
+            build_fixture_mathlib_context(COMM_GROUP_LEAN),
+        )
+
+        self.assertTrue(
+            any(
+                item["expected"] == "group" and item["actual"] == "commutative_group"
+                for item in result.stronger_concepts
+            )
+        )
+        self.assertTrue(
+            any(
+                item["category"] == "overspecified_algebraic_structure"
+                for item in result.model_mismatch_warnings
+            )
+        )
+
+    def test_group_inverse_expected_monoid_actual_reports_model_mismatch(self) -> None:
+        result = run_concept_diagnostics(
+            GROUP_INVERSE_INTENT,
+            MONOID_LEAN,
+            build_fixture_mathlib_context(MONOID_LEAN),
+        )
+
+        self.assertIn("group", result.missing_concepts)
+        self.assertIn("inverse", result.missing_concepts)
+        self.assertTrue(result.weaker_concepts)
+        self.assertTrue(result.dependency_warnings)
+        self.assertTrue(
+            any(item["category"] == "wrong_object_model" for item in result.model_mismatch_warnings)
+        )
+
+    def test_finite_sum_without_range_reports_dependency_warning(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem missing_range_sum (n : Nat) :
+    n = n := by
+  sorry
+"""
+        result = run_concept_diagnostics(
+            ODD_SUM_INTENT,
+            lean_code,
+            build_fixture_mathlib_context(lean_code),
+        )
+
+        self.assertTrue(
+            any(item["concept"] == "finite_sum" for item in result.dependency_warnings)
+        )
+
+    def test_unresolved_symbols_are_notes_only(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem unknown_statement (x : MysteryType) :
+    Custom.Namespace.foo x = x := by
+  sorry
+"""
+        result = run_concept_diagnostics(
+            {
+                "domain": "abstract",
+                "variables": [{"name": "x", "type": "MysteryType", "role": "object"}],
+                "assumptions": [],
+                "claim": "foo x = x",
+                "formal_choices": [],
+            },
+            lean_code,
+            build_fixture_mathlib_context(lean_code),
+        )
+
+        self.assertTrue(any("Unresolved Mathlib context symbols" in note for note in result.concept_graph_notes))
+        self.assertEqual(result.dependency_warnings, [])
+        self.assertEqual(result.model_mismatch_warnings, [])
+
+    def test_malformed_ambiguities_are_ignored(self) -> None:
+        for ambiguities in (None, 3, "ambiguous index"):
+            with self.subTest(ambiguities=ambiguities):
+                result = run_concept_diagnostics(
+                    {"ambiguities": ambiguities},
+                    "theorem t : 1 = 1 := by sorry",
+                    None,
+                )
+
+                self.assertIsInstance(result.concept_graph_notes, list)
+
+
+def _ids(occurrences: list[object]) -> set[str]:
+    return {getattr(item, "concept_id") for item in occurrences}
+
+
+if __name__ == "__main__":
+    unittest.main()

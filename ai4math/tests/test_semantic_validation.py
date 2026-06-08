@@ -200,6 +200,7 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
             "scoring",
             "semantic_diagnostics",
             "mathlib_context",
+            "concept_diagnostics",
         ):
             self.assertIn(field, result.report)
         self.assertIn("resolved_items", result.report["mathlib_context"])
@@ -211,6 +212,15 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
         self.assertIn("notes", grounded)
         self.assertIn("Finset.range", grounded["used_context_symbols"])
         self.assertIn("finite_index_range", grounded["relevant_semantic_tags"])
+        concepts = result.report["concept_diagnostics"]
+        self.assertIn("expected_concepts", concepts)
+        self.assertIn("actual_concepts", concepts)
+        self.assertIn("matched_concepts", concepts)
+        self.assertIn("missing_concepts", concepts)
+        self.assertIn("summary", concepts)
+        self.assertIn("finite_sum", concepts["matched_concepts"])
+        self.assertNotIn("finite_sum", concepts["missing_concepts"])
+        self.assertEqual(result.verdict, result.report["scoring"]["verdict"])
 
     def test_mathlib_context_unresolved_symbols_do_not_change_verdict(self) -> None:
         lean_code = """\
@@ -252,6 +262,12 @@ theorem unknown_statement (x : MysteryType) :
             ],
         )
         self.assertNotIn("MysteryType", str(result.report["issue_taxonomy"]))
+        self.assertTrue(
+            any(
+                "Unresolved Mathlib context symbols" in note
+                for note in result.report["concept_diagnostics"]["concept_graph_notes"]
+            )
+        )
         self.assertIsNone(result.report["primary_rejection_reason"])
 
     def test_hidden_assumption_report_classifies_extra_assumption(self) -> None:
@@ -325,6 +341,19 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertEqual(
             result.report["primary_rejection_reason"]["category"],
             "stronger_statement",
+        )
+        concepts = result.report["concept_diagnostics"]
+        self.assertTrue(
+            any(
+                item["expected"] == "group" and item["actual"] == "commutative_group"
+                for item in concepts["stronger_concepts"]
+            )
+        )
+        self.assertTrue(
+            any(
+                item["category"] == "overspecified_algebraic_structure"
+                for item in concepts["model_mismatch_warnings"]
+            )
         )
 
     def test_critic_missing_assumption_is_classified(self) -> None:

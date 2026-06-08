@@ -51,6 +51,26 @@ class SemanticAuditFixturesTests(unittest.TestCase):
         self.assertNotIn("inverse", monoid["semantic_tags"])
         self.assertIn("Monoid", _canonical_names(monoid_inverse))
 
+    def test_curated_fixtures_expose_concept_diagnostics_metadata(self) -> None:
+        summary = run_semantic_validation_audit(curated_semantic_audit_cases())
+        by_id = {item["case_id"]: item for item in summary["per_case_results"]}
+
+        odd_sum = _concept_diagnostics(by_id["nt_correct_odd_sum"])
+        self.assertIn("finite_sum", odd_sum["matched_concepts"])
+        self.assertNotIn("finite_sum", odd_sum["missing_concepts"])
+
+        comm_group = _concept_diagnostics(by_id["gt_group_to_commgroup_stronger"])
+        self.assertTrue(
+            any(
+                item["expected"] == "group" and item["actual"] == "commutative_group"
+                for item in comm_group["stronger_concepts"]
+            )
+        )
+
+        monoid_inverse = _concept_diagnostics(by_id["gt_monoid_inverse_wrong_model"])
+        self.assertIn("inverse", monoid_inverse["missing_concepts"])
+        self.assertTrue(monoid_inverse["model_mismatch_warnings"])
+
 
 def _mathlib_context(case_result: dict[str, object]) -> dict[str, object]:
     report = case_result.get("validation_report")
@@ -79,6 +99,15 @@ def _resolved_item(report: dict[str, object], canonical_name: str) -> dict[str, 
             if isinstance(item, dict) and item.get("canonical_name") == canonical_name:
                 return item
     raise AssertionError(f"missing resolved item {canonical_name}")
+
+
+def _concept_diagnostics(case_result: dict[str, object]) -> dict[str, object]:
+    report = case_result.get("validation_report")
+    if isinstance(report, dict):
+        diagnostics = report.get("concept_diagnostics")
+        if isinstance(diagnostics, dict):
+            return diagnostics
+    raise AssertionError("missing concept_diagnostics")
 
 
 if __name__ == "__main__":

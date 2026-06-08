@@ -201,6 +201,7 @@ class SemanticValidationAuditTests(unittest.TestCase):
         self.assertIn("validation_report", by_id["simple_pass"])
         self.assertIn("semantic_diagnostics", by_id["simple_pass"]["validation_report"])
         self.assertIn("mathlib_context", by_id["simple_pass"]["validation_report"])
+        self.assertIn("concept_diagnostics", by_id["simple_pass"]["validation_report"])
         self.assertIn(
             "Finset.range",
             _context_canonical_names(by_id["simple_pass"]["validation_report"]["mathlib_context"]),
@@ -264,6 +265,7 @@ class SemanticValidationAuditTests(unittest.TestCase):
         self.assertIn("- None", markdown)
         self.assertIn("simple_pass", markdown)
         self.assertNotIn("Context:", markdown)
+        self.assertNotIn("Concepts:", markdown)
         self.assertNotIn("Finset.range", markdown)
 
         failed = run_semantic_validation_audit(
@@ -285,6 +287,7 @@ class SemanticValidationAuditTests(unittest.TestCase):
         self.assertIn("Expected categories", failed_markdown)
         self.assertIn("Detected categories", failed_markdown)
         self.assertNotIn("Context:", failed_markdown)
+        self.assertNotIn("Concepts:", failed_markdown)
 
     def test_audit_markdown_context_summary_is_optional(self) -> None:
         summary = run_semantic_validation_audit(
@@ -334,8 +337,13 @@ class SemanticValidationAuditTests(unittest.TestCase):
 
         compact = render_semantic_audit_markdown(summary)
         expanded = render_semantic_audit_markdown(summary, include_context_summary=True)
+        concept_expanded = render_semantic_audit_markdown(
+            summary,
+            include_concept_summary=True,
+        )
 
         self.assertNotIn("Context:", compact)
+        self.assertNotIn("Concepts:", compact)
         self.assertIn("Context:", expanded)
         self.assertIn("Finset.range", expanded)
         self.assertIn("CommGroup", expanded)
@@ -343,6 +351,11 @@ class SemanticValidationAuditTests(unittest.TestCase):
         self.assertIn("MysteryType", expanded)
         self.assertIn("group_context", expanded)
         self.assertIn("Failed Cases", expanded)
+        self.assertIn("Concepts:", concept_expanded)
+        self.assertIn("finite_sum", concept_expanded)
+        self.assertIn("group", concept_expanded)
+        self.assertIn("commutative_group", concept_expanded)
+        self.assertIn("summary=Concept diagnostics compared", concept_expanded)
 
 
 def _context_canonical_names(report: dict[str, object]) -> set[str]:

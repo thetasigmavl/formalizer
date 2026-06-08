@@ -279,6 +279,30 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(metrics["semantic_expected_category_match_count"], 2)
         self.assertAlmostEqual(metrics["semantic_expected_category_match_rate"], 2 / 3)
 
+    def test_concept_diagnostics_do_not_change_semantic_category_metrics(self) -> None:
+        metrics = compute_metrics(
+            [
+                {
+                    "expected_drift_categories": ["wrong_domain"],
+                    "actual_drift_categories": [],
+                    "validation_report": {
+                        "concept_diagnostics": {
+                            "model_mismatch_warnings": [
+                                {
+                                    "category": "wrong_domain_model",
+                                    "message": "domain mismatch",
+                                }
+                            ]
+                        }
+                    },
+                }
+            ]
+        )
+
+        self.assertEqual(metrics["semantic_expected_category_total"], 1)
+        self.assertEqual(metrics["semantic_expected_category_match_count"], 0)
+        self.assertEqual(metrics["semantic_expected_category_match_rate"], 0.0)
+
     def test_old_dataset_without_semantic_labels_remains_compatible(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             dataset_path = Path(tmp_dir) / "old_schema.jsonl"

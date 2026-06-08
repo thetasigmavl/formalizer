@@ -397,6 +397,47 @@ Mathlib search, Loogle, network services, or env/key files. It does not change
 production verdict thresholds, Lean gates, trusted writes, or human review
 requirements. See `docs/p3a-semantic-reliability-runbook.md`.
 
+## P3B Concept/Dependency Diagnostics
+
+P3B adds an offline concept/dependency diagnostics layer on top of P3A. P3A
+answers where a generated statement appears to drift; P3B records which
+mathematical concepts the normalized intent expected, which concepts the Lean
+statement and offline Mathlib context actually use, and whether the concept
+dependencies make the model choice explainable.
+
+The validator now stores `report["concept_diagnostics"]` alongside
+`semantic_diagnostics` and `mathlib_context`. The payload contains:
+
+- expected concept occurrences extracted from `normalized_intent`
+- actual concept occurrences extracted from Lean surface syntax and
+  `mathlib_context`
+- matched, missing, extra, stronger, and weaker concepts
+- dependency warnings such as inverse without group structure or finite sum
+  without a visible finite range/set
+- model mismatch warnings such as Nat intent formalized over Int/Real/Rat,
+  Group intent formalized as CommGroup, or inverse claims modeled with Monoid
+- concept graph notes for ambiguity and unresolved-symbol visibility
+- a compact summary and version string
+
+The fixture graph covers the P3A/P3B offline target domains: natural,
+integer, real, and rational number domains; finite sets, finite ranges,
+finite sums, zero-based indexing, odd numbers, powers/squares, equality,
+order and positivity; and algebraic structures from semigroup through monoid,
+group, and commutative group with multiplication, identity, inverse,
+associativity, commutativity, and group elements.
+
+This is report metadata only. P3B does not call live Lean, Lake, Mathlib
+search, Loogle, providers, network services, `/formalize`, or environment
+files. It does not change `score_validation`, score thresholds, final
+verdicts, hard gates, issue taxonomy priority, trusted writes, or human review
+requirements. It is not proof generation and does not implement automatic
+repair.
+
+Audit Markdown remains compact by default. Pass
+`include_concept_summary=True` to `render_semantic_audit_markdown(...)`, or use
+the CLI option `--include-concept-summary`, to show the first few expected,
+actual, and missing concepts plus compact warning counts per case.
+
 ## Human Review Rule
 
 No validation verdict promotes a candidate to trusted status automatically.

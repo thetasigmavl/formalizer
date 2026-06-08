@@ -136,6 +136,17 @@ P3A closeout adds an offline audit CLI and runbook for reproducing curated
 semantic reliability reports without live retrieval. See
 `docs/p3a-semantic-reliability-runbook.md`.
 
+P3B adds concept/dependency diagnostics using a fixture concept graph. This is
+still offline validation metadata, not retrieval from a real Mathlib dependency
+graph. It maps normalized intent, Lean surface syntax, and the P3A offline
+`mathlib_context` tags into concepts such as finite sums, Nat/Int/Real/Rat
+domains, group/monoid/commutative-group structure, inverse, identity, and
+finite index ranges. The result appears in validation reports as
+`concept_diagnostics` and can be shown in audit Markdown with
+`--include-concept-summary`. It does not call Loogle, Lean, Lake, local
+Mathlib search, providers, network services, or env/key files, and it does not
+change validation thresholds, final verdicts, Lean gates, or trusted writes.
+
 ## Matching and Warnings
 
 The retriever can flag possible mismatches, but validation owns final judgment.

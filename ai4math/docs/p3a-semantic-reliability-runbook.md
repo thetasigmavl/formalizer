@@ -19,6 +19,7 @@ P3A includes:
 - curated number-theory and group-theory semantic audit fixtures
 - offline Mathlib context fixture resolver
 - context-aware diagnostics that cite resolved context tags
+- P3B offline concept/dependency diagnostics over fixture concept metadata
 - CLI report generation for JSON and Markdown audit artifacts
 
 ## Run The Audit
@@ -35,7 +36,8 @@ Write reports:
 .venv/bin/python -m app.validation.audit_cli \
   --json-output benchmarks/reports/p3a-semantic-audit.json \
   --markdown-output benchmarks/reports/p3a-semantic-audit.md \
-  --include-context-summary
+  --include-context-summary \
+  --include-concept-summary
 ```
 
 Include full per-case validation reports in JSON:
@@ -78,10 +80,19 @@ Important per-case fields:
   and warnings
 - `validation_report.mathlib_context`: offline fixture context for extracted
   Lean symbols
+- `validation_report.concept_diagnostics`: P3B metadata comparing expected
+  concepts from normalized intent with actual concepts from Lean/context,
+  including missing/extra concepts, stronger/weaker concepts, dependency
+  warnings, model mismatch warnings, notes, and a compact summary
 
 Use `--include-context-summary` for Markdown reports when reviewers need a
 compact view of resolved symbols such as `Finset.range`, `Group`,
 `CommGroup`, or unresolved symbols.
+
+Use `--include-concept-summary` for Markdown reports when reviewers need a
+compact view of expected, actual, and missing concepts plus dependency/model
+warning counts. This remains report metadata only and does not affect audit
+category calibration.
 
 ## Safety Boundary
 
@@ -106,6 +117,8 @@ results to exercise validation behavior offline.
 
 - `mathlib_context` is a small fixture resolver, not real Mathlib metadata.
 - `aria_scorer_v0` diagnostics are heuristic reviewer metadata, not a proof.
+- `concept_diagnostics` uses a fixture concept graph, not a real Mathlib
+  dependency graph.
 - Complex semantic equivalence still requires human review.
 - The toolchain is calibrated mainly on MVP number-theory and group-theory
   fixtures.
@@ -113,7 +126,7 @@ results to exercise validation behavior offline.
 
 ## Next Stage
 
-P3B should add concept/dependency diagnostics inspired by ARIA-style
-decomposition, while keeping the same theorem-statement-only and human-review
-boundaries. A future real local Mathlib metadata resolver is separate opt-in
-work and needs its own design, safety gates, offline tests, and rollback path.
+P3B now adds the offline concept/dependency diagnostics layer while keeping the
+same theorem-statement-only and human-review boundaries. A future real local
+Mathlib metadata or dependency resolver is separate opt-in work and needs its
+own design, safety gates, offline tests, and rollback path.

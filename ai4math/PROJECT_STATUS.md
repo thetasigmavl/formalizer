@@ -514,8 +514,17 @@
   metadata, context-aware diagnostics, and an offline CLI/runbook for JSON and
   Markdown audit reports. This remains metadata/report tooling only: it does
   not change production verdict thresholds, Lean hard gates, human-review
-  trusted writes, proof generation scope, or Lean runtime latency. P3B
-  concept/dependency graph diagnostics is the next implementation phase.
+  trusted writes, proof generation scope, or Lean runtime latency.
+- P3B concept/dependency diagnostics offline stage is complete. Validation
+  reports now include `concept_diagnostics`, built from a fixture concept
+  graph, normalized intent extraction, Lean/mathlib-context concept extraction,
+  and dependency/model mismatch diagnostics for MVP number-theory and
+  group-theory cases. Audit Markdown and the offline CLI can opt in to compact
+  concept summaries with `--include-concept-summary`. P3B remains
+  metadata/report-only: it does not change production verdict thresholds, Lean
+  hard gates, issue-taxonomy priority, human-review trusted writes, proof
+  generation scope, automatic repair, real Mathlib graph retrieval, or Lean
+  runtime latency.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -546,9 +555,11 @@
   resolver, broader semantic fixture coverage, and deeper context retrieval
   need separate design, safety gates, offline tests, and rollback. Current P3A
   closeout uses only fixture metadata and heuristic diagnostics.
-- P3B concept/dependency graph diagnostics inspired by ARIA-style decomposition.
-- P3C benchmark final semantic accuracy labels after grounded validation is in
-  place.
+- Future P3B extensions remain deferred: a real local Mathlib dependency graph
+  resolver, broader concept coverage, and any concept-guided repair loop need
+  separate design, safety gates, offline tests, and rollback.
+- P3C benchmark final semantic accuracy labels or P4 platformization can be
+  chosen next, depending on project priority.
 - Provider key rotation/load balancing and persistent/distributed provider rate
   limiting.
 - Offsite backups and restore drills beyond local 14-day VPS retention.
