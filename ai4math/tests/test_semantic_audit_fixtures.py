@@ -29,6 +29,57 @@ class SemanticAuditFixturesTests(unittest.TestCase):
         self.assertGreaterEqual(summary["category_counts"].get("ambiguous_original", 0), 2)
         self.assertIn("HIGH_CONFIDENCE", summary["verdict_counts"])
 
+    def test_curated_fixtures_expose_mathlib_context_metadata(self) -> None:
+        summary = run_semantic_validation_audit(curated_semantic_audit_cases())
+        by_id = {item["case_id"]: item for item in summary["per_case_results"]}
+
+        odd_sum = _mathlib_context(by_id["nt_correct_odd_sum"])
+        self.assertTrue({"Nat", "Finset.range", "Finset.sum", "Pow.pow"}.issubset(
+            _canonical_names(odd_sum)
+        ))
+
+        group_inverse = _mathlib_context(by_id["gt_group_to_commgroup_stronger"])
+        self.assertTrue({"CommGroup", "Inv.inv", "Mul.mul"}.issubset(
+            _canonical_names(group_inverse)
+        ))
+        comm_group = _resolved_item(group_inverse, "CommGroup")
+        self.assertIn("commutative_group", comm_group["semantic_tags"])
+
+        monoid_inverse = _mathlib_context(by_id["gt_monoid_inverse_wrong_model"])
+        monoid = _resolved_item(monoid_inverse, "Monoid")
+        self.assertIn("no_inverse", monoid["semantic_tags"])
+        self.assertNotIn("inverse", monoid["semantic_tags"])
+        self.assertIn("Monoid", _canonical_names(monoid_inverse))
+
+
+def _mathlib_context(case_result: dict[str, object]) -> dict[str, object]:
+    report = case_result.get("validation_report")
+    if isinstance(report, dict):
+        context = report.get("mathlib_context")
+        if isinstance(context, dict):
+            return context
+    raise AssertionError("missing mathlib_context")
+
+
+def _canonical_names(report: dict[str, object]) -> set[str]:
+    items = report.get("resolved_items")
+    if not isinstance(items, list):
+        return set()
+    return {
+        item["canonical_name"]
+        for item in items
+        if isinstance(item, dict) and isinstance(item.get("canonical_name"), str)
+    }
+
+
+def _resolved_item(report: dict[str, object], canonical_name: str) -> dict[str, object]:
+    items = report.get("resolved_items")
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict) and item.get("canonical_name") == canonical_name:
+                return item
+    raise AssertionError(f"missing resolved item {canonical_name}")
+
 
 if __name__ == "__main__":
     unittest.main()

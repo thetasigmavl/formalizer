@@ -189,12 +189,56 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
             "hidden_assumption_check",
             "roundtrip",
             "critic",
+            "retrieval_consistency",
+            "small_instance_tests",
             "detected_drifts",
+            "issue_taxonomy",
+            "primary_rejection_reason",
+            "review_summary",
             "warnings",
             "lean_check_result",
             "scoring",
+            "semantic_diagnostics",
+            "mathlib_context",
         ):
             self.assertIn(field, result.report)
+        self.assertIn("resolved_items", result.report["mathlib_context"])
+        self.assertIn("unresolved_symbols", result.report["mathlib_context"])
+
+    def test_mathlib_context_unresolved_symbols_do_not_change_verdict(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem unknown_statement (x : MysteryType) :
+    Custom.Namespace.foo x = x := by
+  sorry
+"""
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="context-only-unresolved",
+                original_problem="For every object x, foo x equals x.",
+                canonical_english="For every object x, foo x equals x.",
+                normalized_intent={
+                    "domain": "abstract",
+                    "variables": [{"name": "x", "type": "MysteryType", "role": "object"}],
+                    "assumptions": [],
+                    "claim": "foo x = x",
+                    "formal_choices": [],
+                },
+                lean_code=lean_code,
+                lean_check_result=passing_lean_result(lean_code),
+            )
+        )
+
+        self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertIn("MysteryType", result.report["mathlib_context"]["unresolved_symbols"])
+        self.assertIn(
+            "Custom.Namespace.foo",
+            result.report["mathlib_context"]["unresolved_symbols"],
+        )
+        self.assertIsNone(result.report["primary_rejection_reason"])
 
     def test_hidden_assumption_report_classifies_extra_assumption(self) -> None:
         lean_code = """\

@@ -190,6 +190,11 @@ class SemanticValidationAuditTests(unittest.TestCase):
         self.assertEqual(by_id["simple_pass"]["actual_verdict"], "HIGH_CONFIDENCE")
         self.assertIn("validation_report", by_id["simple_pass"])
         self.assertIn("semantic_diagnostics", by_id["simple_pass"]["validation_report"])
+        self.assertIn("mathlib_context", by_id["simple_pass"]["validation_report"])
+        self.assertIn(
+            "Finset.range",
+            _context_canonical_names(by_id["simple_pass"]["validation_report"]["mathlib_context"]),
+        )
         self.assertEqual(
             by_id["semantic_mismatch"]["primary_rejection_reason"]["category"],
             "wrong_conclusion",
@@ -267,6 +272,17 @@ class SemanticValidationAuditTests(unittest.TestCase):
         self.assertIn("expected_gap", failed_markdown)
         self.assertIn("Expected categories", failed_markdown)
         self.assertIn("Detected categories", failed_markdown)
+
+
+def _context_canonical_names(report: dict[str, object]) -> set[str]:
+    items = report.get("resolved_items")
+    if not isinstance(items, list):
+        return set()
+    return {
+        item["canonical_name"]
+        for item in items
+        if isinstance(item, dict) and isinstance(item.get("canonical_name"), str)
+    }
 
 
 if __name__ == "__main__":

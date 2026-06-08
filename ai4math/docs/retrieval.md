@@ -114,6 +114,15 @@ graph diagnostics are useful later as P3B, but broad multi-round repair loops
 should wait until Lean runtime is faster because each loop can multiply Lean
 checks.
 
+P3A.4 implements only the offline skeleton of this roadmap. Validation reports
+now include `mathlib_context` built by a fixture resolver over statically
+extracted Lean symbols. The fixture resolver is deterministic and does not call
+Loogle, Lean, Lake, local Mathlib search, network services, or providers. Its
+output is reviewer/debug metadata only: unresolved symbols do not fail
+validation, and resolved context does not change scores, verdict thresholds,
+Lean gates, or trusted writes. A real local Mathlib metadata resolver remains
+future opt-in work.
+
 ## Matching and Warnings
 
 The retriever can flag possible mismatches, but validation owns final judgment.

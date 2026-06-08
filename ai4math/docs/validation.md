@@ -324,6 +324,27 @@ Diagnostics issues use `source="diagnostics"` and remain warning/info metadata;
 hard gates, hidden-assumption failures, and critic FAIL issues keep higher
 priority for primary rejection reasons.
 
+### P3A.4 Offline Mathlib Context v0
+
+P3A.4 adds `mathlib_context` to validation reports as reviewer/debug metadata.
+It statically extracts Lean theorem-statement symbols and resolves a small
+fixture knowledge base for common Mathlib concepts: `Nat`, `Int`, `Real`,
+`Rat`, `Prop`, `Finset.range`, finite sums, `Group`, `CommGroup`, `Monoid`,
+`Semigroup`, equality, multiplication, powers, inverse notation, identity
+literal `1`, and basic order operators.
+
+This resolver is offline only. It does not call Lean, Lake, Loogle, Mathlib
+search, network services, providers, `/formalize`, or environment files. It is
+not a proof and does not replace the Lean hard gate. Unresolved symbols are
+reported for reviewer visibility, but they are not failures by themselves.
+
+The `mathlib_context` payload contains extracted symbols, resolved fixture
+items, unresolved symbols, warnings, resolver name/version, theorem name, and
+imports. It does not change `score_validation`, `normalized_score`, verdict
+thresholds, hard-gate semantics, human review requirements, or trusted
+database writes. Later P3A work may add an opt-in local Mathlib metadata
+resolver after the offline skeleton is stable.
+
 ## Human Review Rule
 
 No validation verdict promotes a candidate to trusted status automatically.

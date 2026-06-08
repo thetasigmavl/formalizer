@@ -115,3 +115,9 @@ legacy `detected_drifts`.
 
 Generated files under `benchmarks/reports/` are ignored by git. Keep fixture
 datasets checked in; do not commit generated reports.
+
+Validation reports may include P3A.4 `mathlib_context` metadata from the
+offline fixture resolver. The benchmark runner does not need to expand per-case
+reports with this context; semantic drift metrics still come from
+`issue_taxonomy` and legacy `detected_drifts`, and offline benchmark runs do
+not call live Mathlib, Lean, Loogle, network, or provider resolvers.
