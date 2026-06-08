@@ -132,6 +132,10 @@ and Nat/Int/Real/Rat domain mismatches. This does not add live retrieval and
 does not change validation thresholds, final verdicts, Lean gates, or trusted
 writes.
 
+P3A closeout adds an offline audit CLI and runbook for reproducing curated
+semantic reliability reports without live retrieval. See
+`docs/p3a-semantic-reliability-runbook.md`.
+
 ## Matching and Warnings
 
 The retriever can flag possible mismatches, but validation owns final judgment.

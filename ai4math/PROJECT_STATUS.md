@@ -507,12 +507,15 @@
   human/operator approval and rollback testing. Native warm Lean
   worker/service work remains a later option if narrow imports do not deliver
   enough latency improvement.
-- Recommended next implementation phase after P2C closeout is P3A:
-  Mathlib-grounded semantic validation / lightweight AriaScorer. P3A should
-  improve semantic validation quality by grounding generated theorem
-  statements in actual Mathlib declarations, definitions, types, and docs
-  before critic scoring. P3A does not generate proofs, does not add broad
-  multi-round repair loops, and does not automatically write trusted data.
+- P3A semantic reliability offline toolchain is complete. It includes the
+  normalized issue taxonomy, offline semantic audit harness, deterministic
+  `aria_scorer_v0` diagnostics, benchmark semantic labels, curated number
+  theory/group theory audit fixtures, offline Mathlib context fixture
+  metadata, context-aware diagnostics, and an offline CLI/runbook for JSON and
+  Markdown audit reports. This remains metadata/report tooling only: it does
+  not change production verdict thresholds, Lean hard gates, human-review
+  trusted writes, proof generation scope, or Lean runtime latency. P3B
+  concept/dependency graph diagnostics is the next implementation phase.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -539,15 +542,10 @@
   work across restarts, Redis/Postgres/Celery/RQ-style workers if needed,
   cross-process queue coordination, and richer queued/started/completed
   timestamps through a migration.
-- P3A Mathlib-grounded semantic validation / lightweight AriaScorer: extract
-  Lean/Mathlib terms from generated theorem statements, retrieve their actual
-  Mathlib definitions/types/docs, feed that grounded context into the semantic
-  critic, and detect hidden assumptions, type/term mismatches, parameter
-  mistakes, or misleading compile-pass statements. P3A may use ARIA-style
-  statement auto-formalization ideas from arXiv 2510.04520, but only for the
-  current theorem-statement + `by sorry` + validation/human-review route. It
-  does not add proof generation, broad multi-round repair loops, or automatic
-  trusted writes.
+- Future P3A extensions remain deferred: an opt-in real local Mathlib metadata
+  resolver, broader semantic fixture coverage, and deeper context retrieval
+  need separate design, safety gates, offline tests, and rollback. Current P3A
+  closeout uses only fixture metadata and heuristic diagnostics.
 - P3B concept/dependency graph diagnostics inspired by ARIA-style decomposition.
 - P3C benchmark final semantic accuracy labels after grounded validation is in
   place.

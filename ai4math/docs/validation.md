@@ -376,6 +376,27 @@ thresholds, hard-gate semantics, human review requirements, or trusted
 database writes. Later P3A work may add an opt-in local Mathlib metadata
 resolver after the offline skeleton is stable.
 
+### P3A Closeout Offline Audit CLI
+
+P3A closeout adds a handoff-ready offline CLI:
+
+```bash
+.venv/bin/python -m app.validation.audit_cli
+```
+
+By default it runs the curated semantic audit fixtures and prints a compact
+summary only. Optional `--json-output` and `--markdown-output` paths write
+reports. `--include-validation-report` includes full per-case validation
+payloads in JSON, `--include-context-summary` expands Markdown with compact
+Mathlib context summaries, and `--fail-on-audit-failure` exits nonzero if any
+curated fixture fails calibration.
+
+The CLI uses the existing offline audit harness with mock LLM responses and
+fake Lean results. It does not call live providers, `/formalize`, Lean, Lake,
+Mathlib search, Loogle, network services, or env/key files. It does not change
+production verdict thresholds, Lean gates, trusted writes, or human review
+requirements. See `docs/p3a-semantic-reliability-runbook.md`.
+
 ## Human Review Rule
 
 No validation verdict promotes a candidate to trusted status automatically.
