@@ -18,6 +18,7 @@ from app.retrieval.service import MAX_EXTERNAL_RETRIEVAL_TOP_K
 
 SUPPORTED_LLM_PROVIDERS = {"mock", "openai"}
 SUPPORTED_LEAN_CHECKER_BACKENDS = {"subprocess", "worker"}
+SUPPORTED_RATE_LIMIT_BACKENDS = {"memory", "redis"}
 
 
 class ConfigurationError(RuntimeError):
@@ -50,8 +51,11 @@ class AppSettings:
     require_api_key: bool = False
     product_api_keys: tuple[str, ...] = ()
     rate_limit_enabled: bool = False
+    rate_limit_backend: str = "memory"
     rate_limit_requests_per_minute: int = 30
     rate_limit_burst: int = 30
+    redis_url: str | None = None
+    rate_limit_key_prefix: str = "ai4math:rate-limit"
     async_formalize_enabled: bool = True
     formalize_max_concurrent: int = 1
     formalize_queue_max_size: int = 2
@@ -95,6 +99,39 @@ class AppSettings:
             raise ConfigurationError(
                 "AI4MATH_REQUIRE_API_KEY=true requires AI4MATH_API_KEYS to include "
                 "at least one product API key"
+            )
+        normalized_rate_limit_backend = self.rate_limit_backend.strip().lower()
+        if normalized_rate_limit_backend not in SUPPORTED_RATE_LIMIT_BACKENDS:
+            raise ConfigurationError(
+                "AI4MATH_RATE_LIMIT_BACKEND must be one of "
+                f"{sorted(SUPPORTED_RATE_LIMIT_BACKENDS)}, "
+                f"got {normalized_rate_limit_backend!r}"
+            )
+        object.__setattr__(
+            self,
+            "rate_limit_backend",
+            normalized_rate_limit_backend,
+        )
+        normalized_redis_url = _optional_str(self.redis_url)
+        object.__setattr__(self, "redis_url", normalized_redis_url)
+        normalized_rate_limit_key_prefix = _optional_str(self.rate_limit_key_prefix)
+        if normalized_rate_limit_key_prefix is None:
+            raise ConfigurationError(
+                "AI4MATH_RATE_LIMIT_KEY_PREFIX must not be empty"
+            )
+        normalized_rate_limit_key_prefix = normalized_rate_limit_key_prefix.rstrip(":")
+        if not normalized_rate_limit_key_prefix:
+            raise ConfigurationError(
+                "AI4MATH_RATE_LIMIT_KEY_PREFIX must not be empty"
+            )
+        object.__setattr__(
+            self,
+            "rate_limit_key_prefix",
+            normalized_rate_limit_key_prefix,
+        )
+        if normalized_rate_limit_backend == "redis" and normalized_redis_url is None:
+            raise ConfigurationError(
+                "AI4MATH_RATE_LIMIT_BACKEND=redis requires AI4MATH_REDIS_URL"
             )
         if self.formalize_max_concurrent < 1:
             raise ConfigurationError(
@@ -228,11 +265,22 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         "AI4MATH_RATE_LIMIT_ENABLED",
         default=False,
     )
+    rate_limit_backend = _choice_env(
+        env_map,
+        "AI4MATH_RATE_LIMIT_BACKEND",
+        default="memory",
+        choices=SUPPORTED_RATE_LIMIT_BACKENDS,
+    )
     rate_limit_requests_per_minute = _int_env(
         env_map,
         "AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE",
         default=30,
         minimum=1,
+    )
+    redis_url = _optional_str(env_map.get("AI4MATH_REDIS_URL"))
+    rate_limit_key_prefix = (
+        _optional_str(env_map.get("AI4MATH_RATE_LIMIT_KEY_PREFIX"))
+        or "ai4math:rate-limit"
     )
     rate_limit_burst = _int_env(
         env_map,
@@ -295,8 +343,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         require_api_key=require_api_key,
         product_api_keys=product_api_keys,
         rate_limit_enabled=rate_limit_enabled,
+        rate_limit_backend=rate_limit_backend,
         rate_limit_requests_per_minute=rate_limit_requests_per_minute,
         rate_limit_burst=rate_limit_burst,
+        redis_url=redis_url,
+        rate_limit_key_prefix=rate_limit_key_prefix,
         async_formalize_enabled=async_formalize_enabled,
         formalize_max_concurrent=formalize_max_concurrent,
         formalize_queue_max_size=formalize_queue_max_size,

@@ -121,7 +121,7 @@ result and is the frontend polling endpoint. Direct
 
 ```mermaid
 flowchart LR
-    POST["POST /formalize"] --> AUTH["Access control<br/>product key + rate limit"]
+    POST["POST /formalize"] --> AUTH["Access control<br/>product key + memory/Redis rate limit"]
     AUTH --> CREATE["Create task<br/>status=PENDING"]
     CREATE --> ENQ["formalize_queue_jobs<br/>state=QUEUED"]
     ENQ --> FAST["Return task_id quickly"]
@@ -142,10 +142,41 @@ LLM or Lean work starts.
 The source of truth for queued/running async work is now the database table
 `formalize_queue_jobs`. Startup workers can recover `QUEUED` jobs and reclaim
 `RUNNING` jobs only after their lease expires. Shutdown does not mark running
-jobs terminal; the lease is allowed to expire for recovery. Redis, distributed
-rate limiting, and robust multi-machine coordination are still future work, so
-the public deployment should continue with one application worker for this
-phase.
+jobs terminal; the lease is allowed to expire for recovery. Redis-backed queue
+workers, Celery/RQ-style distributed workers, and robust multi-machine queue
+coordination remain future work.
+
+## Rate Limit Boundary
+
+P4C keeps the existing access-control semantics and adds an optional
+Redis-backed request rate limiter. `AI4MATH_RATE_LIMIT_BACKEND=memory` remains
+the default local behavior. `AI4MATH_RATE_LIMIT_BACKEND=redis` shares token
+buckets across app processes through Redis for protected API requests only; it
+does not move the formalize queue to Redis and does not coordinate background
+workers.
+
+Protected endpoint order is:
+
+```text
+protected route check -> product API key auth -> rate limit -> route handler
+```
+
+Auth failures return `401` before consuming a rate-limit token. Over-limit
+requests return `429` with `Retry-After` when available. Redis backend errors
+fail closed with `503` and do not call the route handler. `/health` is not
+rate limited and should stay independent of Lean, queue, and Redis request
+state.
+
+Limiter identity remains digest-only:
+
+- controlled mode uses `api-key:<sha256(product key)>`
+- public mode uses `client:<sha256(request.client.host)>`
+
+The Redis key stores a digest of that identity under
+`AI4MATH_RATE_LIMIT_KEY_PREFIX`; Redis values are numeric token-bucket fields.
+Raw product keys, raw client hosts, and request bodies must not be written to
+Redis. `X-Forwarded-For` is not trusted by default; any reverse-proxy client IP
+semantics must be explicitly configured by the operator outside this layer.
 
 ## Boundary Rules
 

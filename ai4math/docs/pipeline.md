@@ -151,8 +151,9 @@ Implementation constraints for P4B:
   `REJECTED`; do not create trusted records from worker failures
 - shutdown must not mark running jobs terminal; if interrupted, a later worker
   recovers the job after its lease expires
-- Redis, distributed rate limiting, Celery/RQ/Dramatiq, and robust multi-node
-  coordination remain future work
+- Redis-backed formalize queues, Celery/RQ/Dramatiq workers, and robust
+  multi-node queue coordination remain future work. P4C adds Redis only for
+  request rate limiting.
 
 Recommended P4B configuration:
 

@@ -119,20 +119,21 @@ Included:
 - installed P1A host Nginx ingress abuse/cost guard for public `/formalize`
 - P4B database-backed async formalize queue v0 with max concurrency 1,
   bounded overflow rejection, queued-job recovery, and expired-lease reclaim
+- P4C optional Redis-backed request rate limiting in the application code,
+  with memory backend still the default for the current VPS runbook
 
 Deferred:
 
 - switching the public VPS from SQLite to PostgreSQL
 - P1B provider/backend resilience: better provider quota/error UX,
-  backend/provider error classification, and persistent/distributed rate
-  limiting
+  backend/provider error classification, and production Redis deployment
 - pgvector and embedding retrieval
 - proof generation
 - live Loogle enablement
 - offsite backups, alerts, and structured production observability
 - protected admin/operator review UI before exposing review actions publicly
-- Redis/distributed provider rate limiting and multi-machine queue
-  coordination
+- Redis-backed formalize queues, Celery/RQ-style distributed workers, and
+  multi-machine queue coordination
 
 P4B note: the repository now has an Alembic/PostgreSQL-ready migration
 foundation plus a durable DB-backed `/formalize` queue table. This runbook
@@ -259,6 +260,7 @@ AI4MATH_OPENAI_MODEL=gpt-5.5
 AI4MATH_REQUIRE_API_KEY=false
 AI4MATH_API_KEYS=
 AI4MATH_RATE_LIMIT_ENABLED=true
+AI4MATH_RATE_LIMIT_BACKEND=memory
 AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE=30
 AI4MATH_RATE_LIMIT_BURST=30
 AI4MATH_ASYNC_FORMALIZE_ENABLED=true
@@ -282,6 +284,21 @@ in the backend container environment. Browsers and API users never receive it.
 Public website mode uses `AI4MATH_REQUIRE_API_KEY=false` plus rate limiting.
 Users only enter math problems; the frontend does not read, store, or send
 `X-AI4Math-API-Key`.
+
+Future multi-worker deployments may switch request rate limiting to Redis:
+
+```dotenv
+AI4MATH_RATE_LIMIT_ENABLED=true
+AI4MATH_RATE_LIMIT_BACKEND=redis
+AI4MATH_REDIS_URL=redis://redis:6379/0
+AI4MATH_RATE_LIMIT_KEY_PREFIX=ai4math:rate-limit
+```
+
+The Redis URL is a placeholder shape only. Put real credentials only in
+deployment-managed secrets. This repository change does not update the current
+VPS, provision Redis, move `/formalize` jobs to Redis, or add distributed
+workers. If Redis rate limiting is enabled and Redis is unavailable, protected
+API endpoints fail closed with `503` instead of falling back to memory.
 
 For controlled/internal mode, set `AI4MATH_REQUIRE_API_KEY=true`, provide
 `AI4MATH_API_KEYS`, and build with `VITE_AI4MATH_PUBLIC_MODE=false`.
@@ -554,9 +571,9 @@ not reduce Lean runtime cost by itself, but it stops a single long
 formalization request from tying up the public HTTP request path and affecting
 `/health`. The database is now the source of truth for queued/running jobs:
 restart recovery handles `QUEUED` jobs immediately and `RUNNING` jobs after
-their lease expires. Run one uvicorn worker for this phase; Redis,
-distributed rate limiting, and robust multi-machine queue coordination are
-still deferred.
+their lease expires. P4C adds an optional Redis request-rate-limit backend, but
+Redis-backed queues, distributed workers, and robust multi-machine queue
+coordination are still deferred.
 
 ## Start Containers
 
@@ -887,6 +904,9 @@ P4B async queue behavior:
   quickly after enqueueing a task
 - keep rate limiting, request-body size limits, and queue-overflow handling on
   exact `/formalize`
+- application rate limiting defaults to `AI4MATH_RATE_LIMIT_BACKEND=memory`;
+  optional Redis request limiting is available for future deployments and
+  fails closed with `503` if Redis cannot make a decision
 - queue overflow returns a clear `503` before any LLM or Lean work starts
 - `/formalize/` remains the task polling/read path
 - `/health` must stay independent from queue depth and Lean runtime

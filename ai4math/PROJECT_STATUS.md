@@ -403,9 +403,23 @@
   exceptions as task `REJECTED` plus queue `FAILED`. Shutdown leaves in-flight
   jobs non-terminal so lease expiry can recover them. SQLite compatibility is
   covered by tests; PostgreSQL remains Alembic-ready but was not connected in
-  this phase. Redis, persistent distributed rate limiting, Celery/RQ-style
-  distributed workers, and robust multi-machine coordination are still not
+  this phase. Redis-backed formalize queues, Celery/RQ-style distributed
+  workers, and robust multi-machine queue coordination are still not
   implemented.
+- P4C Redis-backed distributed request rate limiting v0 is complete. The
+  default `AI4MATH_RATE_LIMIT_BACKEND=memory` behavior remains compatible with
+  the existing single-process limiter. `AI4MATH_RATE_LIMIT_BACKEND=redis`
+  requires `AI4MATH_REDIS_URL` and uses an atomic Redis Lua token bucket keyed
+  by `AI4MATH_RATE_LIMIT_KEY_PREFIX` plus a digest of the existing limiter
+  identity. Auth failures return `401` before token consumption; over-limit
+  requests return `429` with `Retry-After`; Redis backend failures fail closed
+  with `503` and do not call the downstream handler. Raw product keys, raw
+  client hosts, and request bodies are not stored in Redis. `/health` remains
+  outside the limiter. Tests use a fake Redis client; no real Redis service,
+  live `/formalize`, live provider, Loogle, Lean/Lake/Mathlib, commit, or push
+  was used. Redis-backed formalize queues, Celery/RQ-style distributed
+  workers, robust multi-machine worker coordination, and VPS Redis deployment
+  remain future work.
 
 ## Current
 
@@ -590,8 +604,8 @@
   non-live direct checker smoke/benchmark, and rollback tests before any
   production enablement.
 - Distributed async formalize coordination beyond P4B: Redis/Celery/RQ-style
-  workers if needed, cross-machine locking semantics, distributed provider
-  rate limiting, and richer operator observability.
+  workers if needed, cross-machine locking semantics, and richer operator
+  observability.
 - Future P3A extensions remain deferred: an opt-in real local Mathlib metadata
   resolver, broader semantic fixture coverage, and deeper context retrieval
   need separate design, safety gates, offline tests, and rollback. Current P3A
@@ -601,8 +615,7 @@
   separate design, safety gates, offline tests, and rollback.
 - Production PostgreSQL switch, pgvector setup, and live VPS DB migration
   remain deferred until an operator explicitly chooses that deployment path.
-- Provider key rotation/load balancing and persistent/distributed provider rate
-  limiting.
+- Provider key rotation/load balancing and richer provider-side resilience.
 - Offsite backups and restore drills beyond local 14-day VPS retention.
 - Alerts and structured production monitoring/observability.
 - Protected admin/operator access for `/review/` before exposing review
@@ -620,5 +633,4 @@
   `/health` monitor.
 - Frontend production hosting automation.
 - Official OpenAI endpoint smoke test.
-- OAuth/full user accounts, billing, and distributed Redis/gateway rate
-  limiting.
+- OAuth/full user accounts, billing, and gateway-level rate limiting.

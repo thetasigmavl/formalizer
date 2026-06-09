@@ -3,7 +3,7 @@
 Productization Phase A adds the minimum access-control and rate-limit layer
 needed before the AI4Math backend is exposed to real users. It protects the
 server-side LLM key and reduces accidental or abusive API cost, without adding
-accounts, billing, OAuth, Redis, or distributed rate limiting.
+accounts, billing, OAuth, Redis queues, or distributed formalize workers.
 
 ## Key Model
 
@@ -123,7 +123,7 @@ values.
 ## Rate Limiting
 
 `AI4MATH_RATE_LIMIT_ENABLED=true` enables a single-process in-memory token
-bucket limiter:
+bucket limiter by default:
 
 - If product API auth is enabled, the bucket identity is a SHA-256 digest of
   the product API key.
@@ -131,9 +131,42 @@ bucket limiter:
   the client host/IP.
 - Over-limit requests return `429` and include `Retry-After` when available.
 
-This limiter is an MVP safety guard only. It is not shared across Uvicorn
-workers, containers, or hosts. Multi-instance production deployments should put
-rate limiting at an API gateway, reverse proxy, or Redis-backed service.
+The backend is selected by:
+
+```bash
+export AI4MATH_RATE_LIMIT_BACKEND=memory
+```
+
+`memory` is the default and preserves local behavior. It is not shared across
+Uvicorn workers, containers, or hosts.
+
+P4C adds an optional Redis request-rate-limit backend for future multi-process
+deployments:
+
+```bash
+export AI4MATH_RATE_LIMIT_BACKEND=redis
+export AI4MATH_REDIS_URL=redis://redis:6379/0
+export AI4MATH_RATE_LIMIT_KEY_PREFIX=ai4math:rate-limit
+```
+
+The Redis URL above is a placeholder shape only. Store real Redis credentials
+only in deployment-managed secrets. If `AI4MATH_RATE_LIMIT_BACKEND=redis` is
+set, `AI4MATH_REDIS_URL` is required at startup. Redis backend failures fail
+closed: protected endpoints return `503` and the downstream handler is not
+called. The backend does not silently fall back to memory because that would
+weaken distributed production rate limiting.
+
+Redis keys are built from `AI4MATH_RATE_LIMIT_KEY_PREFIX` plus a digest of the
+already-digested limiter identity. Redis values are numeric token-bucket
+fields. Raw product API keys, raw client host/IP values, and request bodies
+must not be stored in Redis, logs, responses, validation reports, or database
+rows.
+
+Authentication failures return `401` before rate limiting and do not consume a
+token. `/health` is public and is not rate limited. The limiter does not trust
+`X-Forwarded-For` by default; if a deployment needs proxy-aware client
+addresses, configure the reverse proxy and ASGI server explicitly instead of
+letting arbitrary request headers select limiter identity.
 
 Public mode must keep rate limiting enabled. It should also have a reverse
 proxy or gateway level request-size and concurrency policy before broad
@@ -189,6 +222,6 @@ protect user-submitted problem text and reduce downgrade or injection risk.
   automation.
 - Keep `AI4MATH_LLM_PROVIDER=mock` for offline demos and tests.
 - Keep external retrieval disabled unless deliberately testing it.
-- Productization Phase A does not implement proof generation, OAuth, billing,
-  Redis/distributed rate limiting, durable/distributed formalize queues, or
-  live provider smoke tests.
+- Productization does not implement proof generation, OAuth, billing,
+  Redis formalize queues, Celery/RQ-style distributed workers, or live
+  provider smoke tests.

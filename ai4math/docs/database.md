@@ -270,8 +270,8 @@ It creates `formalize_queue_jobs` with `task_id` as the primary key and foreign
 key to `formalization_tasks.id`, plus indexes for `state`,
 `lease_expires_at`, `(state, lease_expires_at)`, and `(locked_by, task_id)`.
 The table is SQLite-compatible for local tests and PostgreSQL-ready for future
-deployment. Redis, distributed rate limiting, and multi-machine queue
-coordination are still deferred.
+deployment. Redis is now available only for P4C request rate limiting; Redis
+formalize queues and multi-machine queue coordination are still deferred.
 
 Application startup must not silently mutate a PostgreSQL schema with
 `Base.metadata.create_all()`. The `init_db(engine)` helper is reserved for

@@ -119,9 +119,17 @@ class FormalizeQueueService:
         async with self._lock:
             self._stopping = True
             self._wake_event.set()
-        tasks = list(self._worker_tasks)
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        tasks = set(self._worker_tasks)
+        while tasks:
+            done, tasks = await asyncio.wait(
+                tasks,
+                timeout=self.config.poll_seconds,
+            )
+            for task in done:
+                try:
+                    task.result()
+                except (asyncio.CancelledError, Exception):
+                    pass
         self._worker_tasks.clear()
         self._running_jobs = 0
         self._idle.set()
