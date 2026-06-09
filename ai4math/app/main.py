@@ -10,9 +10,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.access_control import AccessControlMiddleware
 from app.api.formalize import router as formalize_router
+from app.api.request_context import RequestContextMiddleware
 from app.api.review import router as review_router
 from app.core.config import AppSettings, load_settings
 from app.core.formalize_queue import FormalizeQueueConfig, FormalizeQueueService
+from app.core.observability import ObservabilityConfig, configure_observability
 from app.core.pipeline import FormalizationPipeline, create_default_pipeline
 
 
@@ -29,6 +31,13 @@ def create_app(
     settings: AppSettings | None = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
+    configure_observability(
+        ObservabilityConfig(
+            log_level=resolved_settings.log_level,
+            structured_logs=resolved_settings.structured_logs,
+            include_input_preview=resolved_settings.log_include_input_preview,
+        )
+    )
     pipeline_instance = pipeline or create_default_pipeline(resolved_settings)
     formalize_queue = (
         FormalizeQueueService(
@@ -66,9 +75,11 @@ def create_app(
         CORSMiddleware,
         allow_origins=list(LOCAL_DEV_CORS_ORIGINS),
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "X-AI4Math-API-Key"],
+        allow_headers=["Content-Type", "X-AI4Math-API-Key", "X-Request-ID"],
+        expose_headers=["X-Request-ID"],
         allow_credentials=False,
     )
+    app.add_middleware(RequestContextMiddleware)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

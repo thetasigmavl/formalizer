@@ -5,9 +5,16 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import time
 import uuid
 from typing import Any
 
+from app.core.observability import (
+    digest_identity,
+    log_event,
+    reset_request_id,
+    set_request_id,
+)
 from app.core.pipeline import FormalizationInput, FormalizationPipeline
 from app.core.status import TaskStatus
 
@@ -150,6 +157,7 @@ class FormalizeQueueService:
 
     async def _worker_loop(self, worker_index: int) -> None:
         worker_id = f"{self._service_id}-{worker_index}"
+        request_token = set_request_id(None)
         try:
             while True:
                 async with self._lock:
@@ -170,6 +178,17 @@ class FormalizeQueueService:
                 async with self._lock:
                     self._running_jobs += 1
                     self._idle.clear()
+                log_event(
+                    "formalize_queue_claimed",
+                    component="core.formalize_queue",
+                    task_id=str(job["task_id"]),
+                    status=str(job.get("state") or "RUNNING"),
+                    details={
+                        "attempt_count": job.get("attempt_count"),
+                        "lease_expires_at": job.get("lease_expires_at"),
+                        "worker_id_digest": digest_identity(worker_id),
+                    },
+                )
                 try:
                     await self._run_job(FormalizeQueueJob(task_id=str(job["task_id"])))
                 finally:
@@ -181,8 +200,11 @@ class FormalizeQueueService:
         except Exception:
             await self._mark_idle_if_drained()
             raise
+        finally:
+            reset_request_id(request_token)
 
     async def _run_job(self, job: FormalizeQueueJob) -> None:
+        started_at = time.monotonic()
         try:
             task = await self._run_in_executor(self.pipeline.get_task, job.task_id)
             if task is None:
@@ -192,6 +214,13 @@ class FormalizeQueueService:
             await self._run_in_executor(
                 self.pipeline.store.complete_formalize_queue_job,
                 job.task_id,
+            )
+            log_event(
+                "formalize_queue_completed",
+                component="core.formalize_queue",
+                task_id=job.task_id,
+                status="SUCCEEDED",
+                duration_ms=int((time.monotonic() - started_at) * 1000),
             )
         except Exception as exc:
             await self._mark_worker_failed(job, exc)
@@ -208,6 +237,17 @@ class FormalizeQueueService:
             "retryable": True,
             "error_type": "worker_error",
         }
+        log_event(
+            "formalize_queue_failed",
+            component="core.formalize_queue",
+            level="ERROR",
+            task_id=job.task_id,
+            stage=str(error_record["stage"]),
+            status="FAILED",
+            error_type=str(error_record["error_type"]),
+            retryable=bool(error_record["retryable"]),
+            details={"error_class": type(exc).__name__},
+        )
         try:
             await self._run_in_executor(
                 self.pipeline.mark_task_failed,

@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.core.formalize_queue import FormalizeQueueFullError, FormalizeQueueService
+from app.core.observability import input_preview, log_event
 from app.core.pipeline import FormalizationInput, FormalizationPipeline
 
 
@@ -40,8 +41,34 @@ async def formalize(request_body: FormalizeRequest, request: Request) -> dict[st
     queue = get_formalize_queue(request)
     if queue is not None:
         try:
-            return await queue.submit(formalization_input)
+            payload = await queue.submit(formalization_input)
+            details: dict[str, Any] = {
+                "queue_mode": "db",
+                "max_candidates": request_body.max_candidates,
+            }
+            preview = input_preview(request_body.problem)
+            if preview is not None:
+                details["problem_preview"] = preview
+            log_event(
+                "formalize_enqueued",
+                component="api.formalize",
+                task_id=str(payload.get("task_id")),
+                status=str(payload.get("status")),
+                details=details,
+            )
+            return payload
         except FormalizeQueueFullError as exc:
+            open_jobs = queue.pipeline.store.count_open_formalize_queue_jobs()
+            log_event(
+                "formalize_queue_full",
+                component="api.formalize",
+                status="503",
+                details={
+                    "queue_mode": "db",
+                    "open_jobs": open_jobs,
+                    "capacity": queue.open_job_capacity,
+                },
+            )
             raise HTTPException(
                 status_code=503,
                 detail="The formalization queue is full. Please try again later.",

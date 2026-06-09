@@ -173,6 +173,39 @@ proxy or gateway level request-size and concurrency policy before broad
 exposure, because each allowed `/formalize` request can spend LLM budget and
 run a long Lean check.
 
+## Logging And Redaction
+
+P4D adds request correlation and structured application logs for backend
+observability. Each request gets an `X-Request-ID` response header. Safe
+caller-supplied request ids are preserved; missing, overlong, or unsafe values
+are replaced. Request lifecycle logs include method, path without query
+string, status code, duration, and request id.
+
+Default deployment logging is JSON-line structured output suitable for
+stdout/container log collection:
+
+```bash
+export AI4MATH_LOG_LEVEL=INFO
+export AI4MATH_STRUCTURED_LOGS=true
+export AI4MATH_LOG_INCLUDE_INPUT_PREVIEW=false
+```
+
+The shared redaction helper removes or masks provider keys,
+`AI4MATH_API_KEYS`, `X-AI4Math-API-Key`, `Authorization`, cookies, Redis URL
+passwords, and obvious token/key/password/secret fields before structured
+details are emitted. Raw product keys must not appear in Redis keys or values,
+logs, responses, validation reports, or database rows.
+
+Full user problems, canonical English, prompts, provider responses, and Lean
+code are not logged by default. If an operator explicitly sets
+`AI4MATH_LOG_INCLUDE_INPUT_PREVIEW=true`, only a short redacted preview is
+allowed. This option is for controlled troubleshooting; it should stay off for
+normal product traffic.
+
+P4D does not add a public admin/debug endpoint, alerts, offsite backups,
+metrics dashboards, tracing backends, PostgreSQL production migration, Redis
+VPS deployment, Redis formalize queues, or distributed workers.
+
 ## Reverse Proxy And HTTPS
 
 For a public VPS, bind the Compose backend and frontend ports to localhost:

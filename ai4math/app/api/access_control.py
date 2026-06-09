@@ -17,6 +17,7 @@ from app.api.rate_limit import (
     create_rate_limiter,
 )
 from app.core.config import AppSettings
+from app.core.observability import digest_identity, log_event
 
 
 API_KEY_HEADER = "X-AI4Math-API-Key"
@@ -55,6 +56,13 @@ class AccessControlMiddleware(BaseHTTPMiddleware):
             try:
                 limiter = self._get_rate_limiter()
             except Exception:
+                log_event(
+                    "rate_limit_backend_unavailable",
+                    component="api.access_control",
+                    level="ERROR",
+                    status="503",
+                    details={"backend": self.settings.rate_limit_backend},
+                )
                 return _rate_limit_unavailable_response()
             identity = _rate_limit_identity(
                 request,
@@ -64,8 +72,28 @@ class AccessControlMiddleware(BaseHTTPMiddleware):
             try:
                 decision = await limiter.check(identity)
             except RateLimitBackendUnavailable:
+                log_event(
+                    "rate_limit_backend_unavailable",
+                    component="api.access_control",
+                    level="ERROR",
+                    status="503",
+                    details={
+                        "backend": self.settings.rate_limit_backend,
+                        "identity_digest": digest_identity(identity),
+                    },
+                )
                 return _rate_limit_unavailable_response()
             if not decision.allowed:
+                log_event(
+                    "rate_limit_blocked",
+                    component="api.access_control",
+                    status="429",
+                    details={
+                        "backend": self.settings.rate_limit_backend,
+                        "identity_digest": digest_identity(identity),
+                        "retry_after_seconds": decision.retry_after_seconds,
+                    },
+                )
                 headers = {}
                 if decision.retry_after_seconds is not None:
                     headers["Retry-After"] = str(decision.retry_after_seconds)

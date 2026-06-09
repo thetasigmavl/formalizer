@@ -19,6 +19,7 @@ from app.retrieval.service import MAX_EXTERNAL_RETRIEVAL_TOP_K
 SUPPORTED_LLM_PROVIDERS = {"mock", "openai"}
 SUPPORTED_LEAN_CHECKER_BACKENDS = {"subprocess", "worker"}
 SUPPORTED_RATE_LIMIT_BACKENDS = {"memory", "redis"}
+SUPPORTED_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 
 class ConfigurationError(RuntimeError):
@@ -61,6 +62,9 @@ class AppSettings:
     formalize_queue_max_size: int = 2
     formalize_queue_lease_seconds: float = 1200.0
     formalize_queue_poll_seconds: float = 1.0
+    log_level: str = "INFO"
+    structured_logs: bool = True
+    log_include_input_preview: bool = False
 
     def __post_init__(self) -> None:
         normalized_keys = _normalize_api_keys(self.product_api_keys)
@@ -149,6 +153,13 @@ class AppSettings:
             raise ConfigurationError(
                 "AI4MATH_FORMALIZE_QUEUE_POLL_SECONDS must be positive"
             )
+        normalized_log_level = self.log_level.strip().upper()
+        if normalized_log_level not in SUPPORTED_LOG_LEVELS:
+            raise ConfigurationError(
+                "AI4MATH_LOG_LEVEL must be one of "
+                f"{sorted(SUPPORTED_LOG_LEVELS)}, got {normalized_log_level!r}"
+            )
+        object.__setattr__(self, "log_level", normalized_log_level)
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
@@ -317,6 +328,17 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         default=1.0,
         minimum=0.001,
     )
+    log_level = _log_level_env(env_map)
+    structured_logs = _bool_env(
+        env_map,
+        "AI4MATH_STRUCTURED_LOGS",
+        default=True,
+    )
+    log_include_input_preview = _bool_env(
+        env_map,
+        "AI4MATH_LOG_INCLUDE_INPUT_PREVIEW",
+        default=False,
+    )
 
     return AppSettings(
         llm_provider=llm_provider,
@@ -353,6 +375,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         formalize_queue_max_size=formalize_queue_max_size,
         formalize_queue_lease_seconds=formalize_queue_lease_seconds,
         formalize_queue_poll_seconds=formalize_queue_poll_seconds,
+        log_level=log_level,
+        structured_logs=structured_logs,
+        log_include_input_preview=log_include_input_preview,
     )
 
 
@@ -480,5 +505,19 @@ def _choice_env(
     if normalized not in choices:
         raise ConfigurationError(
             f"{name} must be one of {sorted(choices)}, got {normalized!r}"
+        )
+    return normalized
+
+
+def _log_level_env(env: Mapping[str, str]) -> str:
+    raw_value = env.get("AI4MATH_LOG_LEVEL")
+    if raw_value is None or not raw_value.strip():
+        return "INFO"
+
+    normalized = raw_value.strip().upper()
+    if normalized not in SUPPORTED_LOG_LEVELS:
+        raise ConfigurationError(
+            "AI4MATH_LOG_LEVEL must be one of "
+            f"{sorted(SUPPORTED_LOG_LEVELS)}, got {normalized!r}"
         )
     return normalized

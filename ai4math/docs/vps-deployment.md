@@ -121,6 +121,8 @@ Included:
   bounded overflow rejection, queued-job recovery, and expired-lease reclaim
 - P4C optional Redis-backed request rate limiting in the application code,
   with memory backend still the default for the current VPS runbook
+- P4D structured application logging, request correlation, error taxonomy
+  fields, and redaction helpers in the application code
 
 Deferred:
 
@@ -130,7 +132,8 @@ Deferred:
 - pgvector and embedding retrieval
 - proof generation
 - live Loogle enablement
-- offsite backups, alerts, and structured production observability
+- offsite backups, alerts, metrics dashboards, tracing backends, and
+  production log aggregation rollout
 - protected admin/operator review UI before exposing review actions publicly
 - Redis-backed formalize queues, Celery/RQ-style distributed workers, and
   multi-machine queue coordination
@@ -268,6 +271,10 @@ AI4MATH_FORMALIZE_MAX_CONCURRENT=1
 AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2
 AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS=1200
 AI4MATH_FORMALIZE_QUEUE_POLL_SECONDS=1.0
+
+AI4MATH_LOG_LEVEL=INFO
+AI4MATH_STRUCTURED_LOGS=true
+AI4MATH_LOG_INCLUDE_INPUT_PREVIEW=false
 
 AI4MATH_DATABASE_URL=sqlite:////data/ai4math.db
 AI4MATH_LEAN_PROJECT_DIR=/lean-project
@@ -676,6 +683,17 @@ docker compose --env-file .env.production -f docker-compose.example.yml logs -f 
 Logs must not contain full provider keys or product keys. If a key leaks,
 rotate it immediately.
 
+P4D backend logs are structured by default. Each application log entry is one
+JSON object suitable for Docker stdout/container log collection. Request logs
+include `X-Request-ID`, method, path without query string, status code, and
+duration. Queue, rate-limit, and pipeline logs include task/candidate ids and
+error taxonomy fields where available.
+
+Keep `AI4MATH_LOG_INCLUDE_INPUT_PREVIEW=false` for normal product traffic. If
+it is enabled for controlled troubleshooting, only a short redacted preview is
+logged. Full submitted problems, canonical English, prompts, provider
+responses, and Lean code should not be logged.
+
 ## Restart Or Update
 
 ```bash
@@ -815,9 +833,13 @@ ls /etc/logrotate.d/nginx
 sudo logrotate -d /etc/logrotate.d/nginx
 ```
 
+Application logs redact provider keys, product keys, authorization headers,
+cookies, Redis URL passwords, and obvious token/key/password/secret fields.
 Logs must not contain full provider keys or product keys. If a key leaks,
-rotate it immediately. See `docs/ops-runbook.md` for the longer operational
-checklist.
+rotate it immediately. Docker log limits are only retention controls; they are
+not a substitute for secret rotation, offsite backup, alerting, metrics
+dashboards, or a tracing backend. See `docs/ops-runbook.md` for the longer
+operational checklist.
 
 ## HTTPS And Reverse Proxy
 
@@ -917,6 +939,9 @@ P4B async queue behavior:
   local/VPS MVP files still use the compatibility initialization path
 - Lean `TIMEOUT`, `SYNTAX_ERROR`, and other checker failures remain failed
   hard gates, and human review remains the only trusted write path
+- P4D structured logs add request ids and redacted queue/rate-limit/pipeline
+  lifecycle events; they do not add public admin/debug endpoints, alerts,
+  metrics dashboards, tracing backends, or a new VPS deployment step
 
 ## Security Checklist
 

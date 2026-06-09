@@ -420,6 +420,20 @@
   was used. Redis-backed formalize queues, Celery/RQ-style distributed
   workers, robust multi-machine worker coordination, and VPS Redis deployment
   remain future work.
+- P4D structured logging / observability v0 is complete. The backend now has
+  JSON-line structured logs through the standard `ai4math` Python logger,
+  configurable `AI4MATH_LOG_LEVEL`, `AI4MATH_STRUCTURED_LOGS`, and
+  `AI4MATH_LOG_INCLUDE_INPUT_PREVIEW`, request correlation through
+  `X-Request-ID`, and redacted request, enqueue, durable queue, rate-limit,
+  and pipeline lifecycle events. Redaction covers provider keys, product API
+  keys, authorization headers, cookies, Redis URL passwords, and obvious
+  token/key/password/secret fields; full user problems, canonical English,
+  prompts, provider responses, and Lean code are not logged by default. P4D
+  did not add public admin/debug endpoints, alerts, offsite backups, metrics
+  dashboards, tracing backends, PostgreSQL/Redis production migration, Redis
+  formalize queues, distributed workers, proof generation, or any change to
+  Lean hard gates, verdict thresholds, score validation, or trusted-write
+  semantics.
 
 ## Current
 
@@ -480,7 +494,9 @@
   setup; `TIMEOUT` remains a failed Lean hard gate.
 - Product deployment safety is documented in
   `docs/product-deployment-safety.md`. Deployment-managed secret provisioning
-  and production hardening remain deferred.
+  and production hardening remain deferred. P4D adds structured logs and
+  request ids in application code; production log aggregation, alerts,
+  metrics dashboards, and tracing backends remain future operations work.
 - Frontend local development uses the backend API directly at
   `http://127.0.0.1:8000` by default. Public mode hides product API key input;
   controlled/internal mode uses user-entered AI4Math product keys, never
@@ -617,7 +633,8 @@
   remain deferred until an operator explicitly chooses that deployment path.
 - Provider key rotation/load balancing and richer provider-side resilience.
 - Offsite backups and restore drills beyond local 14-day VPS retention.
-- Alerts and structured production monitoring/observability.
+- Alerts, metrics dashboards, tracing backends, and production log aggregation
+  beyond P4D structured application logs.
 - Protected admin/operator access for `/review/` before exposing review
   actions in public website mode.
 - Authentication UX, task list, and trusted DB browser beyond the Phase 1
@@ -629,8 +646,9 @@
 - Live Loogle external search smoke test.
 - Local Mathlib search.
 - Larger benchmark dataset beyond the checked-in smoke JSONL files.
-- Structured logging and production observability beyond the MVP local
-  `/health` monitor.
+- Production observability beyond P4D structured application logs, including
+  alert routing, dashboarding, tracing backend integration, and operational
+  log shipping/retention rollout.
 - Frontend production hosting automation.
 - Official OpenAI endpoint smoke test.
 - OAuth/full user accounts, billing, and gateway-level rate limiting.

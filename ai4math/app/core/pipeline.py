@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from app.core.config import AppSettings, load_settings
 from app.core.llm_factory import create_llm_client
+from app.core.observability import log_event
 from app.core.status import TaskStatus
 from app.db.repositories import (
     InMemoryFormalizationRepository,
@@ -759,6 +760,7 @@ class FormalizationPipeline:
             task.set_status(TaskStatus.CANONICALIZED)
             task.timings = timing.snapshot()
             self._persist_task(task)
+            _log_pipeline_stage(task, "canonicalize", task.timings)
 
             with timing.stage("normalize"):
                 normalized = self.llm_client.normalize(
@@ -773,11 +775,13 @@ class FormalizationPipeline:
             self.store.save_normalized_intent(task.task_id, task.normalized_intent)
             task.timings = timing.snapshot()
             self._persist_task(task)
+            _log_pipeline_stage(task, "normalize", task.timings)
 
             with timing.stage("retrieval"):
                 self.retrieve_context(task, persist=False)
             task.timings = timing.snapshot()
             self._persist_task(task)
+            _log_pipeline_stage(task, "retrieval", task.timings)
 
             with timing.stage("formalize"):
                 formalized = self.llm_client.formalize(
@@ -808,6 +812,7 @@ class FormalizationPipeline:
             task.set_status(TaskStatus.GENERATED)
             task.timings = timing.snapshot()
             self._persist_task(task)
+            _log_pipeline_stage(task, "formalize", task.timings)
         except LLMProviderCallError as exc:
             error_info = getattr(exc, "error_info", None)
             provider_error_info = (
@@ -833,6 +838,21 @@ class FormalizationPipeline:
             task.timings = timing.snapshot()
             task.add_missing_timing_stages()
             self._persist_task(task)
+            _log_pipeline_error(
+                task,
+                stage="llm",
+                error_type=(
+                    provider_error_info.error_type
+                    if provider_error_info is not None
+                    else "provider_unknown_error"
+                ),
+                retryable=(
+                    provider_error_info.retryable
+                    if provider_error_info is not None
+                    else True
+                ),
+                details=_provider_error_details(exc, provider_error_info),
+            )
             return task
         except LLMResponseError as exc:
             error_info = getattr(exc, "error_info", None)
@@ -859,17 +879,39 @@ class FormalizationPipeline:
             task.timings = timing.snapshot()
             task.add_missing_timing_stages()
             self._persist_task(task)
+            _log_pipeline_error(
+                task,
+                stage="llm",
+                error_type=(
+                    provider_error_info.error_type
+                    if provider_error_info is not None
+                    else "provider_bad_response"
+                ),
+                retryable=(
+                    provider_error_info.retryable
+                    if provider_error_info is not None
+                    else False
+                ),
+                details=_provider_error_details(exc, provider_error_info),
+            )
             return task
 
         with timing.stage("lean_check"):
             self.check_lean_candidates(task, persist=False)
         task.timings = timing.snapshot()
         self._persist_task(task)
+        _log_pipeline_stage(
+            task,
+            "lean_check",
+            task.timings,
+            status="failed" if _any_lean_failed(task.candidates) else task.status.value,
+        )
 
         with timing.stage("validation"):
             self.validate_candidates(task, persist=False)
         task.timings = timing.snapshot()
         self._persist_task(task)
+        _log_pipeline_stage(task, "validation", task.timings)
 
         with timing.stage("persistence") as final_stage:
             self.rank_candidates(task, persist=False)
@@ -877,6 +919,7 @@ class FormalizationPipeline:
             timing.finish()
             task.timings = timing.snapshot()
             self._persist_task(task)
+        _log_pipeline_stage(task, "persistence", task.timings)
         return task
 
     def get_task(self, task_id: str) -> FormalizationTask | None:
@@ -971,6 +1014,31 @@ class FormalizationPipeline:
                 candidate.lean_check_result = _lean_result_to_dict(result)
             except Exception as exc:
                 candidate.lean_check_result = _exception_lean_result(exc)
+                _log_pipeline_error(
+                    task,
+                    stage="lean_check",
+                    error_type="lean_checker_exception",
+                    retryable=False,
+                    details={
+                        "candidate_id": candidate.candidate_id,
+                        "error_class": type(exc).__name__,
+                    },
+                )
+            if candidate.lean_check_result and not candidate.lean_check_result.get("passed"):
+                _log_pipeline_error(
+                    task,
+                    stage="lean_check",
+                    error_type=str(candidate.lean_check_result.get("status") or "lean_failed"),
+                    retryable=(
+                        candidate.lean_check_result.get("status")
+                        == LeanCheckStatus.TIMEOUT.value
+                    ),
+                    details={
+                        "candidate_id": candidate.candidate_id,
+                        "passed": candidate.lean_check_result.get("passed"),
+                        "returncode": candidate.lean_check_result.get("returncode"),
+                    },
+                )
 
         task.set_status(TaskStatus.LEAN_CHECKED)
         if persist:
@@ -998,6 +1066,16 @@ class FormalizationPipeline:
                     details={
                         "candidate_id": candidate.candidate_id,
                         "error": str(exc),
+                    },
+                )
+                _log_pipeline_error(
+                    task,
+                    stage="validation",
+                    error_type="validation_exception",
+                    retryable=False,
+                    details={
+                        "candidate_id": candidate.candidate_id,
+                        "error_class": type(exc).__name__,
                     },
                 )
 
@@ -1084,6 +1162,62 @@ class FormalizationPipeline:
                 "timings": task.timings,
             },
         )
+
+
+def _log_pipeline_stage(
+    task: FormalizationTask,
+    stage: str,
+    timings: Mapping[str, Any] | None,
+    *,
+    status: str | None = None,
+) -> None:
+    log_event(
+        "pipeline_stage_completed",
+        component="core.pipeline",
+        task_id=task.task_id,
+        stage=stage,
+        status=status or task.status.value,
+        duration_ms=_stage_duration_ms(timings, stage),
+    )
+
+
+def _log_pipeline_error(
+    task: FormalizationTask,
+    *,
+    stage: str,
+    error_type: str,
+    retryable: bool,
+    details: Mapping[str, Any] | None = None,
+) -> None:
+    log_event(
+        "pipeline_stage_failed",
+        component="core.pipeline",
+        level="ERROR",
+        task_id=task.task_id,
+        stage=stage,
+        status=task.status.value,
+        error_type=error_type,
+        retryable=retryable,
+        duration_ms=_stage_duration_ms(task.timings, stage),
+        details=details,
+    )
+
+
+def _stage_duration_ms(
+    timings: Mapping[str, Any] | None,
+    stage: str,
+) -> float | int | None:
+    if not isinstance(timings, Mapping):
+        return None
+    stages = timings.get("stages")
+    if not isinstance(stages, list):
+        return None
+    for item in reversed(stages):
+        if isinstance(item, Mapping) and item.get("name") == stage:
+            duration_ms = item.get("duration_ms")
+            if isinstance(duration_ms, (int, float)):
+                return duration_ms
+    return None
 
 
 def create_default_pipeline(settings: AppSettings | None = None) -> FormalizationPipeline:

@@ -178,6 +178,44 @@ Raw product keys, raw client hosts, and request bodies must not be written to
 Redis. `X-Forwarded-For` is not trusted by default; any reverse-proxy client IP
 semantics must be explicitly configured by the operator outside this layer.
 
+## Observability Boundary
+
+P4D adds structured application logs without changing API response schemas,
+task state transitions, Lean gates, verdict thresholds, or trusted-write
+rules. Logs are emitted through the standard Python logging package under the
+`ai4math` logger. By default `AI4MATH_STRUCTURED_LOGS=true` writes one JSON
+object per line to stdout/stderr-friendly handlers; `AI4MATH_LOG_LEVEL`
+defaults to `INFO`.
+
+Each request receives an `X-Request-ID`. A safe caller-supplied value is
+preserved; missing, overlong, or unsafe values are replaced. The same id is
+returned in the response header and attached to request, enqueue, queue,
+rate-limit, and pipeline events when available. Request logs record method,
+path without query string, status code, and duration.
+
+Structured event fields are intentionally narrow:
+
+- request lifecycle: `request_started`, `request_completed`, `request_failed`
+- `/formalize` queue entry and overflow: task id, queue mode, capacity/open job
+  counts when already available
+- durable queue worker lifecycle: claim, complete, fail, attempt count, lease
+  expiry, and a digest of the worker id
+- rate-limit decisions: blocked `429` and Redis/backend-unavailable `503`,
+  backend name, and digest-only limiter identity
+- pipeline stages: canonicalize, normalize, retrieval, formalize, lean check,
+  validation, and persistence completion; provider, Lean, and validation
+  failures include `stage`, `error_type`, and `retryable`
+
+The logging redaction boundary is shared. Raw `OPENAI_API_KEY`,
+`AI4MATH_API_KEYS`, `X-AI4Math-API-Key`, `Authorization`, cookies, Redis
+passwords, and obvious token/key/password/secret fields are redacted before
+they enter structured details. Full user problems, canonical English, prompts,
+provider responses, and Lean code are not logged by default. If
+`AI4MATH_LOG_INCLUDE_INPUT_PREVIEW=true`, only a short redacted preview is
+allowed. P4D does not add public admin/debug endpoints, alerts, a metrics
+dashboard, a tracing backend, offsite backups, PostgreSQL VPS migration, Redis
+VPS deployment, or distributed formalize workers.
+
 ## Boundary Rules
 
 The dependency direction should be:
