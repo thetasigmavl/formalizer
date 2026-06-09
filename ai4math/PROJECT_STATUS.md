@@ -525,6 +525,20 @@
   hard gates, issue-taxonomy priority, human-review trusted writes, proof
   generation scope, automatic repair, real Mathlib graph retrieval, or Lean
   runtime latency.
+- P3C semantic reliability benchmark/regression gate is complete. The
+  benchmark runner now derives benchmark-only `actual_semantic_label` values
+  from existing validation artifacts, reports semantic label match/false
+  accept/false reject/unknown counts plus expected/actual label counts and a
+  confusion matrix, and supports an explicit offline
+  `--fail-on-semantic-regression` gate. The calibrated
+  `benchmarks/datasets/semantic_reliability_smoke.jsonl` dataset covers
+  correct, wrong-domain, wrong-conclusion, stronger-statement,
+  missing-assumption, off-by-one, ambiguous-original, hard-gate-failure, and
+  group/monoid wrong-object-model cases. This did not update the VPS, did not
+  run live `/formalize`, did not call live providers or Loogle, did not run
+  real Lean/Lake/Mathlib, did not change production verdict thresholds,
+  `score_validation`, Lean hard gates, human-review trusted writes, concept
+  diagnostics defaults, proof generation scope, or repair-loop behavior.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -558,8 +572,7 @@
 - Future P3B extensions remain deferred: a real local Mathlib dependency graph
   resolver, broader concept coverage, and any concept-guided repair loop need
   separate design, safety gates, offline tests, and rollback.
-- P3C benchmark final semantic accuracy labels or P4 platformization can be
-  chosen next, depending on project priority.
+- P4 platformization can be chosen next, depending on project priority.
 - Provider key rotation/load balancing and persistent/distributed provider rate
   limiting.
 - Offsite backups and restore drills beyond local 14-day VPS retention.

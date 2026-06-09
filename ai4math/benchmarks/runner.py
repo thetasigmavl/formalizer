@@ -28,6 +28,35 @@ from app.retrieval.service import RetrievalService, RetrievalServiceSettings
 JsonDict = dict[str, Any]
 DEFAULT_REPORT_DIR = Path("benchmarks/reports")
 BenchmarkPipelineFactory = Callable[["RunnerConfig"], FormalizationPipeline]
+MOCK_FIXTURE_MARKER = "P3C fixture:"
+SEMANTICALLY_CORRECT_LABEL = "semantically_correct"
+SEMANTIC_MISMATCH_LABEL = "semantic_mismatch"
+AMBIGUOUS_OR_UNDERSPECIFIED_LABEL = "ambiguous_or_underspecified"
+HARD_GATE_FAILURE_LABEL = "hard_gate_failure"
+UNKNOWN_SEMANTIC_LABEL = "unknown"
+SEMANTIC_MISMATCH_CATEGORIES = {
+    "wrong_conclusion",
+    "wrong_domain",
+    "wrong_object_model",
+    "off_by_one",
+    "stronger_statement",
+    "missing_assumption",
+    "extra_assumption",
+}
+SEMANTIC_HARD_GATE_CATEGORIES = {
+    "lean_typecheck",
+    "statement_shape",
+    "auto_implicit",
+    "proof_placeholder",
+    "hard_gate_failure",
+}
+ALLOWED_SEMANTIC_LABELS = {
+    SEMANTICALLY_CORRECT_LABEL,
+    SEMANTIC_MISMATCH_LABEL,
+    AMBIGUOUS_OR_UNDERSPECIFIED_LABEL,
+    HARD_GATE_FAILURE_LABEL,
+    UNKNOWN_SEMANTIC_LABEL,
+}
 
 
 class BenchmarkDatasetError(ValueError):
@@ -76,9 +105,8 @@ class BenchmarkCase:
                 "expected_lean_contains",
                 line_number=line_number,
             ),
-            expected_semantic_label=_optional_string(
+            expected_semantic_label=_optional_semantic_label(
                 data,
-                "expected_semantic_label",
                 line_number=line_number,
             ),
             expected_drift_categories=_optional_str_list(
@@ -107,6 +135,7 @@ class RunnerConfig:
     limit: int | None = None
     mock: bool = True
     max_candidates: int = 1
+    fail_on_semantic_regression: bool = False
 
     def to_report_dict(self) -> JsonDict:
         return {
@@ -121,6 +150,7 @@ class RunnerConfig:
             "database": "in_memory" if self.mock else "configured",
             "output_path": self.output_path,
             "markdown_output_path": self.markdown_output_path,
+            "fail_on_semantic_regression": self.fail_on_semantic_regression,
         }
 
 
@@ -183,6 +213,21 @@ def create_pipeline_for_config(config: RunnerConfig) -> FormalizationPipeline:
 
 
 def fake_lean_checker(lean_code: str) -> LeanCheckResult:
+    if "p3c_hard_gate_failure" in lean_code:
+        return LeanCheckResult(
+            status=LeanCheckStatus.SYNTAX_ERROR,
+            passed=False,
+            stdout="",
+            stderr="error: synthetic P3C hard gate fixture",
+            command=("fake", "lake", "env", "lean", "Candidate.lean"),
+            timeout_seconds=0.0,
+            returncode=1,
+            elapsed_seconds=0.0,
+            project_dir="/fake/lean/project",
+            candidate_path="Candidate.lean",
+            sanitized_code=lean_code,
+            message=LeanCheckStatus.SYNTAX_ERROR.value,
+        )
     return LeanCheckResult(
         status=LeanCheckStatus.PASS_WITH_SORRY,
         passed=True,
@@ -227,6 +272,20 @@ def compute_metrics(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
         for result in per_case_results
         if result.get("expected_semantic_label")
     ]
+    semantic_label_match_count = sum(
+        1 for result in semantic_label_cases if _semantic_label_matches(result)
+    )
+    semantic_false_accept_count = sum(
+        1 for result in semantic_label_cases if _semantic_false_accept(result)
+    )
+    semantic_false_reject_count = sum(
+        1 for result in semantic_label_cases if _semantic_false_reject(result)
+    )
+    semantic_unknown_count = sum(
+        1
+        for result in semantic_label_cases
+        if _semantic_result_label(result) == UNKNOWN_SEMANTIC_LABEL
+    )
     expected_category_cases = [
         result
         for result in per_case_results
@@ -279,6 +338,23 @@ def compute_metrics(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
             len(expected_applicable),
         ),
         "semantic_label_total": len(semantic_label_cases),
+        "semantic_label_match_count": semantic_label_match_count,
+        "semantic_label_match_rate": _rate(
+            semantic_label_match_count,
+            len(semantic_label_cases),
+        ),
+        "semantic_false_accept_count": semantic_false_accept_count,
+        "semantic_false_reject_count": semantic_false_reject_count,
+        "semantic_unknown_count": semantic_unknown_count,
+        "semantic_expected_label_counts": _semantic_expected_label_counts(
+            semantic_label_cases
+        ),
+        "semantic_actual_label_counts": _semantic_actual_label_counts(
+            semantic_label_cases
+        ),
+        "semantic_confusion_matrix": _semantic_confusion_matrix(
+            semantic_label_cases
+        ),
         "semantic_expected_category_total": semantic_expected_category_total,
         "semantic_expected_category_match_count": semantic_expected_category_match_count,
         "semantic_expected_category_match_rate": _rate(
@@ -317,6 +393,10 @@ def write_markdown_summary(report: Mapping[str, Any], output_path: str | Path) -
         f"- Lean pass rate: `{metrics.get('lean_pass_rate')}`",
         f"- Average validation score: `{metrics.get('average_validation_score')}`",
         f"- Expected contains pass rate: `{metrics.get('expected_contains_pass_rate')}`",
+        f"- Semantic label match rate: `{metrics.get('semantic_label_match_rate')}`",
+        f"- Semantic false accepts: `{metrics.get('semantic_false_accept_count')}`",
+        f"- Semantic false rejects: `{metrics.get('semantic_false_reject_count')}`",
+        f"- Semantic unknown labels: `{metrics.get('semantic_unknown_count')}`",
         f"- Verdict counts: `{json.dumps(metrics.get('validation_verdict_counts') or {}, sort_keys=True)}`",
         f"- Error categories: `{json.dumps(metrics.get('error_category_counts') or {}, sort_keys=True)}`",
         "",
@@ -345,6 +425,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         limit=args.limit,
         mock=args.mock,
         max_candidates=args.max_candidates,
+        fail_on_semantic_regression=args.fail_on_semantic_regression,
     )
 
     try:
@@ -354,6 +435,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.markdown_output:
             write_markdown_summary(report, args.markdown_output)
+        if args.fail_on_semantic_regression:
+            gate_reasons = semantic_regression_gate_reasons(report.get("metrics") or {})
+            if gate_reasons:
+                print(
+                    "semantic regression gate failed: "
+                    + "; ".join(gate_reasons),
+                    file=sys.stderr,
+                )
+                return 1
     except BenchmarkDatasetError as exc:
         print(f"benchmark dataset error: {exc}", file=sys.stderr)
         return 2
@@ -414,6 +504,12 @@ def _run_case(
             "validation_score": None,
             "validation_verdict": None,
             "expected_semantic_label": case.expected_semantic_label,
+            "actual_semantic_label": UNKNOWN_SEMANTIC_LABEL,
+            "semantic_label_match": (
+                case.expected_semantic_label == UNKNOWN_SEMANTIC_LABEL
+                if case.expected_semantic_label is not None
+                else None
+            ),
             "expected_drift_categories": list(case.expected_drift_categories),
             "expected_validation_verdict": case.expected_validation_verdict,
             "actual_drift_categories": [],
@@ -446,6 +542,12 @@ def _case_result(case: BenchmarkCase, task: FormalizationTask) -> JsonDict:
     warnings = list(expected_check["warnings"])
     validation_report = dict(task.validation_report or {})
     actual_drift_categories = _actual_drift_categories(validation_report)
+    lean_check_status = lean_result.get("classification") or lean_result.get("status")
+    actual_semantic_label = derive_actual_semantic_label(
+        validation_report,
+        validation_verdict=task.validation_verdict,
+        lean_check_status=lean_check_status,
+    )
 
     return {
         "id": case.id,
@@ -462,11 +564,17 @@ def _case_result(case: BenchmarkCase, task: FormalizationTask) -> JsonDict:
         "best_theorem_name": (
             best_candidate.theorem_name if best_candidate is not None else None
         ),
-        "lean_check_status": lean_result.get("classification") or lean_result.get("status"),
+        "lean_check_status": lean_check_status,
         "lean_check_passed": bool(lean_result.get("passed")),
         "validation_score": task.validation_score,
         "validation_verdict": task.validation_verdict,
         "expected_semantic_label": case.expected_semantic_label,
+        "actual_semantic_label": actual_semantic_label,
+        "semantic_label_match": (
+            case.expected_semantic_label == actual_semantic_label
+            if case.expected_semantic_label is not None
+            else None
+        ),
         "expected_drift_categories": list(case.expected_drift_categories),
         "expected_validation_verdict": case.expected_validation_verdict,
         "actual_drift_categories": actual_drift_categories,
@@ -561,6 +669,24 @@ def _optional_string(
     return value
 
 
+def _optional_semantic_label(
+    data: Mapping[str, Any],
+    *,
+    line_number: int,
+) -> str | None:
+    label = _optional_string(
+        data,
+        "expected_semantic_label",
+        line_number=line_number,
+    )
+    if label is None or label in ALLOWED_SEMANTIC_LABELS:
+        return label
+    allowed = ", ".join(sorted(ALLOWED_SEMANTIC_LABELS))
+    raise BenchmarkDatasetError(
+        f"Line {line_number}: expected_semantic_label must be one of: {allowed}"
+    )
+
+
 def _actual_drift_categories(validation_report: Mapping[str, Any]) -> list[str]:
     categories: list[str] = []
     for field_name in ("issue_taxonomy", "detected_drifts"):
@@ -574,6 +700,133 @@ def _actual_drift_categories(validation_report: Mapping[str, Any]) -> list[str]:
             if isinstance(category, str) and category not in categories:
                 categories.append(category)
     return categories
+
+
+def derive_actual_semantic_label(
+    validation_report: Mapping[str, Any] | None,
+    *,
+    validation_verdict: str | None,
+    lean_check_status: str | None,
+) -> str:
+    """Derive a benchmark-only semantic label from validation artifacts."""
+
+    report = validation_report if isinstance(validation_report, Mapping) else {}
+    if _is_hard_gate_failure(report, lean_check_status):
+        return HARD_GATE_FAILURE_LABEL
+
+    categories = set(_actual_drift_categories(report))
+    if "ambiguous_original" in categories:
+        return AMBIGUOUS_OR_UNDERSPECIFIED_LABEL
+    if categories.intersection(SEMANTIC_MISMATCH_CATEGORIES):
+        return SEMANTIC_MISMATCH_LABEL
+    if validation_verdict == "HIGH_CONFIDENCE":
+        return SEMANTICALLY_CORRECT_LABEL
+    return UNKNOWN_SEMANTIC_LABEL
+
+
+def semantic_regression_gate_reasons(metrics: Mapping[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    false_accepts = int(metrics.get("semantic_false_accept_count") or 0)
+    if false_accepts > 0:
+        reasons.append(f"semantic_false_accept_count={false_accepts}")
+    unknowns = int(metrics.get("semantic_unknown_count") or 0)
+    if unknowns > 0:
+        reasons.append(f"semantic_unknown_count={unknowns}")
+    label_total = int(metrics.get("semantic_label_total") or 0)
+    match_rate = metrics.get("semantic_label_match_rate")
+    if label_total > 0 and (match_rate is None or float(match_rate) < 1.0):
+        reasons.append(f"semantic_label_match_rate={match_rate}")
+    return reasons
+
+
+def _is_hard_gate_failure(
+    validation_report: Mapping[str, Any],
+    lean_check_status: str | None,
+) -> bool:
+    resolved_lean_status = lean_check_status or _report_lean_check_status(validation_report)
+    if resolved_lean_status and resolved_lean_status != LeanCheckStatus.PASS_WITH_SORRY.value:
+        return True
+
+    hard_gates = validation_report.get("hard_gates")
+    if isinstance(hard_gates, Mapping):
+        if hard_gates.get("passed") is False:
+            return True
+        if hard_gates.get("lean_typecheck_passed") is False:
+            return True
+        issues = hard_gates.get("issues")
+        if isinstance(issues, list) and issues:
+            return True
+
+    categories = set(_actual_drift_categories(validation_report))
+    return bool(categories.intersection(SEMANTIC_HARD_GATE_CATEGORIES))
+
+
+def _report_lean_check_status(validation_report: Mapping[str, Any]) -> str | None:
+    lean_check_result = validation_report.get("lean_check_result")
+    if not isinstance(lean_check_result, Mapping):
+        return None
+    status = lean_check_result.get("classification") or lean_check_result.get("status")
+    return str(status) if isinstance(status, str) and status else None
+
+
+def _semantic_label_matches(result: Mapping[str, Any]) -> bool:
+    if result.get("semantic_label_match") is not None:
+        return bool(result.get("semantic_label_match"))
+    expected = result.get("expected_semantic_label")
+    return bool(expected) and expected == _semantic_result_label(result)
+
+
+def _semantic_false_accept(result: Mapping[str, Any]) -> bool:
+    expected = result.get("expected_semantic_label")
+    if not expected or expected == SEMANTICALLY_CORRECT_LABEL:
+        return False
+    return (
+        _semantic_result_label(result) == SEMANTICALLY_CORRECT_LABEL
+        or result.get("validation_verdict") == "HIGH_CONFIDENCE"
+    )
+
+
+def _semantic_false_reject(result: Mapping[str, Any]) -> bool:
+    expected = result.get("expected_semantic_label")
+    if expected != SEMANTICALLY_CORRECT_LABEL:
+        return False
+    return (
+        _semantic_result_label(result) != SEMANTICALLY_CORRECT_LABEL
+        or result.get("validation_verdict") != "HIGH_CONFIDENCE"
+    )
+
+
+def _semantic_result_label(result: Mapping[str, Any]) -> str:
+    label = result.get("actual_semantic_label")
+    return str(label) if isinstance(label, str) and label else UNKNOWN_SEMANTIC_LABEL
+
+
+def _semantic_expected_label_counts(results: Sequence[Mapping[str, Any]]) -> JsonDict:
+    counts = Counter(
+        str(result.get("expected_semantic_label"))
+        for result in results
+        if result.get("expected_semantic_label")
+    )
+    return dict(sorted(counts.items()))
+
+
+def _semantic_actual_label_counts(results: Sequence[Mapping[str, Any]]) -> JsonDict:
+    counts = Counter(_semantic_result_label(result) for result in results)
+    return dict(sorted(counts.items()))
+
+
+def _semantic_confusion_matrix(results: Sequence[Mapping[str, Any]]) -> JsonDict:
+    matrix: dict[str, Counter[str]] = {}
+    for result in results:
+        expected = result.get("expected_semantic_label")
+        if not expected:
+            continue
+        expected_label = str(expected)
+        matrix.setdefault(expected_label, Counter())[_semantic_result_label(result)] += 1
+    return {
+        expected: dict(sorted(actual_counts.items()))
+        for expected, actual_counts in sorted(matrix.items())
+    }
 
 
 def _semantic_category_match_count(result: Mapping[str, Any]) -> int:
@@ -602,15 +855,27 @@ def _canonicalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
     input_data = _prompt_input_json(prompt)
     problem = str(input_data.get("problem") or "")
     language_hint = str(input_data.get("language_hint") or "").strip()
-    is_group = _looks_like_group(problem)
+    fixture = _mock_fixture_id(problem)
+    is_group = _looks_like_group(problem) or fixture in {
+        "group_correct",
+        "stronger_statement",
+        "wrong_object_model",
+    }
     return {
         "language": language_hint or ("zh" if _contains_cjk(problem) else "en"),
         "canonical_english": (
-            "In any group, the identity element multiplied by any element equals that element."
-            if is_group
-            else "For every natural number n, the sum of the first n odd numbers is n squared."
+            _fixture_canonical_english(fixture)
+            or (
+                "In any group, the identity element multiplied by any element equals that element."
+                if is_group
+                else "For every natural number n, the sum of the first n odd numbers is n squared."
+            )
         ),
-        "ambiguities": [],
+        "ambiguities": (
+            ["The original statement is ambiguous or under-specified."]
+            if fixture == "ambiguous_original"
+            else []
+        ),
         "confidence": 0.93,
     }
 
@@ -619,28 +884,42 @@ def _normalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
     input_data = _prompt_input_json(prompt)
     canonical_english = str(input_data.get("canonical_english") or "")
     domain_hint = str(input_data.get("domain_hint") or "").strip()
+    fixture = _mock_fixture_id(canonical_english)
     is_group = domain_hint == "group_theory" or _looks_like_group(canonical_english)
     if is_group:
+        claim = "1 * a = a"
+        assumptions = ["G is a group"]
+        ambiguities: list[str] = []
+        if fixture in {"stronger_statement", "wrong_object_model"}:
+            claim = "a * a⁻¹ = 1"
+        if fixture == "ambiguous_original":
+            ambiguities = ["Left identity versus right identity is not explicit."]
         return {
             "domain": "group_theory",
             "variables": [
                 {"name": "G", "type": "Type*", "role": "group"},
                 {"name": "a", "type": "G", "role": "element"},
             ],
-            "assumptions": ["G is a group"],
-            "claim": "1 * a = a",
+            "assumptions": assumptions,
+            "claim": claim,
             "formal_choices": [
                 "Use a type G with a Group typeclass",
                 "Use 1 for the identity element",
                 "Use multiplication notation",
             ],
-            "ambiguities": [],
+            "ambiguities": ambiguities,
             "confidence": 0.9,
         }
+    assumptions = ["0 < n"] if fixture == "missing_assumption" else []
+    ambiguities = (
+        ["Indexing convention for first n odd numbers is implicit."]
+        if fixture == "ambiguous_original"
+        else []
+    )
     return {
         "domain": "number_theory",
         "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
-        "assumptions": [],
+        "assumptions": assumptions,
         "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
         "formal_choices": [
             "Use Nat for n",
@@ -648,15 +927,20 @@ def _normalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
             "Use Finset.range n",
             "The kth odd number is 2*k + 1",
         ],
-        "ambiguities": [],
+        "ambiguities": ambiguities,
         "confidence": 0.91,
     }
 
 
 def _formalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
     input_data = _prompt_input_json(prompt)
+    original_problem = str(input_data.get("original_problem") or "")
+    canonical_english = str(input_data.get("canonical_english") or "")
+    fixture = _mock_fixture_id(original_problem) or _mock_fixture_id(canonical_english)
     normalized = input_data.get("normalized_intent") or {}
     domain = normalized.get("domain") if isinstance(normalized, Mapping) else None
+    if fixture is not None:
+        return {"candidates": [_fixture_candidate(fixture, domain)]}
     if domain == "group_theory":
         lean_code = (
             "import Mathlib\n\n"
@@ -698,9 +982,226 @@ def _formalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
     return {"candidates": [candidate]}
 
 
+def _fixture_candidate(fixture: str, domain: str | None) -> JsonDict:
+    if domain == "group_theory":
+        if fixture == "stronger_statement":
+            return _candidate(
+                theorem_name="p3c_stronger_statement",
+                lean_code=(
+                    "import Mathlib\n\n"
+                    "set_option autoImplicit false\n\n"
+                    "theorem p3c_stronger_statement {G : Type*} [CommGroup G] (a : G) :\n"
+                    "    a * a⁻¹ = 1 := by\n"
+                    "  sorry"
+                ),
+                notes=["P3C fixture uses CommGroup to trigger stronger_statement."],
+                possible_issues=[fixture],
+            )
+        if fixture == "wrong_object_model":
+            return _candidate(
+                theorem_name="p3c_wrong_object_model",
+                lean_code=(
+                    "import Mathlib\n\n"
+                    "set_option autoImplicit false\n\n"
+                    "theorem p3c_wrong_object_model {G : Type*} [Monoid G] (a : G) :\n"
+                    "    a = a := by\n"
+                    "  sorry"
+                ),
+                notes=["P3C fixture uses Monoid for an inverse claim."],
+                possible_issues=[fixture],
+            )
+        return _candidate(
+            theorem_name="group_theory_identity_mul",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem group_theory_identity_mul {G : Type*} [Group G] (a : G) :\n"
+                "    1 * a = a := by\n"
+                "  sorry"
+            ),
+            notes=[
+                "The group identity is represented by 1.",
+                "The statement uses the Group typeclass from Mathlib.",
+            ],
+        )
+
+    if fixture == "wrong_domain":
+        return _candidate(
+            theorem_name="p3c_wrong_domain",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3c_wrong_domain (n : Int) :\n"
+                "    n = n := by\n"
+                "  sorry"
+            ),
+            notes=["P3C fixture uses Int for a Nat intent."],
+            possible_issues=[fixture],
+        )
+    if fixture == "off_by_one":
+        return _candidate(
+            theorem_name="p3c_off_by_one",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3c_off_by_one (n : Nat) :\n"
+                "    (Finset.range (n + 1)).sum (fun k => 2 * k + 1) = n ^ 2 := by\n"
+                "  sorry"
+            ),
+            notes=["P3C fixture uses Finset.range (n + 1)."],
+            possible_issues=[fixture],
+        )
+    if fixture == "wrong_conclusion":
+        return _candidate(
+            theorem_name="p3c_wrong_conclusion",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3c_wrong_conclusion (n : Nat) :\n"
+                "    (Finset.range n).sum (fun k => 2 * k + 1) = n := by\n"
+                "  sorry"
+            ),
+            notes=["P3C fixture changes the conclusion from n squared to n."],
+            possible_issues=[fixture],
+        )
+    if fixture == "hard_gate_failure":
+        return _candidate(
+            theorem_name="p3c_hard_gate_failure",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3c_hard_gate_failure (n : Nat) :\n"
+                "    n = n := by\n"
+                "  sorry"
+            ),
+            notes=["P3C fixture makes the fake checker return SYNTAX_ERROR."],
+            possible_issues=[fixture],
+        )
+    if fixture == "missing_assumption":
+        return _candidate(
+            theorem_name="p3c_missing_assumption",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3c_missing_assumption (n : Nat) :\n"
+                "    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by\n"
+                "  sorry"
+            ),
+            notes=["P3C fixture omits the normalized positivity assumption."],
+            possible_issues=[fixture],
+        )
+    if fixture == "ambiguous_original":
+        return _candidate(
+            theorem_name="p3c_ambiguous_original",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3c_ambiguous_original (n : Nat) :\n"
+                "    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by\n"
+                "  sorry"
+            ),
+            notes=["P3C fixture keeps a plausible Lean statement for ambiguous original wording."],
+            possible_issues=[fixture],
+        )
+    return _candidate(
+        theorem_name="number_theory_sum_first_n_odd_numbers",
+        lean_code=(
+            "import Mathlib\n\n"
+            "set_option autoImplicit false\n\n"
+            "theorem number_theory_sum_first_n_odd_numbers (n : Nat) :\n"
+            "    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by\n"
+            "  sorry"
+        ),
+        notes=[
+            "Finset.range n represents k = 0,...,n-1.",
+            "The kth odd number is represented as 2 * k + 1.",
+        ],
+    )
+
+
+def _candidate(
+    *,
+    theorem_name: str,
+    lean_code: str,
+    notes: list[str],
+    possible_issues: list[str] | None = None,
+) -> JsonDict:
+    return {
+        "theorem_name": theorem_name,
+        "lean_code": lean_code,
+        "imports": ["Mathlib"],
+        "formalization_notes": notes,
+        "possible_issues": list(possible_issues or []),
+        "confidence": 0.7 if possible_issues else 0.86,
+    }
+
+
 def _backtranslator_response(_prompt_name: str, prompt: str) -> JsonDict:
     input_data = _prompt_input_json(prompt)
     lean_code = str(input_data.get("lean_code") or "")
+    if "p3c_wrong_domain" in lean_code:
+        return {
+            "natural_language": "For every integer n, n equals itself.",
+            "variables": ["n : Int"],
+            "assumptions": [],
+            "claim": "n = n",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3c_off_by_one" in lean_code:
+        return {
+            "natural_language": "For every natural number n, the sum through n equals n squared.",
+            "variables": ["n : Nat"],
+            "assumptions": [],
+            "claim": "The summation uses one extra term.",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3c_wrong_conclusion" in lean_code:
+        return {
+            "natural_language": "For every natural number n, the sum equals n.",
+            "variables": ["n : Nat"],
+            "assumptions": [],
+            "claim": "The sum equals n.",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3c_missing_assumption" in lean_code:
+        return {
+            "natural_language": "For every natural number n, the sum equals n squared.",
+            "variables": ["n : Nat"],
+            "assumptions": [],
+            "claim": "The first n odd numbers sum to n squared.",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3c_ambiguous_original" in lean_code:
+        return {
+            "natural_language": "For every natural number n, the first n odd numbers sum to n squared.",
+            "variables": ["n : Nat"],
+            "assumptions": [],
+            "claim": "The first n odd numbers sum to n squared.",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3c_stronger_statement" in lean_code:
+        return {
+            "natural_language": "In every commutative group, a times its inverse is one.",
+            "variables": ["G : Type*", "a : G"],
+            "assumptions": ["CommGroup G"],
+            "claim": "a times its inverse is one.",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3c_wrong_object_model" in lean_code:
+        return {
+            "natural_language": "In every monoid, a equals itself.",
+            "variables": ["G : Type*", "a : G"],
+            "assumptions": ["Monoid G"],
+            "claim": "a = a",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
     if "group_theory_identity_mul" in lean_code:
         return {
             "natural_language": (
@@ -724,7 +1225,36 @@ def _backtranslator_response(_prompt_name: str, prompt: str) -> JsonDict:
     }
 
 
-def _critic_response(_prompt_name: str, _prompt: str) -> JsonDict:
+def _critic_response(_prompt_name: str, prompt: str) -> JsonDict:
+    input_data = _prompt_input_json(prompt)
+    lean_code = str(input_data.get("lean_code") or "")
+    for marker, issue in {
+        "p3c_wrong_domain": "wrong domain: Nat intent is represented over Int",
+        "p3c_wrong_conclusion": "wrong conclusion: the sum equals n instead of n squared",
+        "p3c_stronger_statement": "stronger statement: uses CommGroup for a Group intent",
+        "p3c_wrong_object_model": "wrong object model: inverse claim is modeled with Monoid",
+    }.items():
+        if marker in lean_code:
+            return {
+                "label": "FAIL",
+                "score": 0.2,
+                "issues": [issue],
+                "reasoning": issue,
+                "confidence": 0.86,
+            }
+    for marker, issue in {
+        "p3c_off_by_one": "off by one indexing: Finset.range (n + 1) is used",
+        "p3c_missing_assumption": "missing assumption: 0 < n is absent from Lean",
+        "p3c_ambiguous_original": "ambiguous original: indexing convention is under-specified",
+    }.items():
+        if marker in lean_code:
+            return {
+                "label": "UNCERTAIN",
+                "score": 0.45,
+                "issues": [issue],
+                "reasoning": issue,
+                "confidence": 0.75,
+            }
     return {
         "label": "PASS",
         "score": 0.9,
@@ -752,6 +1282,48 @@ def _looks_like_group(text: str) -> bool:
 
 def _contains_cjk(text: str) -> bool:
     return any("\u4e00" <= char <= "\u9fff" for char in text)
+
+
+def _mock_fixture_id(text: str) -> str | None:
+    if MOCK_FIXTURE_MARKER not in text:
+        return None
+    lowered = text.lower()
+    for fixture_id in (
+        "wrong_domain",
+        "wrong_conclusion",
+        "stronger_statement",
+        "missing_assumption",
+        "off_by_one",
+        "ambiguous_original",
+        "hard_gate_failure",
+        "wrong_object_model",
+        "group_correct",
+        "number_correct",
+    ):
+        if fixture_id in lowered:
+            return fixture_id
+    return None
+
+
+def _fixture_canonical_english(fixture: str | None) -> str | None:
+    if fixture == "group_correct":
+        return (
+            f"{MOCK_FIXTURE_MARKER} group_correct. "
+            "In any group, the identity element multiplied by any element equals that element."
+        )
+    if fixture in {"stronger_statement", "wrong_object_model"}:
+        return (
+            f"{MOCK_FIXTURE_MARKER} {fixture}. "
+            "In a group, every element times its inverse is the identity."
+        )
+    if fixture == "ambiguous_original":
+        return f"{MOCK_FIXTURE_MARKER} ambiguous_original. The first n odd numbers sum to n squared."
+    if fixture:
+        return (
+            f"{MOCK_FIXTURE_MARKER} {fixture}. "
+            "For every natural number n, the sum of the first n odd numbers is n squared."
+        )
+    return None
 
 
 def _rate(numerator: int, denominator: int) -> float | None:
@@ -811,6 +1383,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         dest="mock",
         action="store_false",
         help="Use the configured real pipeline. This may call external services or real Lean depending on env config.",
+    )
+    parser.add_argument(
+        "--fail-on-semantic-regression",
+        action="store_true",
+        help=(
+            "Exit nonzero when labeled semantic benchmark cases have false "
+            "accepts, unknown actual labels, or imperfect label match rate."
+        ),
     )
     return parser
 

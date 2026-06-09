@@ -438,6 +438,43 @@ Audit Markdown remains compact by default. Pass
 the CLI option `--include-concept-summary`, to show the first few expected,
 actual, and missing concepts plus compact warning counts per case.
 
+## P3C Semantic Reliability Benchmark Gate
+
+P3C turns the existing P3A/P3B diagnostic reports into an offline semantic
+reliability benchmark and regression gate. Benchmark cases may define
+`expected_semantic_label` with one of:
+
+```text
+semantically_correct
+semantic_mismatch
+ambiguous_or_underspecified
+hard_gate_failure
+unknown
+```
+
+The benchmark runner derives `actual_semantic_label` only from existing
+validation artifacts: Lean status, `hard_gates`, `issue_taxonomy`,
+`detected_drifts`, and final validation verdict. Non-`PASS_WITH_SORRY` Lean
+status or explicit hard-gate failures become `hard_gate_failure`;
+`ambiguous_original` becomes `ambiguous_or_underspecified`; semantic drift
+categories such as `wrong_domain`, `wrong_conclusion`,
+`wrong_object_model`, `off_by_one`, `stronger_statement`,
+`missing_assumption`, and `extra_assumption` become `semantic_mismatch`; a
+clean `HIGH_CONFIDENCE` result becomes `semantically_correct`; otherwise the
+label is `unknown`.
+
+The runner reports semantic label totals, match counts/rates, false accepts,
+false rejects, unknown counts, expected/actual label counts, and a confusion
+matrix. `--fail-on-semantic-regression` is an explicit opt-in offline gate:
+it fails if any labeled case has a semantic false accept, any unknown actual
+label, or a match rate below `1.0`.
+
+P3C does not change production `score_validation`, verdict thresholds, Lean
+hard-gate behavior, issue-taxonomy priority, concept diagnostics defaults,
+human-review requirements, or trusted writes. It does not call live providers,
+`/formalize`, Lean, Lake, Mathlib search, Loogle, network services, or
+environment/key files when run with the default mock benchmark settings.
+
 ## Human Review Rule
 
 No validation verdict promotes a candidate to trusted status automatically.
