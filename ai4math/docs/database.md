@@ -18,6 +18,7 @@ erDiagram
     LEAN_CANDIDATES ||--o{ VALIDATION_RUNS : validates
     LEAN_CANDIDATES ||--o| ACCEPTED_FORMALIZATIONS : accepted_as
     FORMALIZATION_TASKS ||--o{ HUMAN_REVIEWS : reviewed_by
+    FORMALIZATION_TASKS ||--o| FORMALIZE_QUEUE_JOBS : queued_as
 
     FORMALIZATION_TASKS {
         uuid id
@@ -97,6 +98,19 @@ erDiagram
         timestamp accepted_at
         text notes
     }
+
+    FORMALIZE_QUEUE_JOBS {
+        uuid task_id
+        text state
+        int attempt_count
+        text locked_by
+        timestamp lease_expires_at
+        jsonb last_error
+        timestamp created_at
+        timestamp updated_at
+        timestamp started_at
+        timestamp finished_at
+    }
 ```
 
 ## Table Contracts
@@ -114,6 +128,33 @@ Required fields:
 - `domain`
 - `status`
 - timestamps
+
+### formalize_queue_jobs
+
+One durable async `/formalize` queue job per task. `task_id` is both the
+primary key and a foreign key to `formalization_tasks.id`, so enqueue is
+idempotent and duplicate jobs cannot be created for the same task.
+
+Valid lifecycle states:
+
+```text
+QUEUED
+RUNNING
+SUCCEEDED
+FAILED
+```
+
+Workers claim the oldest `QUEUED` job or a `RUNNING` job whose
+`lease_expires_at` has passed. Claiming sets `state=RUNNING`, increments
+`attempt_count`, writes `locked_by`, refreshes `lease_expires_at`, sets
+`started_at` if needed, and updates the task status to `RUNNING`. Successful
+pipeline completion sets `state=SUCCEEDED`, clears the lease, and sets
+`finished_at`. Worker exceptions use the existing task failure semantics
+(`REJECTED` with a structured worker error) and set the queue job to `FAILED`
+with `last_error`.
+
+Shutdown does not mark a `RUNNING` job terminal. If a process exits while work
+is in flight, a later worker may reclaim it after the lease expires.
 
 ### normalized_intents
 
@@ -216,6 +257,21 @@ identifiers are still `String(36)` UUID strings, and JSON columns use
 SQLAlchemy `JSON` so SQLite migration smoke tests and future PostgreSQL
 migrations share one base. PostgreSQL-specific JSONB/pgvector optimization is
 future work.
+
+## P4B Durable Formalize Queue
+
+P4B adds the Alembic revision:
+
+```text
+0002_formalize_queue_jobs
+```
+
+It creates `formalize_queue_jobs` with `task_id` as the primary key and foreign
+key to `formalization_tasks.id`, plus indexes for `state`,
+`lease_expires_at`, `(state, lease_expires_at)`, and `(locked_by, task_id)`.
+The table is SQLite-compatible for local tests and PostgreSQL-ready for future
+deployment. Redis, distributed rate limiting, and multi-machine queue
+coordination are still deferred.
 
 Application startup must not silently mutate a PostgreSQL schema with
 `Base.metadata.create_all()`. The `init_db(engine)` helper is reserved for

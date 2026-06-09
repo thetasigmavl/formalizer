@@ -357,8 +357,10 @@ operator UX later needs precise queue latency, add persisted
 - Candidate detail and human review controls should remain disabled until a
   candidate exists.
 - Client disconnect must not cancel or corrupt a queued/running task.
-- Server restart may lose in-memory queued/running work in the MVP; document
-  this clearly and mark recovery as a later durable-queue phase.
+- Historical P2D.1 note: the original in-memory queue could lose queued or
+  running work on restart. P4B supersedes this with `formalize_queue_jobs`,
+  queued-job recovery, and expired-lease reclaim while keeping the same public
+  API behavior.
 
 ### P2D.1 Test Plan
 

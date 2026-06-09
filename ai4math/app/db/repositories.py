@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from app.db.models import (
     AcceptedFormalizationModel,
+    FormalizeQueueJobModel,
     FormalizationTaskModel,
     HumanReviewModel,
     LeanCandidateModel,
@@ -25,6 +27,8 @@ from app.db.session import create_database_engine, create_session_factory, init_
 
 
 JsonDict = dict[str, Any]
+FORMALIZE_QUEUE_OPEN_STATES = {"QUEUED", "RUNNING"}
+FORMALIZE_QUEUE_TERMINAL_STATES = {"SUCCEEDED", "FAILED"}
 
 
 class RepositoryError(RuntimeError):
@@ -40,6 +44,7 @@ class InMemoryFormalizationRepository:
 
     def __init__(self) -> None:
         self._tasks: dict[str, JsonDict] = {}
+        self._formalize_queue_jobs: dict[str, JsonDict] = {}
         self._lock = Lock()
 
     def create_task(self, task: Mapping[str, Any]) -> None:
@@ -266,6 +271,96 @@ class InMemoryFormalizationRepository:
         with self._lock:
             task = self._tasks.get(task_id)
             return copy.deepcopy(task) if task is not None else None
+
+    def enqueue_formalize_task(self, task_id: str) -> JsonDict:
+        with self._lock:
+            self._require_task(task_id)
+            existing = self._formalize_queue_jobs.get(task_id)
+            if existing is not None:
+                return copy.deepcopy(existing)
+            now = _utc_now()
+            record = {
+                "task_id": task_id,
+                "state": "QUEUED",
+                "attempt_count": 0,
+                "locked_by": None,
+                "lease_expires_at": None,
+                "last_error": {},
+                "created_at": now,
+                "updated_at": now,
+                "started_at": None,
+                "finished_at": None,
+            }
+            self._formalize_queue_jobs[task_id] = record
+            return copy.deepcopy(record)
+
+    def count_open_formalize_queue_jobs(self) -> int:
+        with self._lock:
+            return sum(
+                1
+                for job in self._formalize_queue_jobs.values()
+                if job.get("state") in FORMALIZE_QUEUE_OPEN_STATES
+            )
+
+    def claim_next_formalize_queue_job(
+        self,
+        worker_id: str,
+        lease_seconds: float,
+        now: datetime | None = None,
+    ) -> JsonDict | None:
+        resolved_now = _normalize_datetime(now)
+        lease_expires_at = resolved_now + timedelta(seconds=lease_seconds)
+        with self._lock:
+            claimable = [
+                job
+                for job in self._formalize_queue_jobs.values()
+                if _is_claimable_queue_job(job, resolved_now)
+            ]
+            if not claimable:
+                return None
+            job = min(claimable, key=lambda item: item["created_at"])
+            task = self._require_task(str(job["task_id"]))
+            job["state"] = "RUNNING"
+            job["attempt_count"] = int(job.get("attempt_count") or 0) + 1
+            job["locked_by"] = worker_id
+            job["lease_expires_at"] = lease_expires_at
+            job["started_at"] = job.get("started_at") or resolved_now
+            job["updated_at"] = resolved_now
+            job["finished_at"] = None
+            task["status"] = "RUNNING"
+            return copy.deepcopy(job)
+
+    def complete_formalize_queue_job(self, task_id: str) -> JsonDict | None:
+        with self._lock:
+            job = self._formalize_queue_jobs.get(task_id)
+            if job is None:
+                return None
+            now = _utc_now()
+            job["state"] = "SUCCEEDED"
+            job["locked_by"] = None
+            job["lease_expires_at"] = None
+            job["last_error"] = {}
+            job["updated_at"] = now
+            job["finished_at"] = now
+            return copy.deepcopy(job)
+
+    def fail_formalize_queue_job(
+        self,
+        task_id: str,
+        error: Mapping[str, Any],
+    ) -> JsonDict | None:
+        with self._lock:
+            job = self._formalize_queue_jobs.get(task_id)
+            if job is None:
+                return None
+            now = _utc_now()
+            job["state"] = "FAILED"
+            job["locked_by"] = None
+            job["lease_expires_at"] = None
+            job["last_error"] = copy.deepcopy(dict(error))
+            job["updated_at"] = now
+            job["finished_at"] = now
+            return copy.deepcopy(job)
 
     def _require_task(self, task_id: str) -> JsonDict:
         try:
@@ -602,6 +697,110 @@ class SqlAlchemyFormalizationRepository:
             )
             return _task_model_to_record(task) if task is not None else None
 
+    def enqueue_formalize_task(self, task_id: str) -> JsonDict:
+        with self.session_factory() as session:
+            _require_task_model(session, task_id)
+            job = session.get(FormalizeQueueJobModel, task_id)
+            if job is None:
+                job = FormalizeQueueJobModel(
+                    task_id=task_id,
+                    state="QUEUED",
+                    attempt_count=0,
+                    last_error={},
+                )
+                session.add(job)
+                session.commit()
+            return _queue_job_model_to_record(job)
+
+    def count_open_formalize_queue_jobs(self) -> int:
+        with self.session_factory() as session:
+            return len(
+                session.scalars(
+                    select(FormalizeQueueJobModel.task_id).where(
+                        FormalizeQueueJobModel.state.in_(FORMALIZE_QUEUE_OPEN_STATES)
+                    )
+                ).all()
+            )
+
+    def claim_next_formalize_queue_job(
+        self,
+        worker_id: str,
+        lease_seconds: float,
+        now: datetime | None = None,
+    ) -> JsonDict | None:
+        resolved_now = _normalize_datetime(now)
+        lease_expires_at = resolved_now + timedelta(seconds=lease_seconds)
+        with self.session_factory() as session:
+            statement = (
+                select(FormalizeQueueJobModel)
+                .where(
+                    or_(
+                        FormalizeQueueJobModel.state == "QUEUED",
+                        and_(
+                            FormalizeQueueJobModel.state == "RUNNING",
+                            FormalizeQueueJobModel.lease_expires_at.is_not(None),
+                            FormalizeQueueJobModel.lease_expires_at <= resolved_now,
+                        ),
+                    )
+                )
+                .order_by(FormalizeQueueJobModel.created_at)
+                .limit(1)
+            )
+            bind = session.get_bind()
+            if bind is not None and bind.dialect.name == "postgresql":
+                statement = statement.with_for_update(skip_locked=True)
+            job = session.scalar(statement)
+            if job is None:
+                session.rollback()
+                return None
+
+            task = _require_task_model(session, job.task_id)
+            job.state = "RUNNING"
+            job.attempt_count = int(job.attempt_count or 0) + 1
+            job.locked_by = worker_id
+            job.lease_expires_at = lease_expires_at
+            job.started_at = job.started_at or resolved_now
+            job.finished_at = None
+            job.updated_at = resolved_now
+            task.status = "RUNNING"
+            task.updated_at = resolved_now
+            session.commit()
+            return _queue_job_model_to_record(job)
+
+    def complete_formalize_queue_job(self, task_id: str) -> JsonDict | None:
+        with self.session_factory() as session:
+            job = session.get(FormalizeQueueJobModel, task_id)
+            if job is None:
+                return None
+            now = utc_now()
+            job.state = "SUCCEEDED"
+            job.locked_by = None
+            job.lease_expires_at = None
+            job.last_error = {}
+            job.finished_at = now
+            job.updated_at = now
+            session.commit()
+            return _queue_job_model_to_record(job)
+
+    def fail_formalize_queue_job(
+        self,
+        task_id: str,
+        error: Mapping[str, Any],
+    ) -> JsonDict | None:
+        with self.session_factory() as session:
+            job = session.get(FormalizeQueueJobModel, task_id)
+            if job is None:
+                return None
+            now = utc_now()
+            job.state = "FAILED"
+            job.locked_by = None
+            job.lease_expires_at = None
+            job.last_error = copy.deepcopy(dict(error))
+            job.finished_at = now
+            job.updated_at = now
+            session.commit()
+            return _queue_job_model_to_record(job)
+
 
 def create_default_repository(database_url: str | None = None) -> SqlAlchemyFormalizationRepository:
     engine = create_database_engine(database_url)
@@ -898,6 +1097,47 @@ def _trusted_task_record(task: Mapping[str, Any]) -> JsonDict:
         "domain": task.get("domain"),
         "status": task.get("status"),
     }
+
+
+def _queue_job_model_to_record(job: FormalizeQueueJobModel) -> JsonDict:
+    return {
+        "task_id": job.task_id,
+        "state": job.state,
+        "attempt_count": job.attempt_count,
+        "locked_by": job.locked_by,
+        "lease_expires_at": job.lease_expires_at,
+        "last_error": copy.deepcopy(job.last_error or {}),
+        "created_at": job.created_at,
+        "updated_at": job.updated_at,
+        "started_at": job.started_at,
+        "finished_at": job.finished_at,
+    }
+
+
+def _is_claimable_queue_job(job: Mapping[str, Any], now: datetime) -> bool:
+    state = job.get("state")
+    if state == "QUEUED":
+        return True
+    if state != "RUNNING":
+        return False
+    if job.get("lease_expires_at") is None:
+        return False
+    lease_expires_at = _normalize_datetime(job.get("lease_expires_at"))
+    return lease_expires_at <= now
+
+
+def _normalize_datetime(value: Any) -> datetime:
+    if value is None:
+        return _utc_now()
+    if not isinstance(value, datetime):
+        raise TypeError(f"Expected datetime, got {type(value).__name__}")
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _datetime_to_timestamp(value: Any) -> float | None:

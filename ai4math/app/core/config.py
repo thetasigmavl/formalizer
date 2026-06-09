@@ -55,6 +55,8 @@ class AppSettings:
     async_formalize_enabled: bool = True
     formalize_max_concurrent: int = 1
     formalize_queue_max_size: int = 2
+    formalize_queue_lease_seconds: float = 1200.0
+    formalize_queue_poll_seconds: float = 1.0
 
     def __post_init__(self) -> None:
         normalized_keys = _normalize_api_keys(self.product_api_keys)
@@ -101,6 +103,14 @@ class AppSettings:
         if self.formalize_queue_max_size < 1:
             raise ConfigurationError(
                 "AI4MATH_FORMALIZE_QUEUE_MAX_SIZE must be at least 1"
+            )
+        if self.formalize_queue_lease_seconds <= 0:
+            raise ConfigurationError(
+                "AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS must be positive"
+            )
+        if self.formalize_queue_poll_seconds <= 0:
+            raise ConfigurationError(
+                "AI4MATH_FORMALIZE_QUEUE_POLL_SECONDS must be positive"
             )
 
 
@@ -247,6 +257,18 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         default=2,
         minimum=1,
     )
+    formalize_queue_lease_seconds = _float_env(
+        env_map,
+        "AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS",
+        default=1200.0,
+        minimum=0.001,
+    )
+    formalize_queue_poll_seconds = _float_env(
+        env_map,
+        "AI4MATH_FORMALIZE_QUEUE_POLL_SECONDS",
+        default=1.0,
+        minimum=0.001,
+    )
 
     return AppSettings(
         llm_provider=llm_provider,
@@ -278,6 +300,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         async_formalize_enabled=async_formalize_enabled,
         formalize_max_concurrent=formalize_max_concurrent,
         formalize_queue_max_size=formalize_queue_max_size,
+        formalize_queue_lease_seconds=formalize_queue_lease_seconds,
+        formalize_queue_poll_seconds=formalize_queue_poll_seconds,
     )
 
 

@@ -28,6 +28,7 @@ from app.llm.mock_provider import MockLLMProvider
 
 CORE_TABLES = {
     "formalization_tasks",
+    "formalize_queue_jobs",
     "normalized_intents",
     "retrieved_candidates",
     "lean_candidates",
@@ -93,6 +94,30 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertEqual(fetched.status, TaskStatus.HUMAN_REVIEW)
             self.assertEqual(fetched.best_candidate.candidate_id, task.best_candidate.candidate_id)
             self.assertEqual(fetched.validation_verdict, "HIGH_CONFIDENCE")
+            repository.create_task(
+                {
+                    "task_id": "migration-queue-task",
+                    "status": TaskStatus.PENDING.value,
+                    "original_problem": "The sum of the first n odd numbers is n squared.",
+                    "language_hint": "en",
+                    "domain_hint": "number_theory",
+                    "max_candidates": 1,
+                    "timings": {"stages": []},
+                }
+            )
+            repository.enqueue_formalize_task("migration-queue-task")
+            claimed = repository.claim_next_formalize_queue_job(
+                "migration-roundtrip-worker",
+                lease_seconds=30,
+            )
+            self.assertIsNotNone(claimed)
+            assert claimed is not None
+            self.assertEqual(claimed["task_id"], "migration-queue-task")
+            self.assertEqual(claimed["state"], "RUNNING")
+            completed = repository.complete_formalize_queue_job("migration-queue-task")
+            self.assertIsNotNone(completed)
+            assert completed is not None
+            self.assertEqual(completed["state"], "SUCCEEDED")
             with session_factory() as session:
                 task_row = session.get(FormalizationTaskModel, task.task_id)
                 self.assertIsNotNone(task_row)
@@ -109,8 +134,24 @@ class DatabaseMigrationTests(unittest.TestCase):
             inspector = inspect(engine)
 
             self.assert_column_exists(inspector, "formalization_tasks", "timings")
+            self.assert_column_exists(inspector, "formalize_queue_jobs", "task_id")
+            self.assert_column_exists(inspector, "formalize_queue_jobs", "state")
+            self.assert_column_exists(inspector, "formalize_queue_jobs", "lease_expires_at")
             self.assert_column_exists(inspector, "validation_runs", "report")
             self.assert_column_exists(inspector, "lean_candidates", "imports")
+            queue_indexes = inspector.get_indexes("formalize_queue_jobs")
+            self.assertTrue(
+                any(
+                    index["column_names"] == ["state", "lease_expires_at"]
+                    for index in queue_indexes
+                )
+            )
+            self.assertTrue(
+                any(
+                    index["column_names"] == ["locked_by", "task_id"]
+                    for index in queue_indexes
+                )
+            )
             accepted_indexes = inspector.get_indexes("accepted_formalizations")
             self.assertTrue(
                 any(
@@ -145,6 +186,21 @@ class DatabaseMigrationTests(unittest.TestCase):
             assert fetched is not None
             self.assertEqual(fetched["status"], TaskStatus.CREATED.value)
             self.assertEqual(fetched["timings"], {"stages": []})
+
+            repository.enqueue_formalize_task("sqlite-local-task")
+            claimed = repository.claim_next_formalize_queue_job(
+                "migration-test-worker",
+                lease_seconds=30,
+            )
+            self.assertIsNotNone(claimed)
+            assert claimed is not None
+            self.assertEqual(claimed["task_id"], "sqlite-local-task")
+            self.assertEqual(claimed["state"], "RUNNING")
+            self.assertEqual(claimed["attempt_count"], 1)
+            completed = repository.complete_formalize_queue_job("sqlite-local-task")
+            self.assertIsNotNone(completed)
+            assert completed is not None
+            self.assertEqual(completed["state"], "SUCCEEDED")
 
     def test_auto_create_schema_is_limited_to_sqlite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

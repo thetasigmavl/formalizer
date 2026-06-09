@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy import JSON as SAJSON
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -93,6 +93,63 @@ class FormalizationTaskModel(Base):
         cascade="all, delete-orphan",
         foreign_keys="RetrievedCandidateModel.task_id",
         order_by="RetrievedCandidateModel.created_at",
+    )
+    queue_job: Mapped["FormalizeQueueJobModel | None"] = relationship(
+        back_populates="task",
+        cascade="all, delete-orphan",
+        uselist=False,
+        foreign_keys="FormalizeQueueJobModel.task_id",
+    )
+
+
+class FormalizeQueueJobModel(Base):
+    __tablename__ = "formalize_queue_jobs"
+    __table_args__ = (
+        Index("ix_formalize_queue_jobs_state_lease", "state", "lease_expires_at"),
+        Index("ix_formalize_queue_jobs_locked_by_task", "locked_by", "task_id"),
+    )
+
+    task_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("formalization_tasks.id"),
+        primary_key=True,
+    )
+    state: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_by: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
+    last_error: Mapped[dict[str, Any]] = mapped_column(
+        SAJSON,
+        nullable=False,
+        default=dict,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        onupdate=utc_now,
+        nullable=False,
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    task: Mapped[FormalizationTaskModel] = relationship(
+        back_populates="queue_job",
+        foreign_keys=[task_id],
     )
 
 

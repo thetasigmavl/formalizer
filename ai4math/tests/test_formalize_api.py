@@ -714,25 +714,20 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(payload["errors"][0]["error_type"], "worker_error")
         self.assertEqual(payload["errors"][0]["details"]["error_class"], "RuntimeError")
 
-    def test_worker_running_transition_exception_marks_task_rejected(self) -> None:
-        asyncio.run(self._test_worker_running_transition_exception_marks_task_rejected())
+    def test_worker_claim_sets_running_before_pipeline_run(self) -> None:
+        asyncio.run(self._test_worker_claim_sets_running_before_pipeline_run())
 
-    async def _test_worker_running_transition_exception_marks_task_rejected(self) -> None:
-        class PersistFailingPipeline(FormalizationPipeline):
+    async def _test_worker_claim_sets_running_before_pipeline_run(self) -> None:
+        class ObservingPipeline(FormalizationPipeline):
             def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
                 super().__init__(**kwargs)
-                self.run_existing_called = False
-
-            def persist_task(self, task):  # type: ignore[no-untyped-def]
-                if task.status == TaskStatus.RUNNING:
-                    raise RuntimeError("running persist failed")
-                super().persist_task(task)
+                self.observed_status: TaskStatus | None = None
 
             def run_existing_task(self, task):  # type: ignore[no-untyped-def]
-                self.run_existing_called = True
+                self.observed_status = task.status
                 return super().run_existing_task(task)
 
-        pipeline = PersistFailingPipeline(
+        pipeline = ObservingPipeline(
             store=InMemoryTaskStore(),
             llm_client=LLMClient(MockLLMProvider()),
             lean_checker=passing_lean_checker,
@@ -751,11 +746,8 @@ class FormalizeApiTests(unittest.TestCase):
             payload = await wait_for_terminal_task(client, created.json()["task_id"])
 
         self.assertEqual(created.status_code, 200)
-        self.assertFalse(pipeline.run_existing_called)
-        self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
-        self.assertEqual(payload["errors"][0]["stage"], "worker")
-        self.assertEqual(payload["errors"][0]["error_type"], "worker_error")
-        self.assertEqual(payload["errors"][0]["details"]["error"], "running persist failed")
+        self.assertEqual(pipeline.observed_status, TaskStatus.RUNNING)
+        self.assertEqual(payload["status"], TaskStatus.HUMAN_REVIEW.value)
 
     def test_lean_timeout_syntax_and_nonzero_stay_rejected(self) -> None:
         asyncio.run(self._test_lean_timeout_syntax_and_nonzero_stay_rejected())

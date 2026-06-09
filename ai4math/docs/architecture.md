@@ -27,7 +27,7 @@ flowchart TB
     U["User input<br/>Chinese or English theorem"] --> FE["Review UI / Web App"]
 
     FE --> API["Backend API<br/>FastAPI"]
-    API --> Q["Formalize Queue<br/>P2D.1 in-process MVP"]
+    API --> Q["Formalize Queue<br/>P4B DB-backed v0"]
     Q --> ORCH["Pipeline Orchestrator"]
 
     ORCH --> LANG["Language Detector"]
@@ -112,22 +112,22 @@ diagnostics from one request cannot affect another. See
 
 ## Formalize Queue Boundary
 
-`POST /formalize` now uses the P2D.1 bounded in-process queue without changing
-the mathematical pipeline semantics. The route creates and persists a task,
-enqueues background work, and returns the normal task-shaped payload quickly.
-`GET /formalize/{task_id}` returns the latest persisted result and is the
-frontend polling endpoint. Direct `FormalizationPipeline.run(...)` remains
-synchronous for internal callers.
+`POST /formalize` now uses the P4B durable database-backed queue without
+changing the mathematical pipeline semantics. The route creates and persists a
+task, inserts an idempotent queue job, and returns the normal task-shaped
+payload quickly. `GET /formalize/{task_id}` returns the latest persisted
+result and is the frontend polling endpoint. Direct
+`FormalizationPipeline.run(...)` remains synchronous for internal callers.
 
 ```mermaid
 flowchart LR
     POST["POST /formalize"] --> AUTH["Access control<br/>product key + rate limit"]
     AUTH --> CREATE["Create task<br/>status=PENDING"]
-    CREATE --> ENQ["Bounded in-process queue"]
+    CREATE --> ENQ["formalize_queue_jobs<br/>state=QUEUED"]
     ENQ --> FAST["Return task_id quickly"]
-    ENQ --> WORKER["Background worker<br/>max concurrency default 1"]
+    ENQ --> WORKER["Background worker<br/>claim DB job + lease"]
     WORKER --> PIPE["Existing pipeline stages"]
-    PIPE --> DB["Persisted task state<br/>status/errors/timings/candidates"]
+    PIPE --> DB["Persisted task state<br/>queue state/errors/timings/candidates"]
     GET["GET /formalize/{task_id}"] --> DB
     HEALTH["GET /health"] -. fast, independent .-> API["FastAPI"]
 ```
@@ -139,10 +139,13 @@ uses `AI4MATH_FORMALIZE_MAX_CONCURRENT=1` and
 `AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2`. Queue overflow returns `503` before any
 LLM or Lean work starts.
 
-P2D.1 is single-process only. Multiple uvicorn workers have independent
-queues, so production should run one worker for this MVP. Container or server
-restart can lose in-memory queued/running work; durable queue recovery is
-future work.
+The source of truth for queued/running async work is now the database table
+`formalize_queue_jobs`. Startup workers can recover `QUEUED` jobs and reclaim
+`RUNNING` jobs only after their lease expires. Shutdown does not mark running
+jobs terminal; the lease is allowed to expire for recovery. Redis, distributed
+rate limiting, and robust multi-machine coordination are still future work, so
+the public deployment should continue with one application worker for this
+phase.
 
 ## Boundary Rules
 

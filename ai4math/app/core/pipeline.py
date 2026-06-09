@@ -6,6 +6,7 @@ import time
 import uuid
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, is_dataclass
+from datetime import datetime
 from threading import Lock
 from typing import Any, Callable, Mapping, Protocol
 
@@ -101,6 +102,28 @@ class FormalizationRepository(Protocol):
     ) -> Mapping[str, Any]: ...
 
     def get_task(self, task_id: str) -> Mapping[str, Any] | None: ...
+
+    def enqueue_formalize_task(self, task_id: str) -> Mapping[str, Any]: ...
+
+    def count_open_formalize_queue_jobs(self) -> int: ...
+
+    def claim_next_formalize_queue_job(
+        self,
+        worker_id: str,
+        lease_seconds: float,
+        now: datetime | None = None,
+    ) -> Mapping[str, Any] | None: ...
+
+    def complete_formalize_queue_job(
+        self,
+        task_id: str,
+    ) -> Mapping[str, Any] | None: ...
+
+    def fail_formalize_queue_job(
+        self,
+        task_id: str,
+        error: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None: ...
 
 
 @dataclass(frozen=True)
@@ -582,6 +605,37 @@ class InMemoryTaskStore:
             reason=reason,
             task_status=task_status,
         )
+
+    def enqueue_formalize_task(self, task_id: str) -> Mapping[str, Any]:
+        return self.repository.enqueue_formalize_task(task_id)
+
+    def count_open_formalize_queue_jobs(self) -> int:
+        return self.repository.count_open_formalize_queue_jobs()
+
+    def claim_next_formalize_queue_job(
+        self,
+        worker_id: str,
+        lease_seconds: float,
+        now: datetime | None = None,
+    ) -> Mapping[str, Any] | None:
+        return self.repository.claim_next_formalize_queue_job(
+            worker_id,
+            lease_seconds,
+            now,
+        )
+
+    def complete_formalize_queue_job(
+        self,
+        task_id: str,
+    ) -> Mapping[str, Any] | None:
+        return self.repository.complete_formalize_queue_job(task_id)
+
+    def fail_formalize_queue_job(
+        self,
+        task_id: str,
+        error: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None:
+        return self.repository.fail_formalize_queue_job(task_id, error)
 
 
 class FormalizationPipeline:

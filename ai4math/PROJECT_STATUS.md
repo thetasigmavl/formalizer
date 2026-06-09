@@ -345,20 +345,12 @@
   decision gate are complete. P2C did not implement proof generation, did not
   weaken Lean checking, did not make public `/formalize` latency a solved
   problem, and did not change the human-review trusted write boundary.
-- P2D.1 async formalize queue MVP is implemented. `POST /formalize` now creates
-  and persists a task with `PENDING`, enqueues it in a bounded in-process queue,
-  and returns the normal task-shaped payload quickly. A background worker marks
-  the task `RUNNING` and executes the existing `FormalizationPipeline` stages;
-  `GET /formalize/{task_id}` remains the polling/result endpoint. Defaults are
-  conservative for the small VPS: `AI4MATH_ASYNC_FORMALIZE_ENABLED=true`,
-  `AI4MATH_FORMALIZE_MAX_CONCURRENT=1`, and
-  `AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2`. Queue overflow returns `503` with
-  `Retry-After: 30` before LLM or Lean work starts. `/health` remains a
-  lightweight secret-free handler independent of queue depth and Lean runtime.
-  This is single-process only; multiple uvicorn workers get independent queues,
-  and queued/running in-memory work can be lost on restart. No proof generation,
-  Lean weakening, provider/Loogle live call, live `/formalize` call, or
-  trusted-review boundary change is included.
+- P2D.1 async formalize queue MVP was implemented and is now superseded by
+  P4B. It changed public `POST /formalize` to return a persisted in-progress
+  task quickly while background work runs the existing pipeline and
+  `GET /formalize/{task_id}` remains the polling/result endpoint. P4B keeps
+  that API behavior but replaces the process-local queue source of truth with
+  the database.
 - P2D.2 frontend async polling reliability is implemented. The workbench now
   keeps polling `GET /formalize/{task_id}` while a task is `PENDING`,
   `RUNNING`, or in an active pipeline stage, updates the displayed task when a
@@ -399,6 +391,21 @@
   Lean/Lake/Mathlib, did not switch production to PostgreSQL, did not add
   Redis or distributed workers, did not implement proof generation, and did
   not implement an automatic repair loop.
+- P4B durable DB-backed formalize queue/lifecycle v0 is complete. Alembic
+  revision `0002_formalize_queue_jobs` creates `formalize_queue_jobs` with
+  one idempotent job per task, states `QUEUED`, `RUNNING`, `SUCCEEDED`, and
+  `FAILED`, attempt count, worker lock id, lease expiry, structured
+  `last_error`, and lifecycle timestamps. `POST /formalize` still creates a
+  `PENDING` task and returns the same task-shaped payload, but queue capacity
+  now counts persisted open jobs. Workers claim DB jobs transactionally,
+  recover leftover `QUEUED` work on startup, reclaim only lease-expired
+  `RUNNING` jobs, complete successful jobs as `SUCCEEDED`, and mark worker
+  exceptions as task `REJECTED` plus queue `FAILED`. Shutdown leaves in-flight
+  jobs non-terminal so lease expiry can recover them. SQLite compatibility is
+  covered by tests; PostgreSQL remains Alembic-ready but was not connected in
+  this phase. Redis, persistent distributed rate limiting, Celery/RQ-style
+  distributed workers, and robust multi-machine coordination are still not
+  implemented.
 
 ## Current
 
@@ -431,8 +438,8 @@
   P2C.9 adds an offline benchmark-report decision gate, but it also does not
   enable the experimental strategy by default. Any opt-in remains an explicit
   operator decision with rollback to `mathlib`.
-- API `/formalize` execution is now async by default through the P2D.1
-  in-process queue. Direct `FormalizationPipeline.run(...)` remains
+- API `/formalize` execution is now async by default through the P4B
+  DB-backed queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
 - Frontend task result polling is expected to use `GET /formalize/{task_id}`
   until `HUMAN_REVIEW`, `HUMAN_ACCEPTED`, or `REJECTED`, then show the final
@@ -582,10 +589,9 @@
   existing worker/backend flag, with parity, isolation, timeout, memory-bound,
   non-live direct checker smoke/benchmark, and rollback tests before any
   production enablement.
-- Durable/distributed async formalize queue beyond P2D.1: persistent queued
-  work across restarts, Redis/Postgres/Celery/RQ-style workers if needed,
-  cross-process queue coordination, and richer queued/started/completed
-  timestamps through a migration.
+- Distributed async formalize coordination beyond P4B: Redis/Celery/RQ-style
+  workers if needed, cross-machine locking semantics, distributed provider
+  rate limiting, and richer operator observability.
 - Future P3A extensions remain deferred: an opt-in real local Mathlib metadata
   resolver, broader semantic fixture coverage, and deeper context retrieval
   need separate design, safety gates, offline tests, and rollback. Current P3A

@@ -36,6 +36,8 @@ def create_app(
             config=FormalizeQueueConfig(
                 max_concurrent=resolved_settings.formalize_max_concurrent,
                 queue_max_size=resolved_settings.formalize_queue_max_size,
+                lease_seconds=resolved_settings.formalize_queue_lease_seconds,
+                poll_seconds=resolved_settings.formalize_queue_poll_seconds,
             ),
         )
         if resolved_settings.async_formalize_enabled
@@ -45,6 +47,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
+            queue = app.state.formalize_queue
+            if queue is not None:
+                await queue.start()
             yield
         finally:
             queue = app.state.formalize_queue

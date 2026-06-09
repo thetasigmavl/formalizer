@@ -17,7 +17,7 @@ HUMAN_ACCEPTED
 REJECTED
 ```
 
-P2D.1 adds explicit queue lifecycle statuses before the existing stage
+P2D.1/P4B use explicit queue lifecycle statuses before the existing stage
 statuses:
 
 ```text
@@ -34,8 +34,9 @@ existing stage statuses continue to make failures reproducible.
 ## Sequence
 
 Direct `FormalizationPipeline.run(...)` remains synchronous for internal
-callers. Public `POST /formalize` now uses the P2D.1 queue described below, so
-HTTP callers receive a persisted task quickly and poll the result endpoint.
+callers. Public `POST /formalize` now uses the DB-backed queue described
+below, so HTTP callers receive a persisted task quickly and poll the result
+endpoint.
 The sequence below describes the pipeline stage execution once a task is
 running; for public HTTP requests these steps run in the background worker, not
 inside the POST request.
@@ -95,39 +96,47 @@ sequenceDiagram
     API->>DB: trusted insert only on accept
 ```
 
-## P2D.1 Async Queue MVP
+## P4B Durable Async Queue v0
 
-P2D.1 changes the public HTTP behavior without changing the mathematical
-pipeline semantics:
+P4B keeps the P2D.1 public HTTP behavior but changes the queue source of truth
+from a process-local `asyncio.Queue` to the database. This preserves the same
+task response shape while allowing server restart recovery for unclaimed jobs
+and lease-expired running jobs.
 
 ```mermaid
 sequenceDiagram
     participant User as User
     participant API as Backend API
-    participant Queue as In-process Queue
+    participant Queue as formalize_queue_jobs
     participant Worker as Background Worker
     participant Pipe as Pipeline
     participant DB as Database
 
     User->>API: POST /formalize
     API->>DB: create formalization_task status=PENDING
-    API->>Queue: enqueue task_id + request
+    API->>Queue: insert job state=QUEUED
     API-->>User: task_id + PENDING/RUNNING task shape
 
-    Worker->>Queue: dequeue
-    Worker->>DB: update status=RUNNING
+    Worker->>Queue: claim QUEUED or expired RUNNING job
+    Queue->>DB: state=RUNNING + lease + attempt_count
+    Queue->>DB: task status=RUNNING
     Worker->>Pipe: run existing pipeline stages for task_id
     Pipe->>DB: persist stage outputs, errors, timings
+    Worker->>Queue: state=SUCCEEDED or FAILED, clear lease
 
     User->>API: GET /formalize/{task_id}
     API->>DB: read persisted task result
     API-->>User: current or final task shape
 ```
 
-Implementation constraints for P2D.1:
+Implementation constraints for P4B:
 
-- use an in-process queue only; do not add Redis, Celery, RQ, Dramatiq,
-  PostgreSQL, or Alembic work yet
+- the DB table `formalize_queue_jobs` is the source of truth for async
+  formalize queue state
+- `enqueue_formalize_task(task_id)` is idempotent and one job exists per task
+- workers claim a `QUEUED` job or a `RUNNING` job with an expired lease, set
+  `state=RUNNING`, increment `attempt_count`, set `locked_by`, set
+  `lease_expires_at`, and update the task status to `RUNNING`
 - keep successful `POST /formalize` responses shaped like a task response,
   with `task_id`, `status`, empty/partial result fields while queued, and the
   same final fields later through `GET /formalize/{task_id}`
@@ -140,15 +149,19 @@ Implementation constraints for P2D.1:
   failed hard gates
 - persist worker exceptions as structured task errors and mark the task
   `REJECTED`; do not create trusted records from worker failures
-- document that queued/running in-memory work can be lost on server restart in
-  the MVP
+- shutdown must not mark running jobs terminal; if interrupted, a later worker
+  recovers the job after its lease expires
+- Redis, distributed rate limiting, Celery/RQ/Dramatiq, and robust multi-node
+  coordination remain future work
 
-Recommended P2D.1 configuration:
+Recommended P4B configuration:
 
 ```text
 AI4MATH_ASYNC_FORMALIZE_ENABLED=true
 AI4MATH_FORMALIZE_MAX_CONCURRENT=1
 AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2
+AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS=1200
+AI4MATH_FORMALIZE_QUEUE_POLL_SECONDS=1.0
 ```
 
 The public deployment default uses one background formalize task on the
@@ -156,17 +169,19 @@ current small VPS. Setting `AI4MATH_ASYNC_FORMALIZE_ENABLED=false` is an
 operator rollback/local-test mode that restores the old synchronous POST route
 without changing direct `FormalizationPipeline.run(...)`.
 
-The queue is single-process only. Multiple uvicorn workers get independent
-queues, and container/server restart can lose in-memory queued or running
-work. Durable queue recovery is future work.
+Queue capacity is checked against persisted open jobs (`QUEUED` plus
+`RUNNING`) rather than local process memory. A `QUEUED` job left before a
+restart is processed after startup. A `RUNNING` job is not double-claimed
+while its lease is still valid, but it can be reclaimed after
+`lease_expires_at`.
 
 Public VPS live smoke has verified this behavior at
 `https://leanformalizer.com`: after a public `/formalize` submission, the
 frontend displayed an in-progress task and kept polling until the same task
 updated to `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score `0.992`, Lean
 `PASS_WITH_SORRY`, and no pipeline errors. The total run was about 521.8s, with
-Lean check about 490.2s, so P2D fixes request UX and 504 risk but not Lean
-runtime latency.
+Lean check about 490.2s, so async queuing fixes request UX and 504 risk but
+not Lean runtime latency.
 
 ## Stage Contracts
 

@@ -117,8 +117,8 @@ Included:
   cron with 14-day local retention, non-mutating `/health` monitor cron,
   Docker `json-file` log limits, and Nginx logrotate dry-run/debug check
 - installed P1A host Nginx ingress abuse/cost guard for public `/formalize`
-- P2D.1 in-process async formalize queue with max concurrency 1 and bounded
-  overflow rejection
+- P4B database-backed async formalize queue v0 with max concurrency 1,
+  bounded overflow rejection, queued-job recovery, and expired-lease reclaim
 
 Deferred:
 
@@ -131,13 +131,14 @@ Deferred:
 - live Loogle enablement
 - offsite backups, alerts, and structured production observability
 - protected admin/operator review UI before exposing review actions publicly
-- durable async queue beyond the P2D.1 in-process MVP
+- Redis/distributed provider rate limiting and multi-machine queue
+  coordination
 
-P4A note: the repository now has an Alembic/PostgreSQL-ready migration
-foundation for the application schema, but this runbook still describes the
-current SQLite VPS deployment. P4A did not update the VPS, did not change
-Docker Compose deployment, and did not switch production traffic to
-PostgreSQL.
+P4B note: the repository now has an Alembic/PostgreSQL-ready migration
+foundation plus a durable DB-backed `/formalize` queue table. This runbook
+still describes the current SQLite VPS deployment; P4B does not require a real
+VPS switch to PostgreSQL. PostgreSQL deployments must run Alembic before
+application traffic.
 
 ## Future PostgreSQL Migration Path
 
@@ -263,6 +264,8 @@ AI4MATH_RATE_LIMIT_BURST=30
 AI4MATH_ASYNC_FORMALIZE_ENABLED=true
 AI4MATH_FORMALIZE_MAX_CONCURRENT=1
 AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2
+AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS=1200
+AI4MATH_FORMALIZE_QUEUE_POLL_SECONDS=1.0
 
 AI4MATH_DATABASE_URL=sqlite:////data/ai4math.db
 AI4MATH_LEAN_PROJECT_DIR=/lean-project
@@ -545,12 +548,15 @@ evidence, not a public `/formalize` latency benchmark or semantic correctness
 proof. P2C.10 closes this runtime/import-strategy phase; the recommended next
 phase is P3A Mathlib-grounded semantic validation.
 
-P2D.1 makes exact `POST /formalize` create a persisted task and enqueue
-background work quickly, while clients poll `GET /formalize/{task_id}`. This
-does not reduce Lean runtime cost by itself, but it stops a single long
+P4B makes exact `POST /formalize` create a persisted task and insert a durable
+queue job quickly, while clients poll `GET /formalize/{task_id}`. This does
+not reduce Lean runtime cost by itself, but it stops a single long
 formalization request from tying up the public HTTP request path and affecting
-`/health`. Run one uvicorn worker for this MVP; multiple workers have
-independent in-memory queues.
+`/health`. The database is now the source of truth for queued/running jobs:
+restart recovery handles `QUEUED` jobs immediately and `RUNNING` jobs after
+their lease expires. Run one uvicorn worker for this phase; Redis,
+distributed rate limiting, and robust multi-machine queue coordination are
+still deferred.
 
 ## Start Containers
 
@@ -875,7 +881,7 @@ location /review/ {
 }
 ```
 
-P2D.1 async queue behavior:
+P4B async queue behavior:
 
 - exact `/formalize` remains the expensive start-work route, but returns
   quickly after enqueueing a task
@@ -884,8 +890,11 @@ P2D.1 async queue behavior:
 - queue overflow returns a clear `503` before any LLM or Lean work starts
 - `/formalize/` remains the task polling/read path
 - `/health` must stay independent from queue depth and Lean runtime
-- the in-process queue MVP can lose queued/running work on container restart;
-  durable recovery is a later phase
+- queued work is stored in `formalize_queue_jobs`; restart recovery processes
+  leftover `QUEUED` jobs and reclaims `RUNNING` jobs only after
+  `AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS`
+- operators should run Alembic migrations before PostgreSQL traffic; SQLite
+  local/VPS MVP files still use the compatibility initialization path
 - Lean `TIMEOUT`, `SYNTAX_ERROR`, and other checker failures remain failed
   hard gates, and human review remains the only trusted write path
 
