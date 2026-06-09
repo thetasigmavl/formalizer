@@ -122,7 +122,7 @@ Included:
 
 Deferred:
 
-- PostgreSQL and Alembic migrations
+- switching the public VPS from SQLite to PostgreSQL
 - P1B provider/backend resilience: better provider quota/error UX,
   backend/provider error classification, and persistent/distributed rate
   limiting
@@ -132,6 +132,37 @@ Deferred:
 - offsite backups, alerts, and structured production observability
 - protected admin/operator review UI before exposing review actions publicly
 - durable async queue beyond the P2D.1 in-process MVP
+
+P4A note: the repository now has an Alembic/PostgreSQL-ready migration
+foundation for the application schema, but this runbook still describes the
+current SQLite VPS deployment. P4A did not update the VPS, did not change
+Docker Compose deployment, and did not switch production traffic to
+PostgreSQL.
+
+## Future PostgreSQL Migration Path
+
+Before any future PostgreSQL deployment, an operator should provision a
+PostgreSQL database outside git-managed secret files, set
+`AI4MATH_DATABASE_URL` to a `postgresql+psycopg://...` URL in the deployment
+environment, and run:
+
+```bash
+AI4MATH_DATABASE_URL=postgresql+psycopg://user:password@host:5432/dbname \
+  .venv/bin/alembic -c alembic.ini upgrade head
+```
+
+Then verify:
+
+```bash
+AI4MATH_DATABASE_URL=postgresql+psycopg://user:password@host:5432/dbname \
+  .venv/bin/alembic -c alembic.ini current
+```
+
+The URL above is a placeholder shape only. Do not paste real credentials into
+this file, terminal transcripts, issues, or chat. Application startup no
+longer relies on runtime `create_all()` for PostgreSQL-like databases; the
+schema must exist through Alembic before production traffic starts. The
+existing SQLite compatibility migration remains only for MVP SQLite files.
 
 ## Prerequisites
 

@@ -383,6 +383,22 @@
   queue and polling solved the long-request UX and 504 risk, but did not solve
   Lean latency. The remaining bottleneck is still per-request Lean/Mathlib
   runtime, specifically the Lean check stage at about 490 seconds.
+- P4A PostgreSQL/Alembic migration foundation is complete. The repository now
+  includes Alembic configuration at `alembic.ini` with script location
+  `app/db/migrations/alembic`, an initial `0001_initial_schema` migration for
+  the current SQLAlchemy persistence schema, and Python dependencies for
+  Alembic plus the PostgreSQL sync driver `psycopg[binary]`. The migration
+  creates the seven core tables, key foreign keys/indexes, JSON report/import
+  columns, `formalization_tasks.timings`, and the unique trusted
+  `accepted_formalizations.candidate_id` path while keeping UUIDs as
+  `String(36)`. `init_db(engine)` now auto-creates schema only for SQLite
+  local/dev files and keeps the existing SQLite compatibility migration;
+  PostgreSQL-like databases must be prepared with Alembic instead of runtime
+  `create_all()`. P4A did not update the VPS, did not run live `/formalize`,
+  did not call live providers, did not call Loogle, did not run real
+  Lean/Lake/Mathlib, did not switch production to PostgreSQL, did not add
+  Redis or distributed workers, did not implement proof generation, and did
+  not implement an automatic repair loop.
 
 ## Current
 
@@ -423,7 +439,12 @@
   status, errors, timings, Lean result, and validation report without showing
   the task as still polling.
 - Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
-  `sqlite:///./ai4math.db`.
+  `sqlite:///./ai4math.db`. SQLite local/dev files still use `init_db()` for
+  `create_all()` plus compatibility migrations.
+- PostgreSQL migration foundation is available through Alembic. Future
+  PostgreSQL deployments must run `.venv/bin/alembic -c alembic.ini upgrade
+  head` against an explicit `AI4MATH_DATABASE_URL` before starting traffic;
+  application startup must not silently `create_all()` PostgreSQL schemas.
 - Unit tests use fake external retrieval clients only and do not access the
   real Loogle service.
 - Benchmark smoke datasets are checked in under `benchmarks/datasets/`.
@@ -572,7 +593,8 @@
 - Future P3B extensions remain deferred: a real local Mathlib dependency graph
   resolver, broader concept coverage, and any concept-guided repair loop need
   separate design, safety gates, offline tests, and rollback.
-- P4 platformization can be chosen next, depending on project priority.
+- Production PostgreSQL switch, pgvector setup, and live VPS DB migration
+  remain deferred until an operator explicitly chooses that deployment path.
 - Provider key rotation/load balancing and persistent/distributed provider rate
   limiting.
 - Offsite backups and restore drills beyond local 14-day VPS retention.
@@ -583,7 +605,6 @@
   workbench.
 - Systemd service implementation.
 - Proof generation.
-- PostgreSQL and Alembic hardening.
 - pgvector and embedding retrieval.
 - LeanSearch.
 - Live Loogle external search smoke test.

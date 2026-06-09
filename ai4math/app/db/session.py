@@ -31,14 +31,24 @@ def create_session_factory(engine: Engine) -> sessionmaker[Session]:
 
 
 def init_db(engine: Engine) -> None:
-    """Create MVP tables.
+    """Initialize local SQLite schema.
 
-    Phase 4 uses `create_all` for local SQLite setup. Production schema changes
-    should move to Alembic migrations before PostgreSQL deployment.
+    SQLite remains the local throwaway/MVP path and keeps compatibility
+    migrations for existing files. Non-SQLite databases must be prepared with
+    Alembic migrations instead of application startup schema mutation.
     """
+
+    if not should_use_sqlite_auto_create(engine):
+        return
 
     Base.metadata.create_all(engine)
     _apply_sqlite_migrations(engine)
+
+
+def should_use_sqlite_auto_create(engine: Engine) -> bool:
+    """Return whether init_db may create/update schema for this engine."""
+
+    return engine.dialect.name == "sqlite"
 
 
 def session_scope(session_factory: sessionmaker[Session]) -> Generator[Session, None, None]:

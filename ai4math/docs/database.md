@@ -185,6 +185,59 @@ Do not use `verified_synthetic` as if it were trusted.
 - Store JSON reports, but keep ids, statuses, scores, and timestamps as
   queryable columns.
 
+## P4A Alembic Foundation
+
+P4A adds an Alembic migration foundation for the existing SQLAlchemy models
+without switching the live deployment database. The migration script location
+is:
+
+```text
+app/db/migrations/alembic
+```
+
+The initial revision is:
+
+```text
+0001_initial_schema
+```
+
+It creates the current persistence schema:
+
+- `formalization_tasks`, including `errors`, `llm_calls`, and `timings`
+- `normalized_intents`
+- `retrieved_candidates`
+- `lean_candidates`, including generated `imports`
+- `validation_runs`, including `report`
+- `human_reviews`
+- `accepted_formalizations`, with a unique `candidate_id` index
+
+The schema remains intentionally compatible with the existing ORM shape:
+identifiers are still `String(36)` UUID strings, and JSON columns use
+SQLAlchemy `JSON` so SQLite migration smoke tests and future PostgreSQL
+migrations share one base. PostgreSQL-specific JSONB/pgvector optimization is
+future work.
+
+Application startup must not silently mutate a PostgreSQL schema with
+`Base.metadata.create_all()`. The `init_db(engine)` helper is reserved for
+SQLite local/dev files: it creates missing tables and applies the small
+SQLite compatibility migration for older MVP files. PostgreSQL operators must
+run Alembic before starting application traffic.
+
+Local migration smoke can run without a PostgreSQL service:
+
+```bash
+AI4MATH_DATABASE_URL=sqlite:////tmp/ai4math-p4a-migration-smoke.sqlite3 \
+  .venv/bin/alembic -c alembic.ini upgrade head
+
+AI4MATH_DATABASE_URL=sqlite:////tmp/ai4math-p4a-migration-smoke.sqlite3 \
+  .venv/bin/alembic -c alembic.ini current
+```
+
+For PostgreSQL, use an operator-provided non-secret
+`AI4MATH_DATABASE_URL=postgresql+psycopg://...` and run the same Alembic
+`upgrade head` command before application startup. Do not use ad hoc schema
+changes.
+
 ## Vector Search
 
 Use pgvector over trusted examples first.
@@ -199,4 +252,3 @@ formal choices
 ```
 
 Do not embed raw Lean code alone for natural-language retrieval.
-
