@@ -228,6 +228,35 @@ and inspect structured logs/request ids. Rollback is to return to the previous
 git commit, restart services, and restore the previously confirmed DB backup
 only if needed. P4E does not mean the VPS has already been updated.
 
+## P4G Operator Diagnostics
+
+P4G adds a local, operator-only diagnostics helper:
+
+```bash
+bash deploy/operator_diagnostics.example.sh
+```
+
+It is not a public admin, debug, or metrics endpoint, and it must not be
+proxied to users. It prints a redacted JSON summary for DB/Alembic status,
+DB connectivity/schema smoke, formalize queue summary and stale jobs,
+rate-limit configuration state, observability configuration state, and
+redaction sanity. Stale queue jobs are warnings by default; operators can pass
+`--fail-on-stale` when they want that condition to fail a scripted check.
+
+The helper does not read `.env.local`, does not read or create
+`.env.production`, does not print raw secrets or full DB URLs, does not call
+live providers, Loogle, public `/formalize`, Lean, Lake, or Mathlib, and does
+not change `/health` semantics. `/health` remains the lightweight public
+`{"status":"ok"}` route and should not become a diagnostics endpoint.
+
+Optional SQLite backup restore-readiness verification runs only when an
+operator passes `--sqlite-backup /explicit/path.sqlite3`. It copies that file
+to a temporary directory, checks SQLite integrity and schema/Alembic state on
+the copy, and never overwrites the active database. This does not replace the
+existing VPS backup baseline or backup cron; it only verifies that a selected
+backup file is readable enough for a future restore rehearsal. P4G does not
+mean the VPS has already been updated.
+
 ## Reverse Proxy And HTTPS
 
 For a public VPS, bind the Compose backend and frontend ports to localhost:

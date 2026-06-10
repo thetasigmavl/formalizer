@@ -327,6 +327,37 @@ replace the real PostgreSQL rule above: PostgreSQL deployments must still run
 Alembic `upgrade head` against the operator-provided production database
 before traffic.
 
+## P4G Operator Diagnostics And Restore Readiness
+
+P4G adds an operator-only local diagnostics helper:
+
+```bash
+python -m app.core.operator_diagnostics
+```
+
+and the wrapper:
+
+```bash
+bash deploy/operator_diagnostics.example.sh
+```
+
+This is not a database migration, not application startup behavior, and not a
+public HTTP endpoint. The helper reads schema and queue state only. It reports
+safe JSON summaries for database kind, DB connectivity/schema smoke, Alembic
+heads/current, queue counts including stale `RUNNING` jobs, rate-limit config
+state, observability config state, and redaction sanity. It must not print full
+database URLs, provider keys, product API keys, Redis URLs, prompts, provider
+responses, or user problem text.
+
+The optional SQLite restore-readiness check accepts only an explicit backup
+file path. It copies that file into a temporary directory, runs SQLite
+`integrity_check` through the `sqlite3` CLI or Python fallback, and validates
+Alembic current or the core table schema on the copy. It does not restore into
+the active database and does not overwrite production data. Existing
+operator/VPS backup jobs remain responsible for creating backups; P4G only
+checks that a selected backup is readable and suitable for a future restore
+rehearsal.
+
 ## Vector Search
 
 Use pgvector over trusted examples first.

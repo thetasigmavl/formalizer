@@ -41,6 +41,7 @@ IMPORT_CHECKS = (
     ("alembic.command", "Alembic command"),
     ("app.core.formalize_queue", "queue"),
     ("app.core.formalize_queue_admin", "queue-admin"),
+    ("app.core.operator_diagnostics", "operator-diagnostics"),
     ("app.api.rate_limit", "rate limit"),
     ("app.core.observability", "observability"),
 )

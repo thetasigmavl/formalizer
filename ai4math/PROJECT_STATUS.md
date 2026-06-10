@@ -466,6 +466,23 @@
   Lean gates, production verdict thresholds, or trusted-write boundaries, did
   not implement Redis formalize queues, Celery/RQ, proof generation, or repair
   loops, and did not commit or push.
+- P4G operator diagnostics and restore-readiness closeout is complete in the
+  repository. `app.core.operator_diagnostics` provides an operator-only local
+  JSON diagnostics helper and `deploy/operator_diagnostics.example.sh` wraps
+  it without sourcing `.env.local` or reading/creating `.env.production`.
+  Diagnostics report only safe summaries: database kind, queue/rate-limit
+  settings, DB connectivity/schema smoke, Alembic heads/current, queue summary
+  including stale count, observability settings, and redaction sanity. Stale
+  queue jobs are warnings by default and become nonzero only with
+  `--fail-on-stale`. Optional SQLite restore-readiness verification accepts
+  only an explicit backup path, copies it to a temporary directory, runs
+  SQLite integrity and schema/Alembic checks there, and never overwrites the
+  current DB. P4G does not add a public admin/debug/metrics endpoint, does not
+  duplicate backup cron, does not call live providers, Loogle, live
+  `/formalize`, Lean, Lake, or Mathlib, does not change `/health`, API
+  response shapes, Lean gates, verdict thresholds, or trusted-write
+  boundaries, and does not implement Redis formalize queues, Celery/RQ, proof
+  generation, or repair loops.
 
 ## Current
 

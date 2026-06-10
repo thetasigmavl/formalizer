@@ -127,6 +127,8 @@ Included:
   for checking repository wiring before a future VPS update
 - P4F formalize queue lease heartbeat, owner-guarded queue lifecycle updates,
   and an internal dry-run-first stale recovery helper
+- P4G operator-only diagnostics and explicit SQLite backup restore-readiness
+  verification helper
 
 Deferred:
 
@@ -170,6 +172,34 @@ python -m app.core.formalize_queue_admin recover-stale --apply
 `recover-stale` is dry-run unless `--apply` is passed. This helper is not a
 public HTTP endpoint and does not implement Redis formalize queues,
 Celery/RQ-style workers, proof generation, repair loops, or trusted writes.
+
+P4G note: the repository now includes operator-only diagnostics:
+
+```bash
+bash deploy/operator_diagnostics.example.sh
+bash deploy/operator_diagnostics.example.sh --database-url sqlite:////path/to/ai4math.db
+bash deploy/operator_diagnostics.example.sh --sqlite-backup /path/to/backup.sqlite3
+bash deploy/operator_diagnostics.example.sh --fail-on-stale
+```
+
+The default wrapper path uses a temporary Alembic SQLite database when no
+database target is explicitly supplied, so the helper can be smoke-tested
+without mutating the current local/VPS database. With `--database-url` or an
+operator-provided `AI4MATH_DATABASE_URL`, diagnostics connect read-only to the
+configured database and report safe JSON summaries: database kind, Alembic
+heads/current, DB schema/connectivity, queue summary and stale count,
+rate-limit configuration state, observability configuration state, and
+redaction sanity. Full DB URLs, API keys, product keys, Redis URLs, provider
+responses, prompts, and problem text are not printed.
+
+Optional SQLite restore-readiness verification only runs for an explicit
+`--sqlite-backup` path. It copies that file to a temporary directory, runs
+SQLite integrity and schema/Alembic checks on the copy, and does not restore or
+overwrite the active database. The VPS backup baseline remains responsible for
+creating backups; P4G only verifies that a chosen backup is readable and fit
+for a future restore rehearsal. P4G does not mean the VPS has already been
+updated, migrated, restarted, or live-smoked, and it is not a public metrics,
+admin, or debug endpoint.
 
 ## Future PostgreSQL Migration Path
 
