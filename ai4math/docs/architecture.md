@@ -146,6 +146,17 @@ jobs terminal; the lease is allowed to expire for recovery. Redis-backed queue
 workers, Celery/RQ-style distributed workers, and robust multi-machine queue
 coordination remain future work.
 
+P4F adds lease heartbeats to the same DB-backed queue boundary. While a worker
+owns a `RUNNING` job, it periodically refreshes `lease_expires_at` using an
+owner-guarded repository call. Completion, failure, and heartbeat refreshes
+all require the current `locked_by` owner to match, so a stale worker cannot
+finish or fail a job after another worker has reclaimed it. P4F also adds an
+internal, non-HTTP queue helper for read-only summary and stale recovery; stale
+recovery is dry-run by default and only requeues expired `RUNNING` jobs when
+the operator passes `--apply`. This does not add public admin/debug endpoints
+and does not change API response shapes, Lean hard gates, verdict thresholds,
+or trusted-write boundaries.
+
 ## Rate Limit Boundary
 
 P4C keeps the existing access-control semantics and adds an optional

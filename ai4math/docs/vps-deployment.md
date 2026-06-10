@@ -125,6 +125,8 @@ Included:
   fields, and redaction helpers in the application code
 - P4E offline deployment-readiness preflight and operational closeout helpers
   for checking repository wiring before a future VPS update
+- P4F formalize queue lease heartbeat, owner-guarded queue lifecycle updates,
+  and an internal dry-run-first stale recovery helper
 
 Deferred:
 
@@ -148,8 +150,26 @@ application traffic.
 
 P4E note: the repository now includes an offline deployment-readiness
 preflight at `deploy/p4_preflight.example.sh`. P4E is repository closeout only:
-it does not mean the VPS has already been updated, migrated, restarted, or
-live-smoked.
+it does not read `.env.local`, does not read or create `.env.production`, does
+not contact live providers, does not call Loogle or public `/formalize`, and
+does not run Lean/Lake/Mathlib. It does not mean the VPS has already been
+updated, migrated, restarted, or live-smoked.
+
+P4F note: the DB-backed formalize queue now refreshes running leases with
+`AI4MATH_FORMALIZE_QUEUE_LEASE_HEARTBEAT_SECONDS`, defaulting to the smaller of
+60 seconds and one third of `AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS`. Completion,
+failure, and heartbeat refresh are owner-guarded by `locked_by`. The internal
+operator helper is available as:
+
+```bash
+python -m app.core.formalize_queue_admin summary
+python -m app.core.formalize_queue_admin recover-stale
+python -m app.core.formalize_queue_admin recover-stale --apply
+```
+
+`recover-stale` is dry-run unless `--apply` is passed. This helper is not a
+public HTTP endpoint and does not implement Redis formalize queues,
+Celery/RQ-style workers, proof generation, repair loops, or trusted writes.
 
 ## Future PostgreSQL Migration Path
 
@@ -986,6 +1006,13 @@ P4B async queue behavior:
 - queued work is stored in `formalize_queue_jobs`; restart recovery processes
   leftover `QUEUED` jobs and reclaims `RUNNING` jobs only after
   `AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS`
+- P4F refreshes running leases using
+  `AI4MATH_FORMALIZE_QUEUE_LEASE_HEARTBEAT_SECONDS`; owner-guarded complete,
+  fail, and refresh calls prevent stale workers from marking jobs terminal
+  after another worker has reclaimed them
+- internal queue inspection/recovery uses
+  `python -m app.core.formalize_queue_admin`; `recover-stale` is dry-run by
+  default and only mutates queue rows with `--apply`
 - operators should run Alembic migrations before PostgreSQL traffic; SQLite
   local/VPS MVP files still use the compatibility initialization path
 - Lean `TIMEOUT`, `SYNTAX_ERROR`, and other checker failures remain failed

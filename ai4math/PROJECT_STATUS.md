@@ -448,6 +448,24 @@
   not change API response shapes, queue lifecycle, rate-limit defaults,
   logging defaults, Lean gates, validation thresholds, or trusted-write
   boundaries, and did not commit or push.
+- P4F formalize queue heartbeat and stale-recovery hardening is complete in
+  the repository. The DB-backed queue now has
+  `AI4MATH_FORMALIZE_QUEUE_LEASE_HEARTBEAT_SECONDS`, defaulting to the smaller
+  of 60 seconds and one third of the configured lease, and the FastAPI app
+  factory passes that setting into `FormalizeQueueConfig`. Running workers
+  refresh leases on a heartbeat cadence, while refresh, complete, and fail are
+  owner-guarded in both the in-memory and SQLAlchemy repositories so stale
+  workers cannot finish or fail jobs they no longer own. An internal helper
+  `app.core.formalize_queue_admin` provides queue summary and stale recovery;
+  recovery is dry-run by default and only requeues expired `RUNNING` jobs when
+  `--apply` is passed. Tests cover heartbeat refresh, owner mismatch,
+  stale summary, dry-run, apply, and invalid heartbeat configuration. P4F did
+  not add public API endpoints, did not read `.env.local`, did not read or
+  create `.env.production`, did not call live providers, Loogle, live
+  `/formalize`, Lean, Lake, or Mathlib, did not change API response shapes,
+  Lean gates, production verdict thresholds, or trusted-write boundaries, did
+  not implement Redis formalize queues, Celery/RQ, proof generation, or repair
+  loops, and did not commit or push.
 
 ## Current
 

@@ -120,11 +120,44 @@ class FormalizationRepository(Protocol):
         task_id: str,
     ) -> Mapping[str, Any] | None: ...
 
+    def refresh_formalize_queue_job_lease(
+        self,
+        task_id: str,
+        worker_id: str,
+        lease_seconds: float,
+        now: datetime | None = None,
+    ) -> Mapping[str, Any] | None: ...
+
+    def complete_formalize_queue_job_if_locked(
+        self,
+        task_id: str,
+        worker_id: str,
+    ) -> Mapping[str, Any] | None: ...
+
     def fail_formalize_queue_job(
         self,
         task_id: str,
         error: Mapping[str, Any],
     ) -> Mapping[str, Any] | None: ...
+
+    def fail_formalize_queue_job_if_locked(
+        self,
+        task_id: str,
+        worker_id: str,
+        error: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None: ...
+
+    def summarize_formalize_queue_jobs(
+        self,
+        now: datetime | None = None,
+    ) -> Mapping[str, Any]: ...
+
+    def requeue_stale_formalize_queue_jobs(
+        self,
+        *,
+        now: datetime | None = None,
+        apply: bool = False,
+    ) -> Mapping[str, Any]: ...
 
 
 @dataclass(frozen=True)
@@ -631,12 +664,65 @@ class InMemoryTaskStore:
     ) -> Mapping[str, Any] | None:
         return self.repository.complete_formalize_queue_job(task_id)
 
+    def refresh_formalize_queue_job_lease(
+        self,
+        task_id: str,
+        worker_id: str,
+        lease_seconds: float,
+        now: datetime | None = None,
+    ) -> Mapping[str, Any] | None:
+        return self.repository.refresh_formalize_queue_job_lease(
+            task_id,
+            worker_id,
+            lease_seconds,
+            now,
+        )
+
+    def complete_formalize_queue_job_if_locked(
+        self,
+        task_id: str,
+        worker_id: str,
+    ) -> Mapping[str, Any] | None:
+        return self.repository.complete_formalize_queue_job_if_locked(
+            task_id,
+            worker_id,
+        )
+
     def fail_formalize_queue_job(
         self,
         task_id: str,
         error: Mapping[str, Any],
     ) -> Mapping[str, Any] | None:
         return self.repository.fail_formalize_queue_job(task_id, error)
+
+    def fail_formalize_queue_job_if_locked(
+        self,
+        task_id: str,
+        worker_id: str,
+        error: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None:
+        return self.repository.fail_formalize_queue_job_if_locked(
+            task_id,
+            worker_id,
+            error,
+        )
+
+    def summarize_formalize_queue_jobs(
+        self,
+        now: datetime | None = None,
+    ) -> Mapping[str, Any]:
+        return self.repository.summarize_formalize_queue_jobs(now)
+
+    def requeue_stale_formalize_queue_jobs(
+        self,
+        *,
+        now: datetime | None = None,
+        apply: bool = False,
+    ) -> Mapping[str, Any]:
+        return self.repository.requeue_stale_formalize_queue_jobs(
+            now=now,
+            apply=apply,
+        )
 
 
 class FormalizationPipeline:

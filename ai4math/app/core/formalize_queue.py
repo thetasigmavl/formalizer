@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 import time
 import uuid
@@ -28,6 +29,7 @@ class FormalizeQueueConfig:
     max_concurrent: int = 1
     queue_max_size: int = 2
     lease_seconds: float = 1200.0
+    lease_heartbeat_seconds: float | None = None
     poll_seconds: float = 1.0
 
     def __post_init__(self) -> None:
@@ -37,6 +39,14 @@ class FormalizeQueueConfig:
             raise ValueError("queue_max_size must be at least 1")
         if self.lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
+        heartbeat = self.lease_heartbeat_seconds
+        if heartbeat is None:
+            heartbeat = min(60.0, self.lease_seconds / 3.0)
+            object.__setattr__(self, "lease_heartbeat_seconds", heartbeat)
+        if heartbeat <= 0:
+            raise ValueError("lease_heartbeat_seconds must be positive")
+        if heartbeat >= self.lease_seconds:
+            raise ValueError("lease_heartbeat_seconds must be less than lease_seconds")
         if self.poll_seconds <= 0:
             raise ValueError("poll_seconds must be positive")
 
@@ -76,6 +86,10 @@ class FormalizeQueueService:
         self._executor = ThreadPoolExecutor(
             max_workers=self.config.max_concurrent,
             thread_name_prefix="ai4math-formalize",
+        )
+        self._lifecycle_executor = ThreadPoolExecutor(
+            max_workers=max(1, self.config.max_concurrent),
+            thread_name_prefix="ai4math-formalize-lifecycle",
         )
 
     @property
@@ -123,6 +137,14 @@ class FormalizeQueueService:
                 pass
 
     async def shutdown(self) -> None:
+        log_event(
+            "formalize_queue_shutdown_started",
+            component="core.formalize_queue",
+            details={
+                "worker_task_count": len(self._worker_tasks),
+                "running_jobs": self._running_jobs,
+            },
+        )
         async with self._lock:
             self._stopping = True
             self._wake_event.set()
@@ -141,6 +163,11 @@ class FormalizeQueueService:
         self._running_jobs = 0
         self._idle.set()
         self._executor.shutdown(wait=True)
+        self._lifecycle_executor.shutdown(wait=True)
+        log_event(
+            "formalize_queue_shutdown_drained",
+            component="core.formalize_queue",
+        )
 
     def _ensure_workers_locked(self) -> None:
         if self._stopping:
@@ -190,7 +217,10 @@ class FormalizeQueueService:
                     },
                 )
                 try:
-                    await self._run_job(FormalizeQueueJob(task_id=str(job["task_id"])))
+                    await self._run_job(
+                        FormalizeQueueJob(task_id=str(job["task_id"])),
+                        worker_id=worker_id,
+                    )
                 finally:
                     async with self._lock:
                         self._running_jobs = max(0, self._running_jobs - 1)
@@ -203,31 +233,128 @@ class FormalizeQueueService:
         finally:
             reset_request_id(request_token)
 
-    async def _run_job(self, job: FormalizeQueueJob) -> None:
+    async def _run_job(self, job: FormalizeQueueJob, *, worker_id: str) -> None:
         started_at = time.monotonic()
+        heartbeat_stop = asyncio.Event()
+        heartbeat_task = asyncio.create_task(
+            self._heartbeat_job(job, worker_id, heartbeat_stop)
+        )
+        heartbeat_stopped = False
+
+        async def stop_heartbeat() -> None:
+            nonlocal heartbeat_stopped
+            if heartbeat_stopped:
+                return
+            heartbeat_stop.set()
+            with suppress(asyncio.CancelledError, Exception):
+                await heartbeat_task
+            heartbeat_stopped = True
+
         try:
             task = await self._run_in_executor(self.pipeline.get_task, job.task_id)
             if task is None:
                 raise RuntimeError(f"Formalization task {job.task_id!r} not found")
 
             await self._run_in_executor(self.pipeline.run_existing_task, task)
-            await self._run_in_executor(
-                self.pipeline.store.complete_formalize_queue_job,
+            await stop_heartbeat()
+            completed = await self._run_lifecycle_in_executor(
+                self.pipeline.store.complete_formalize_queue_job_if_locked,
                 job.task_id,
+                worker_id,
             )
+            if completed is None:
+                log_event(
+                    "formalize_queue_complete_skipped",
+                    component="core.formalize_queue",
+                    level="WARNING",
+                    task_id=job.task_id,
+                    status="SKIPPED",
+                    details={
+                        "reason": "owner_mismatch_or_not_running",
+                        "worker_id_digest": digest_identity(worker_id),
+                    },
+                )
+                return
             log_event(
                 "formalize_queue_completed",
                 component="core.formalize_queue",
                 task_id=job.task_id,
                 status="SUCCEEDED",
                 duration_ms=int((time.monotonic() - started_at) * 1000),
+                details={"worker_id_digest": digest_identity(worker_id)},
             )
         except Exception as exc:
-            await self._mark_worker_failed(job, exc)
+            await stop_heartbeat()
+            await self._mark_worker_failed(job, worker_id, exc)
+        finally:
+            await stop_heartbeat()
+
+    async def _heartbeat_job(
+        self,
+        job: FormalizeQueueJob,
+        worker_id: str,
+        stop_event: asyncio.Event,
+    ) -> None:
+        worker_id_digest = digest_identity(worker_id)
+        heartbeat_seconds = float(self.config.lease_heartbeat_seconds or 0.0)
+        while True:
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=heartbeat_seconds)
+                return
+            except asyncio.TimeoutError:
+                pass
+
+            try:
+                refreshed = await self._run_lifecycle_in_executor(
+                    self.pipeline.store.refresh_formalize_queue_job_lease,
+                    job.task_id,
+                    worker_id,
+                    self.config.lease_seconds,
+                )
+            except Exception as exc:
+                log_event(
+                    "formalize_queue_heartbeat_failed",
+                    component="core.formalize_queue",
+                    level="ERROR",
+                    task_id=job.task_id,
+                    status="RUNNING",
+                    details={
+                        "error_class": type(exc).__name__,
+                        "worker_id_digest": worker_id_digest,
+                    },
+                )
+                continue
+
+            if refreshed is None:
+                log_event(
+                    "formalize_queue_lease_lost",
+                    component="core.formalize_queue",
+                    level="WARNING",
+                    task_id=job.task_id,
+                    status="RUNNING",
+                    details={
+                        "reason": "owner_mismatch_or_not_running",
+                        "worker_id_digest": worker_id_digest,
+                    },
+                )
+                return
+
+            log_event(
+                "formalize_queue_heartbeat",
+                component="core.formalize_queue",
+                task_id=job.task_id,
+                status="RUNNING",
+                details={
+                    "lease_expires_at": refreshed.get("lease_expires_at"),
+                    "heartbeat_seconds": heartbeat_seconds,
+                    "worker_id_digest": worker_id_digest,
+                },
+            )
 
     async def _mark_worker_failed(
         self,
         job: FormalizeQueueJob,
+        worker_id: str,
         exc: Exception,
     ) -> None:
         error_record = {
@@ -237,6 +364,29 @@ class FormalizeQueueService:
             "retryable": True,
             "error_type": "worker_error",
         }
+        failed = await self._run_lifecycle_in_executor(
+            self.pipeline.store.fail_formalize_queue_job_if_locked,
+            job.task_id,
+            worker_id,
+            error_record,
+        )
+        if failed is None:
+            log_event(
+                "formalize_queue_fail_skipped",
+                component="core.formalize_queue",
+                level="WARNING",
+                task_id=job.task_id,
+                stage=str(error_record["stage"]),
+                status="SKIPPED",
+                error_type=str(error_record["error_type"]),
+                retryable=bool(error_record["retryable"]),
+                details={
+                    "error_class": type(exc).__name__,
+                    "reason": "owner_mismatch_or_not_running",
+                    "worker_id_digest": digest_identity(worker_id),
+                },
+            )
+            return
         log_event(
             "formalize_queue_failed",
             component="core.formalize_queue",
@@ -246,7 +396,10 @@ class FormalizeQueueService:
             status="FAILED",
             error_type=str(error_record["error_type"]),
             retryable=bool(error_record["retryable"]),
-            details={"error_class": type(exc).__name__},
+            details={
+                "error_class": type(exc).__name__,
+                "worker_id_digest": digest_identity(worker_id),
+            },
         )
         try:
             await self._run_in_executor(
@@ -257,14 +410,6 @@ class FormalizeQueueService:
                 details=error_record["details"],
                 retryable=bool(error_record["retryable"]),
                 error_type=str(error_record["error_type"]),
-            )
-        except Exception:
-            pass
-        try:
-            await self._run_in_executor(
-                self.pipeline.store.fail_formalize_queue_job,
-                job.task_id,
-                error_record,
             )
         except Exception:
             pass
@@ -305,3 +450,12 @@ class FormalizeQueueService:
                 lambda: func(*args, **kwargs),
             )
         return await loop.run_in_executor(self._executor, func, *args)
+
+    async def _run_lifecycle_in_executor(self, func, *args, **kwargs):  # type: ignore[no-untyped-def]
+        loop = asyncio.get_running_loop()
+        if kwargs:
+            return await loop.run_in_executor(
+                self._lifecycle_executor,
+                lambda: func(*args, **kwargs),
+            )
+        return await loop.run_in_executor(self._lifecycle_executor, func, *args)

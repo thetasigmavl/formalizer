@@ -46,6 +46,9 @@ def create_app(
                 max_concurrent=resolved_settings.formalize_max_concurrent,
                 queue_max_size=resolved_settings.formalize_queue_max_size,
                 lease_seconds=resolved_settings.formalize_queue_lease_seconds,
+                lease_heartbeat_seconds=(
+                    resolved_settings.formalize_queue_lease_heartbeat_seconds
+                ),
                 poll_seconds=resolved_settings.formalize_queue_poll_seconds,
             ),
         )

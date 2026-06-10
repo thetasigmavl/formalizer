@@ -40,6 +40,7 @@ IMPORT_CHECKS = (
     ("app.db.session", "DB session"),
     ("alembic.command", "Alembic command"),
     ("app.core.formalize_queue", "queue"),
+    ("app.core.formalize_queue_admin", "queue-admin"),
     ("app.api.rate_limit", "rate limit"),
     ("app.core.observability", "observability"),
 )
@@ -230,8 +231,19 @@ def check_offline_settings() -> list[CheckResult]:
     create_session_factory(engine)
     results.append(CheckResult("db-session", True, "in-memory SQLite engine/session"))
 
-    FormalizeQueueConfig(max_concurrent=1, queue_max_size=2)
-    results.append(CheckResult("queue-config", True, "single-process DB queue config"))
+    queue_config = FormalizeQueueConfig(
+        max_concurrent=1,
+        queue_max_size=2,
+        lease_seconds=30,
+        lease_heartbeat_seconds=5,
+    )
+    results.append(
+        CheckResult(
+            "queue-config",
+            queue_config.lease_heartbeat_seconds == 5,
+            "single-process DB queue config with heartbeat",
+        )
+    )
 
     limiter = create_rate_limiter(settings)
     results.append(

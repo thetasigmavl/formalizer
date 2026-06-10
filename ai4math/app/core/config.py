@@ -61,6 +61,7 @@ class AppSettings:
     formalize_max_concurrent: int = 1
     formalize_queue_max_size: int = 2
     formalize_queue_lease_seconds: float = 1200.0
+    formalize_queue_lease_heartbeat_seconds: float | None = None
     formalize_queue_poll_seconds: float = 1.0
     log_level: str = "INFO"
     structured_logs: bool = True
@@ -149,6 +150,23 @@ class AppSettings:
             raise ConfigurationError(
                 "AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS must be positive"
             )
+        normalized_heartbeat = self.formalize_queue_lease_heartbeat_seconds
+        if normalized_heartbeat is None:
+            normalized_heartbeat = min(60.0, self.formalize_queue_lease_seconds / 3.0)
+        if normalized_heartbeat <= 0:
+            raise ConfigurationError(
+                "AI4MATH_FORMALIZE_QUEUE_LEASE_HEARTBEAT_SECONDS must be positive"
+            )
+        if normalized_heartbeat >= self.formalize_queue_lease_seconds:
+            raise ConfigurationError(
+                "AI4MATH_FORMALIZE_QUEUE_LEASE_HEARTBEAT_SECONDS must be less than "
+                "AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS"
+            )
+        object.__setattr__(
+            self,
+            "formalize_queue_lease_heartbeat_seconds",
+            normalized_heartbeat,
+        )
         if self.formalize_queue_poll_seconds <= 0:
             raise ConfigurationError(
                 "AI4MATH_FORMALIZE_QUEUE_POLL_SECONDS must be positive"
@@ -322,6 +340,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         default=1200.0,
         minimum=0.001,
     )
+    formalize_queue_lease_heartbeat_seconds = _optional_float_env(
+        env_map,
+        "AI4MATH_FORMALIZE_QUEUE_LEASE_HEARTBEAT_SECONDS",
+        minimum=0.001,
+    )
     formalize_queue_poll_seconds = _float_env(
         env_map,
         "AI4MATH_FORMALIZE_QUEUE_POLL_SECONDS",
@@ -374,6 +397,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         formalize_max_concurrent=formalize_max_concurrent,
         formalize_queue_max_size=formalize_queue_max_size,
         formalize_queue_lease_seconds=formalize_queue_lease_seconds,
+        formalize_queue_lease_heartbeat_seconds=(
+            formalize_queue_lease_heartbeat_seconds
+        ),
         formalize_queue_poll_seconds=formalize_queue_poll_seconds,
         log_level=log_level,
         structured_logs=structured_logs,
@@ -438,6 +464,26 @@ def _float_env(
     raw_value = env.get(name)
     if raw_value is None or not raw_value.strip():
         return default
+
+    try:
+        value = float(raw_value)
+    except ValueError as exc:
+        raise ConfigurationError(f"{name} must be a number, got {raw_value!r}") from exc
+
+    if value < minimum:
+        raise ConfigurationError(f"{name} must be at least {minimum}, got {value}")
+    return value
+
+
+def _optional_float_env(
+    env: Mapping[str, str],
+    name: str,
+    *,
+    minimum: float,
+) -> float | None:
+    raw_value = env.get(name)
+    if raw_value is None or not raw_value.strip():
+        return None
 
     try:
         value = float(raw_value)

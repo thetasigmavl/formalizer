@@ -153,6 +153,21 @@ pipeline completion sets `state=SUCCEEDED`, clears the lease, and sets
 (`REJECTED` with a structured worker error) and set the queue job to `FAILED`
 with `last_error`.
 
+P4F keeps this schema and tightens the lifecycle contract. Running workers
+refresh `lease_expires_at` on a heartbeat interval configured by
+`AI4MATH_FORMALIZE_QUEUE_LEASE_HEARTBEAT_SECONDS`, which defaults to the
+smaller of 60 seconds and one third of the lease. Heartbeat refresh, successful
+completion, and failure are owner-guarded: the repository updates the row only
+when `state=RUNNING` and `locked_by` matches the current worker id. A worker
+that lost ownership gets no-op `None` results and must not mark another
+worker's reclaimed job terminal.
+
+The internal queue admin helper uses repository methods only; it does not add
+runtime schema mutation or public API routes. It can summarize counts and
+identify stale `RUNNING` jobs. Stale recovery is dry-run unless explicitly
+applied, and applied recovery only changes expired `RUNNING` jobs back to
+`QUEUED` while clearing `locked_by` and `lease_expires_at`.
+
 Shutdown does not mark a `RUNNING` job terminal. If a process exits while work
 is in flight, a later worker may reclaim it after the lease expires.
 
@@ -304,12 +319,13 @@ bash deploy/p4_preflight.example.sh
 
 The database part of the preflight creates a temporary SQLite database, runs
 Alembic `upgrade head`, verifies the core tables including
-`formalize_queue_jobs`, and checks that current/head revisions resolve. It
-does not touch the configured production database, does not read `.env.local`,
-does not read or create `.env.production`, and does not replace the real
-PostgreSQL rule above: PostgreSQL deployments must still run Alembic
-`upgrade head` against the operator-provided production database before
-traffic.
+`formalize_queue_jobs`, imports the internal queue admin helper, checks queue
+configuration including heartbeat wiring, and checks that current/head
+revisions resolve. It does not touch the configured production database, does
+not read `.env.local`, does not read or create `.env.production`, and does not
+replace the real PostgreSQL rule above: PostgreSQL deployments must still run
+Alembic `upgrade head` against the operator-provided production database
+before traffic.
 
 ## Vector Search
 
