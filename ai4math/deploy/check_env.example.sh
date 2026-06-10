@@ -75,6 +75,19 @@ require_positive_number() {
   fi
 }
 
+require_bool() {
+  local name="$1"
+  local value="${!name:-}"
+
+  case "$value" in
+    true|false) echo "$name: ok" ;;
+    *)
+      echo "$name: expected-true-or-false"
+      status=1
+      ;;
+  esac
+}
+
 count_product_keys() {
   local raw="${AI4MATH_API_KEYS:-}"
   local count=0
@@ -121,6 +134,8 @@ esac
 require_exact AI4MATH_DATABASE_URL sqlite:////data/ai4math.db
 require_exact AI4MATH_LEAN_PROJECT_DIR /lean-project
 require_positive_number AI4MATH_LEAN_TIMEOUT_SECONDS
+require_bool AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED
+require_bool AI4MATH_LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED
 require_exact AI4MATH_ENABLE_EXTERNAL_RETRIEVAL false
 
 if [[ "$status" -eq 0 ]]; then

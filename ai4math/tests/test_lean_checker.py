@@ -63,6 +63,43 @@ class FakeLeanRunner:
         candidate = (cwd / command_tuple[-1]).read_text(encoding="utf-8")
         self.candidates.append(candidate)
 
+        is_direct_lean = command_tuple[:1] == ("lean",)
+
+        if is_direct_lean and "fast_path_unknown_identifier_fallback" in candidate:
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:5:8: error: unknown identifier 'mystery'",
+            )
+
+        if is_direct_lean and "fast_path_timeout_test" in candidate:
+            raise subprocess.TimeoutExpired(
+                list(command_tuple),
+                timeout_seconds,
+                output=b"fast stdout",
+                stderr=b"fast timeout",
+            )
+
+        if is_direct_lean and "fast_path_syntax_error_test" in candidate:
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:5:8: error: syntax error",
+            )
+
+        if is_direct_lean and "fast_path_other_error_test" in candidate:
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:5:8: error: unexpected checker failure",
+            )
+
+        if is_direct_lean and "fast_path_file_not_found_test" in candidate:
+            raise FileNotFoundError("lean")
+
         if "generated_import_fail_then_fallback" in candidate and candidate.startswith(
             "import Std"
         ):
@@ -168,6 +205,8 @@ class LeanCheckerTests(unittest.TestCase):
         lean_code: str,
         *,
         import_strategy: str | None = None,
+        fast_path_enabled: bool | None = False,
+        fast_path_fallback_enabled: bool | None = None,
     ) -> tuple[LeanCheckResult, FakeLeanRunner]:
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
@@ -176,6 +215,8 @@ class LeanCheckerTests(unittest.TestCase):
                 project_dir=project_dir,
                 runner=runner,
                 import_strategy=import_strategy,
+                fast_path_enabled=fast_path_enabled,
+                fast_path_fallback_enabled=fast_path_fallback_enabled,
             ).check(lean_code)
         return result, runner
 
@@ -192,7 +233,11 @@ class LeanCheckerTests(unittest.TestCase):
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
             write_minimal_lake_project(project_dir)
-            result = LeanChecker(project_dir=project_dir, runner=runner).check(
+            result = LeanChecker(
+                project_dir=project_dir,
+                runner=runner,
+                fast_path_enabled=False,
+            ).check(
                 """\
 import Std
 
@@ -212,6 +257,210 @@ theorem default_import_strategy_uses_mathlib : True := by
         self.assertTrue(runner.candidates[0].startswith("import Mathlib\n"))
         self.assertNotIn("import Std", runner.candidates[0])
 
+    def test_init_safe_nat_equality_uses_direct_lean_fast_path_by_default(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+theorem nat_eq_self (n : Nat) : n = n := by
+  sorry
+""",
+            fast_path_enabled=True,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0][0][0], "lean")
+        self.assertEqual(result.checker_backend, "subprocess")
+        self.assertEqual(result.checker_command_kind, "direct_lean")
+        self.assertTrue(result.fast_path_attempted)
+        self.assertTrue(result.fast_path_used)
+        self.assertFalse(result.import_fallback_used)
+        self.assertEqual(result.checked_imports, ("Init",))
+        self.assertEqual(result.original_imports, ())
+        self.assertTrue(result.import_minimized)
+        self.assertTrue(runner.candidates[0].startswith("import Init\n"))
+        result_dict = result.to_dict()
+        for key in (
+            "checker_backend",
+            "checker_command_kind",
+            "fast_path_attempted",
+            "fast_path_used",
+            "fast_path_fallback_reason",
+            "checked_imports",
+            "original_imports",
+        ):
+            self.assertIn(key, result_dict)
+        self.assertEqual(
+            result.import_attempts[0]["checker_command_kind"],
+            "direct_lean",
+        )
+
+    def test_std_import_init_safe_nat_equality_minimizes_to_init_fast_path(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Std
+
+set_option autoImplicit false
+
+theorem std_import_nat_eq_self (n : Nat) : n = n := by
+  sorry
+""",
+            fast_path_enabled=True,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0][0][0], "lean")
+        self.assertTrue(result.fast_path_used)
+        self.assertEqual(result.original_imports, ("Std",))
+        self.assertEqual(result.checked_imports, ("Init",))
+        self.assertTrue(result.import_minimized)
+        self.assertTrue(runner.candidates[0].startswith("import Init\n"))
+        self.assertNotIn("import Std", runner.candidates[0])
+
+    def test_mathlib_and_non_init_symbols_do_not_use_direct_init_fast_path(self) -> None:
+        cases = {
+            "explicit_mathlib": """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem explicit_mathlib_nat_eq_self (n : Nat) : n = n := by
+  sorry
+""",
+            "finset": """\
+import Std
+
+set_option autoImplicit false
+
+theorem finset_not_fast_path (n : Nat) :
+    (Finset.range n).sum (fun k => k) = n := by
+  sorry
+""",
+            "group": """\
+import Std
+
+set_option autoImplicit false
+
+theorem group_not_fast_path {G : Type} [Group G] (a : G) : a = a := by
+  sorry
+""",
+            "real": """\
+import Std
+
+set_option autoImplicit false
+
+theorem real_not_fast_path (x : Real) : x = x := by
+  sorry
+""",
+            "bigoperators": """\
+import Std
+
+set_option autoImplicit false
+
+theorem bigoperators_not_fast_path : BigOperators = BigOperators := by
+  sorry
+""",
+        }
+
+        for name, code in cases.items():
+            with self.subTest(name=name):
+                result, runner = self.check_with_fake_runner(
+                    code,
+                    fast_path_enabled=True,
+                )
+                self.assertTrue(result.passed)
+                self.assertEqual(len(runner.calls), 1)
+                self.assertEqual(runner.calls[0][0][:3], ("lake", "env", "lean"))
+                self.assertFalse(result.fast_path_attempted)
+                self.assertFalse(result.fast_path_used)
+                self.assertEqual(result.checker_command_kind, "lake_env_lean")
+                self.assertTrue(result.fast_path_fallback_reason)
+
+    def test_fast_path_unknown_identifier_can_fallback_when_original_not_init_only(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Std
+
+set_option autoImplicit false
+
+theorem fast_path_unknown_identifier_fallback : True := by
+  sorry
+""",
+            fast_path_enabled=True,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertEqual(len(runner.calls), 2)
+        self.assertEqual(runner.calls[0][0][0], "lean")
+        self.assertEqual(runner.calls[1][0][:3], ("lake", "env", "lean"))
+        self.assertTrue(runner.candidates[0].startswith("import Init\n"))
+        self.assertTrue(runner.candidates[1].startswith("import Mathlib\n"))
+        self.assertTrue(result.fast_path_attempted)
+        self.assertFalse(result.fast_path_used)
+        self.assertIn("UNKNOWN_IDENTIFIER", result.fast_path_fallback_reason or "")
+        self.assertEqual(result.checker_command_kind, "lake_env_lean")
+        self.assertEqual(result.checked_imports, ("Mathlib",))
+        self.assertEqual(result.original_imports, ("Std",))
+        self.assertEqual(
+            [attempt["attempt"] for attempt in result.import_attempts],
+            ["init_fast_path", "mathlib"],
+        )
+
+    def test_fast_path_unknown_identifier_does_not_fallback_for_explicit_init_only(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Init
+
+set_option autoImplicit false
+
+theorem fast_path_unknown_identifier_fallback : True := by
+  sorry
+""",
+            fast_path_enabled=True,
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.UNKNOWN_IDENTIFIER)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0][0][0], "lean")
+        self.assertTrue(result.fast_path_attempted)
+        self.assertTrue(result.fast_path_used)
+        self.assertIsNone(result.fast_path_fallback_reason)
+
+    def test_fast_path_timeout_syntax_nonzero_and_execution_error_remain_failed(self) -> None:
+        cases = (
+            ("fast_path_timeout_test", LeanCheckStatus.TIMEOUT, None),
+            ("fast_path_syntax_error_test", LeanCheckStatus.SYNTAX_ERROR, 1),
+            ("fast_path_other_error_test", LeanCheckStatus.OTHER_ERROR, 1),
+            ("fast_path_file_not_found_test", LeanCheckStatus.OTHER_ERROR, None),
+        )
+
+        for theorem_name, expected_status, expected_returncode in cases:
+            with self.subTest(theorem_name=theorem_name):
+                result, runner = self.check_with_fake_runner(
+                    f"""\
+import Std
+
+set_option autoImplicit false
+
+theorem {theorem_name} : True := by
+  sorry
+""",
+                    fast_path_enabled=True,
+                )
+
+                self.assertFalse(result.passed)
+                self.assertEqual(result.status, expected_status)
+                self.assertEqual(result.returncode, expected_returncode)
+                self.assertEqual(len(runner.calls), 1)
+                self.assertEqual(runner.calls[0][0][0], "lean")
+                self.assertTrue(result.fast_path_attempted)
+                self.assertTrue(result.fast_path_used)
+                self.assertFalse(result.import_fallback_used)
+                self.assertIsNone(result.fast_path_fallback_reason)
+
     def test_generated_import_strategy_passes_without_fallback(self) -> None:
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
@@ -220,6 +469,7 @@ theorem default_import_strategy_uses_mathlib : True := by
                 project_dir=project_dir,
                 runner=runner,
                 import_strategy="generated_with_mathlib_fallback",
+                fast_path_enabled=False,
             ).check(
                 """\
 import Std
@@ -247,6 +497,7 @@ theorem generated_import_success : True := by
                 project_dir=project_dir,
                 runner=runner,
                 import_strategy="generated_with_mathlib_fallback",
+                fast_path_enabled=False,
             ).check(
                 """\
 import Std
@@ -329,6 +580,7 @@ theorem generated_and_mathlib_fail : True := by
                 project_dir=project_dir,
                 runner=runner,
                 import_strategy="generated_with_mathlib_fallback",
+                fast_path_enabled=False,
             ).check(
                 """\
 import Std; #eval IO.println "boom"
@@ -356,6 +608,7 @@ theorem unsafe_import_string_fallback : True := by
                 project_dir=project_dir,
                 runner=runner,
                 import_strategy="generated_with_mathlib_fallback",
+                fast_path_enabled=False,
             ).check(
                 """\
 import Mathlib.Ai4Math.GeneratedImportProbe.DoesNotExist
@@ -389,6 +642,7 @@ theorem p2c7_invalid_import_module_fallback (n : Nat) : n = n := by
                 project_dir=project_dir,
                 runner=runner,
                 import_strategy="generated_with_mathlib_fallback",
+                fast_path_enabled=False,
             ).check(
                 """\
 set_option autoImplicit false
@@ -414,6 +668,7 @@ theorem missing_imports_use_mathlib_fallback : True := by
                 project_dir=project_dir,
                 runner=runner,
                 import_strategy="generated_with_mathlib_fallback",
+                fast_path_enabled=False,
             ).check(
                 """\
 import Std

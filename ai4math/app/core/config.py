@@ -40,6 +40,8 @@ class AppSettings:
     lean_timeout_seconds: float = 30.0
     lean_checker_backend: str = "subprocess"
     lean_import_strategy: str = DEFAULT_LEAN_IMPORT_STRATEGY
+    lean_checker_fast_path_enabled: bool = True
+    lean_checker_fast_path_fallback_enabled: bool = True
     lean_worker_command: str | None = None
     lean_worker_startup_timeout_seconds: float = 30.0
     lean_worker_max_checks: int = 100
@@ -229,6 +231,16 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         default=DEFAULT_LEAN_IMPORT_STRATEGY,
         choices=set(SUPPORTED_LEAN_IMPORT_STRATEGIES),
     )
+    lean_checker_fast_path_enabled = _bool_env(
+        env_map,
+        "AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED",
+        default=True,
+    )
+    lean_checker_fast_path_fallback_enabled = _bool_env(
+        env_map,
+        "AI4MATH_LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED",
+        default=True,
+    )
     lean_worker_command = _optional_str(env_map.get("AI4MATH_LEAN_WORKER_COMMAND"))
     lean_worker_startup_timeout_seconds = _float_env(
         env_map,
@@ -376,6 +388,10 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         lean_timeout_seconds=lean_timeout_seconds,
         lean_checker_backend=lean_checker_backend,
         lean_import_strategy=lean_import_strategy,
+        lean_checker_fast_path_enabled=lean_checker_fast_path_enabled,
+        lean_checker_fast_path_fallback_enabled=(
+            lean_checker_fast_path_fallback_enabled
+        ),
         lean_worker_command=lean_worker_command,
         lean_worker_startup_timeout_seconds=lean_worker_startup_timeout_seconds,
         lean_worker_max_checks=lean_worker_max_checks,

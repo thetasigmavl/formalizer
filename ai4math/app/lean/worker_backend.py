@@ -66,6 +66,8 @@ class JSONLinesLeanWorkerBackend:
                 message=f"Rejected by sanitizer: {exc}",
                 rejected_by_sanitizer=True,
                 sanitizer_reason=exc.reason,
+                checker_backend=self.name,
+                checker_command_kind="worker",
             )
 
         with self._lock:
@@ -114,6 +116,8 @@ class JSONLinesLeanWorkerBackend:
                     candidate_path=None,
                     sanitized_code=sanitized.code,
                     message="Lean worker check timed out",
+                    checker_backend=self.name,
+                    checker_command_kind="worker",
                 )
             except Exception as exc:
                 elapsed = time.monotonic() - start
@@ -337,6 +341,8 @@ def _response_to_result(
         candidate_path=_optional_text(response.get("candidate_path")),
         sanitized_code=sanitized_code,
         message=_optional_text(response.get("message")) or status.value,
+        checker_backend="worker",
+        checker_command_kind="worker",
     )
 
 
@@ -365,6 +371,8 @@ def _failed_result(
         candidate_path=None,
         sanitized_code=sanitized_code,
         message=message,
+        checker_backend="worker",
+        checker_command_kind="worker",
     )
 
 

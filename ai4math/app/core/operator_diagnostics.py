@@ -152,6 +152,12 @@ def safe_config_summary(settings: AppSettings) -> JsonDict:
         "product_key_count": len(settings.product_api_keys),
         "external_retrieval_enabled": settings.enable_external_retrieval,
         "llm_provider": settings.llm_provider,
+        "lean_checker_backend": settings.lean_checker_backend,
+        "lean_import_strategy": settings.lean_import_strategy,
+        "lean_checker_fast_path_enabled": settings.lean_checker_fast_path_enabled,
+        "lean_checker_fast_path_fallback_enabled": (
+            settings.lean_checker_fast_path_fallback_enabled
+        ),
     }
 
 

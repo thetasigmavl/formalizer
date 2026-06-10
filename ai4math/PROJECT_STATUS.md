@@ -345,6 +345,36 @@
   decision gate are complete. P2C did not implement proof generation, did not
   weaken Lean checking, did not make public `/formalize` latency a solved
   problem, and did not change the human-review trusted write boundary.
+- Lean checker latency fast path is implemented for conservative Init-safe
+  theorem statements. The subprocess checker now can route surface-checked
+  `Nat`/`Int`/`Bool`/`Prop` equality and basic-logic statements through direct
+  `lean` with checked `import Init` instead of `lake env lean`, including a
+  conservative minimization of explicit `import Std` only when the theorem
+  surface is Init-safe. Explicit `Mathlib` imports, `Finset`, `Fintype`, `Set`,
+  `Real`, `Rat`, algebraic structures such as `Group`/`CommGroup`/`Monoid`,
+  `BigOperators`, sums/ranges, tactics such as `ring`/`linarith`/`simp?`, and
+  unknown identifiers stay on the normal Lake/Mathlib checker path. The
+  default flags are
+  `AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED=true` and
+  `AI4MATH_LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED=true`; invalid boolean
+  values fail closed. Direct fast-path results still come from real Lean and
+  only `PASS_WITH_SORRY` passes. `TIMEOUT`, `SYNTAX_ERROR`, nonzero exits,
+  crashes, unknown identifiers, import errors, and sanitizer rejections remain
+  failed hard gates. `LeanCheckResult` now records `checker_backend`,
+  `checker_command_kind`, `fast_path_attempted`, `fast_path_used`,
+  `fast_path_fallback_reason`, `checked_imports`, `original_imports`, and
+  `import_minimized`. This did not change production verdict thresholds,
+  semantic validation scoring, proof-generation scope, human review, or
+  trusted writes.
+- A new checker-path benchmark helper is available as
+  `python -m app.lean.checker_path_benchmark`. It defaults to dry-run and does
+  not execute Lean/Lake unless `--run-real` is passed. The default small cases
+  cover direct `lean` + `import Init` + Nat equality, `lake env lean` +
+  `import Init` + Nat equality, and `lake env lean` + `import Std` + Nat
+  equality. The heavy `import Mathlib` benchmark is excluded unless
+  `--include-mathlib-heavy` is explicitly passed. Reports include command
+  kind, imports, duration, exit status, stdout/stderr previews, and
+  timeout/syntax/nonzero/skip classifications.
 - P2D.1 async formalize queue MVP was implemented and is now superseded by
   P4B. It changed public `POST /formalize` to return a persisted in-progress
   task quickly while background work runs the existing pipeline and
@@ -498,6 +528,13 @@
   baseline.
 - Lean hard gates remain strict. Only `PASS_WITH_SORRY` passes; `TIMEOUT`,
   `SYNTAX_ERROR`, and other Lean failures still reject the candidate.
+- Simple Init/Nat-level statements can now use the direct `lean` checker path
+  when `AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED=true`. This is a command-path
+  optimization only: Lean is still run, sanitizer gates still apply, and
+  semantic validation plus human review remain unchanged. Use
+  `python -m app.lean.checker_path_benchmark --run-real` for the small
+  direct-vs-Lake benchmark; add `--include-mathlib-heavy` only for an
+  operator-approved heavy Mathlib timing run.
 - Lean checker backend selection is currently conservative:
   `AI4MATH_LEAN_CHECKER_BACKEND=subprocess` is the default and production
   rollback value. `worker` is experimental and opt-in through
@@ -596,28 +633,22 @@
 - Current latency conclusion: public Lean-backed requests can take about 8-9
   minutes end to end on the verified small VPS because Lean/Mathlib runtime
   dominates. Short-term acceptable MVP behavior is that the public site works
-  but Lean-backed request latency is several minutes. P2C design keeps the
-  subprocess checker and full Mathlib import strategy as default/rollback,
-  with worker/service and narrow-import experiments gated by direct-checker
-  evidence. P2D async queue and frontend polling do not make Lean faster; they
-  are verified API/UX availability fixes so long formalization work does not
-  block public health and polling routes. P2C.5
-  verified that narrow imports can make a trivial direct checker case much
-  faster, but it is not yet a production `/formalize` latency fix. P2C.6 has
-  connected safe import suggestions to the candidate path. P2C.7 now has a
-  partial VPS direct checker result showing large speedups for `init_true` and
-  `nat_arithmetic`, but heavier `Finset`/fallback probe cases did not complete
-  in that result. P2C.8 hardens the benchmark helper with safe default light
-  cases, explicit heavy/all selection, progress output, and partial reports.
-  P2C.9 adds an offline decision gate over benchmark JSON reports so any
-  possible low-risk narrow-import opt-in is based on completed direct-checker
-  evidence rather than public `/formalize` assumptions. A future production
-  opt-in should be considered only if the gate reports stable
-  `PASS_WITH_SORRY`, no generated fallback, no failures, low operational risk,
-  and a significant speedup on realistic candidates, followed by explicit
-  human/operator approval and rollback testing. Native warm Lean
-  worker/service work remains a later option if narrow imports do not deliver
-  enough latency improvement.
+  but Mathlib-backed request latency can still be several minutes. The new
+  direct `lean` Init-safe fast path is intended to remove the Lake/Mathlib
+  cost for trivial core statements such as Nat equality; it does not claim
+  speedups for `Finset`, group theory, real analysis, or other Mathlib-heavy
+  statements. P2D async queue and frontend polling do not make Lean faster;
+  they are verified API/UX availability fixes so long formalization work does
+  not block public health and polling routes. P2C.5 verified that narrow
+  imports can make a trivial direct checker case much faster, but it was not a
+  production `/formalize` latency fix by itself. P2C.6 connected safe import
+  suggestions to the candidate path. P2C.7 has a partial VPS direct checker
+  result showing large speedups for `init_true` and `nat_arithmetic`, but
+  heavier `Finset`/fallback probe cases did not complete in that result.
+  P2C.8/P2C.9 remain the historical import-strategy benchmark and decision
+  gate, while `app.lean.checker_path_benchmark` measures the new
+  direct-lean-vs-Lake command path. Native warm Lean worker/service work
+  remains a later option for Mathlib-heavy latency.
 - P3A semantic reliability offline toolchain is complete. It includes the
   normalized issue taxonomy, offline semantic audit harness, deterministic
   `aria_scorer_v0` diagnostics, benchmark semantic labels, curated number

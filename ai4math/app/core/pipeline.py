@@ -765,6 +765,12 @@ class FormalizationPipeline:
                     ),
                     worker_max_checks=resolved_settings.lean_worker_max_checks,
                     import_strategy=resolved_settings.lean_import_strategy,
+                    fast_path_enabled=(
+                        resolved_settings.lean_checker_fast_path_enabled
+                    ),
+                    fast_path_fallback_enabled=(
+                        resolved_settings.lean_checker_fast_path_fallback_enabled
+                    ),
                 )
                 self.lean_checker = checker.check
                 self._close_callbacks.append(checker.close)
@@ -780,6 +786,12 @@ class FormalizationPipeline:
                     ),
                     worker_max_checks=resolved_settings.lean_worker_max_checks,
                     import_strategy=resolved_settings.lean_import_strategy,
+                    fast_path_enabled=(
+                        resolved_settings.lean_checker_fast_path_enabled
+                    ),
+                    fast_path_fallback_enabled=(
+                        resolved_settings.lean_checker_fast_path_fallback_enabled
+                    ),
                 )
         else:
             self.lean_checker = lean_checker

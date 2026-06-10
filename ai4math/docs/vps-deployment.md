@@ -551,6 +551,73 @@ benchmark compares
 snippets only. It does not call `/formalize`, LLM providers, Loogle, review
 endpoints, or trusted-data write paths.
 
+The Lean checker latency fast path is a separate command-path optimization.
+For candidates that are conservatively Init-safe, such as a simple Nat
+equality theorem, the subprocess checker can run direct `lean` with checked
+`import Init` instead of `lake env lean`. This still runs Lean and still
+requires `PASS_WITH_SORRY`; it does not bypass the sanitizer, semantic
+validation, human review, or trusted writes. Mathlib/Std-specific or uncertain
+statements stay on the normal Lake/Mathlib path. The default flags are:
+
+```dotenv
+AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED=true
+AI4MATH_LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED=true
+```
+
+Disable the fast path for rollback with:
+
+```dotenv
+AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED=false
+```
+
+Run the small command-path benchmark inside the backend container only when an
+operator explicitly wants Lean checker timing data. The default command is a
+dry run and does not execute Lean/Lake:
+
+```bash
+cd /opt/ai4math/app/ai4math
+AI4MATH_ENV_FILE=.env.production \
+AI4MATH_DATA_DIR=/opt/ai4math/data \
+AI4MATH_LEAN_PROJECT_HOST_DIR=/opt/ai4math/lean-project \
+docker compose --env-file .env.production -f docker-compose.example.yml \
+  run --rm ai4math-api python -m app.lean.checker_path_benchmark
+```
+
+Run the real small benchmark with explicit opt-in:
+
+```bash
+cd /opt/ai4math/app/ai4math
+AI4MATH_ENV_FILE=.env.production \
+AI4MATH_DATA_DIR=/opt/ai4math/data \
+AI4MATH_LEAN_PROJECT_HOST_DIR=/opt/ai4math/lean-project \
+docker compose --env-file .env.production -f docker-compose.example.yml \
+  run --rm ai4math-api python -m app.lean.checker_path_benchmark \
+    --run-real \
+    --project-dir /lean-project \
+    --timeout 120 \
+    --output /data/lean-checker-path-small.json \
+    --markdown-output /data/lean-checker-path-small.md
+```
+
+The default real small cases are:
+
+```text
+direct lean + import Init + Nat equality
+lake env lean + import Init + Nat equality
+lake env lean + import Std + Nat equality
+```
+
+Do not run the heavy Mathlib timing case as a routine check. It is excluded by
+default and requires explicit opt-in:
+
+```bash
+python -m app.lean.checker_path_benchmark --run-real --include-mathlib-heavy
+```
+
+The checker-path report records command kind, imports, duration, exit status,
+stdout/stderr previews, and classifications such as `PASS_WITH_SORRY`,
+`TIMEOUT`, `SYNTAX_ERROR`, `NONZERO_EXIT`, `SKIPPED`, or `DRY_RUN`.
+
 `deploy/benchmark_lean_import_strategy.example.sh` is a host-side wrapper that
 must be run from the VPS repository root. It is not copied into the API Docker
 image; the wrapper starts the API container and runs

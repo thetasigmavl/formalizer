@@ -266,6 +266,8 @@ class LLMProviderSelectionTests(unittest.TestCase):
             worker_startup_timeout_seconds: float,
             worker_max_checks: int,
             import_strategy: str,
+            fast_path_enabled: bool,
+            fast_path_fallback_enabled: bool,
         ) -> dict[str, object]:
             calls.append(
                 {
@@ -276,6 +278,8 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "worker_startup_timeout_seconds": worker_startup_timeout_seconds,
                     "worker_max_checks": worker_max_checks,
                     "import_strategy": import_strategy,
+                    "fast_path_enabled": fast_path_enabled,
+                    "fast_path_fallback_enabled": fast_path_fallback_enabled,
                 }
             )
             return {
@@ -304,6 +308,8 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "AI4MATH_LEAN_TIMEOUT_SECONDS": "180",
                     "AI4MATH_LEAN_CHECKER_BACKEND": "subprocess",
                     "AI4MATH_LEAN_IMPORT_STRATEGY": "generated_with_mathlib_fallback",
+                    "AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED": "false",
+                    "AI4MATH_LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED": "true",
                     "AI4MATH_DATABASE_URL": "sqlite:///:memory:",
                 },
                 clear=True,
@@ -331,9 +337,32 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "worker_startup_timeout_seconds": 30.0,
                     "worker_max_checks": 100,
                     "import_strategy": "generated_with_mathlib_fallback",
+                    "fast_path_enabled": False,
+                    "fast_path_fallback_enabled": True,
                 }
             ],
         )
+
+    def test_lean_checker_fast_path_config_reads_environment(self) -> None:
+        settings = load_settings(
+            {
+                "AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED": "false",
+                "AI4MATH_LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED": "false",
+            }
+        )
+
+        self.assertFalse(settings.lean_checker_fast_path_enabled)
+        self.assertFalse(settings.lean_checker_fast_path_fallback_enabled)
+
+        defaults = load_settings({})
+        self.assertTrue(defaults.lean_checker_fast_path_enabled)
+        self.assertTrue(defaults.lean_checker_fast_path_fallback_enabled)
+
+        with self.assertRaisesRegex(
+            ConfigurationError,
+            "AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED",
+        ):
+            load_settings({"AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED": "sometimes"})
 
     def test_default_pipeline_passes_worker_settings_to_lean_checker(self) -> None:
         calls: list[dict[str, object]] = []
@@ -349,6 +378,8 @@ class LLMProviderSelectionTests(unittest.TestCase):
                 worker_startup_timeout_seconds: float,
                 worker_max_checks: int,
                 import_strategy: str,
+                fast_path_enabled: bool,
+                fast_path_fallback_enabled: bool,
             ) -> None:
                 calls.append(
                     {
@@ -359,6 +390,8 @@ class LLMProviderSelectionTests(unittest.TestCase):
                         "worker_startup_timeout_seconds": worker_startup_timeout_seconds,
                         "worker_max_checks": worker_max_checks,
                         "import_strategy": import_strategy,
+                        "fast_path_enabled": fast_path_enabled,
+                        "fast_path_fallback_enabled": fast_path_fallback_enabled,
                     }
                 )
 
@@ -395,6 +428,8 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "AI4MATH_LEAN_WORKER_STARTUP_TIMEOUT_SECONDS": "9",
                     "AI4MATH_LEAN_WORKER_MAX_CHECKS": "3",
                     "AI4MATH_LEAN_IMPORT_STRATEGY": "generated_with_mathlib_fallback",
+                    "AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED": "true",
+                    "AI4MATH_LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED": "false",
                     "AI4MATH_DATABASE_URL": "sqlite:///:memory:",
                 },
                 clear=True,
@@ -423,6 +458,8 @@ class LLMProviderSelectionTests(unittest.TestCase):
                     "worker_startup_timeout_seconds": 9.0,
                     "worker_max_checks": 3,
                     "import_strategy": "generated_with_mathlib_fallback",
+                    "fast_path_enabled": True,
+                    "fast_path_fallback_enabled": False,
                 },
                 {"closed": True},
             ],

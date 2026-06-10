@@ -62,6 +62,15 @@ changes request scheduling only: the default Lean checker backend is still
 subprocess plus `lake env lean`, and `TIMEOUT`, `SYNTAX_ERROR`, nonzero exits,
 and checker crashes remain failed hard gates.
 
+The Lean checker latency fast path adds one production-safe subprocess command
+optimization for simple Init-level theorem statements. When the sanitized
+candidate surface is conservatively classified as Init-safe, the checker
+rewrites the checked import block to `import Init` and invokes direct `lean`
+instead of `lake env lean`. This is still real Lean checking and only
+`PASS_WITH_SORRY` passes. It does not bypass the sanitizer, semantic
+validation, human review, or any trusted-write boundary. Mathlib/Std-specific
+or uncertain statements stay on the existing Lake/Mathlib path.
+
 ## Current Runtime Path
 
 Current path for a normal `/formalize` task:
@@ -76,8 +85,10 @@ LLM formalizer
   -> app.lean.checker.check_lean_candidate
   -> LeanChecker.check
   -> sanitize_lean_candidate
-  -> .ai4math_tmp/candidate_*/Candidate.lean
-  -> lake env lean .ai4math_tmp/candidate_*/Candidate.lean
+  -> if Init-safe: .ai4math_tmp/candidate_*/Candidate.lean
+  -> if Init-safe: lean .ai4math_tmp/candidate_*/Candidate.lean
+  -> otherwise: .ai4math_tmp/candidate_*/Candidate.lean
+  -> otherwise: lake env lean .ai4math_tmp/candidate_*/Candidate.lean
   -> LeanCheckResult
   -> SemanticValidator hard gates
   -> rank for HUMAN_REVIEW or REJECTED
@@ -133,6 +144,18 @@ mathlib
 generated_with_mathlib_fallback
 ```
 
+The Init-safe direct checker fast path is controlled separately:
+
+```text
+AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED=true
+AI4MATH_LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED=true
+```
+
+Unknown boolean values fail closed during settings/checker construction. The
+fast path is enabled by default only for the subprocess backend. The worker
+backend remains experimental and does not use direct `lean` because its
+protocol does not model command-kind selection.
+
 `check_lean_candidate` constructs `LeanChecker`, which delegates to a
 `LeanCheckerBackend`. The current `SubprocessLeanCheckerBackend` resolves the
 project directory from the explicit argument, then
@@ -159,6 +182,31 @@ directory exists and contains:
 
 The subprocess runner is `subprocess.run(..., capture_output=True, text=True,
 check=False, timeout=timeout_seconds)`.
+
+For Init-safe candidates, `LeanChecker.check` may instead call
+`SubprocessLeanCheckerBackend.check_direct`, which writes the same temporary
+candidate file and invokes:
+
+```text
+lean .ai4math_tmp/candidate_*/Candidate.lean
+```
+
+The direct command receives sanitized code with checked imports rewritten to
+`import Init`. It captures the same stdout, stderr, return code, elapsed time,
+timeout, project directory, candidate path, and sanitized code fields. The
+result report also records:
+
+```text
+checker_backend
+checker_command_kind        # direct_lean | lake_env_lean | worker
+import_strategy
+fast_path_attempted
+fast_path_used
+fast_path_fallback_reason
+checked_imports
+original_imports
+import_minimized
+```
 
 The experimental worker backend path is:
 
@@ -210,6 +258,28 @@ tokens are skipped before the generated-import attempt; the checker then uses
 the full Mathlib fallback. The backend still runs the sanitizer before every
 actual check attempt.
 
+The Init-safe direct command path is more conservative than the generated
+import strategy. It is allowed only for surface syntax using core objects such
+as `Nat`, `Int`, `Bool`, `Prop`, equality, theorem parameters, and basic logic,
+with the final theorem body still exactly `by sorry`. It can minimize an
+explicit `import Std` to checked `import Init` only when the rest of the
+statement is clearly Init-safe, such as a Nat equality statement.
+
+It must not run for explicit `Mathlib` imports or surface syntax involving
+`Finset`, `Fintype`, `Set`, `Real`, `Rat`, algebraic structures such as
+`Group`, `CommGroup`, `Monoid`, or `Semigroup`, `BigOperators`, sums/ranges,
+Mathlib namespaces/modules, unknown qualified identifiers, or tactics such as
+`ring`, `linarith`, `norm_num`, `omega`, `simp`, or `simp?`. Unknown or
+uncertain syntax stays on the normal Lake/Mathlib path.
+
+If a direct Init attempt returns `UNKNOWN_IDENTIFIER` or `IMPORT_ERROR` and the
+original candidate was not explicitly Init-only, the checker may fall back to
+the normal configured checker path. `TIMEOUT`, `SYNTAX_ERROR`, nonzero
+unclassified failures, crashes, and explicit Init-only failures are not
+swallowed by the fast path. They remain failed Lean hard gates unless the
+normal fallback was explicitly allowed and independently returns
+`PASS_WITH_SORRY`.
+
 ### Sanitizer Contract
 
 The checker rejects forbidden candidates before Lean runs. The sanitizer:
@@ -258,6 +328,43 @@ every other status set `passed = false`.
 Subprocess timeout raises `subprocess.TimeoutExpired`; the checker converts it
 to `LeanCheckStatus.TIMEOUT`, `passed = false`, `returncode = None`, and
 message `Lean check timed out`.
+
+## Checker Path Benchmark
+
+`app.lean.checker_path_benchmark` is an offline operator helper for measuring
+the command path itself. It does not call `/formalize`, LLM providers, Loogle,
+review endpoints, or trusted writes. By default it is a dry run and does not
+execute Lean or Lake:
+
+```bash
+python -m app.lean.checker_path_benchmark
+```
+
+Real small checks are explicit opt-in:
+
+```bash
+python -m app.lean.checker_path_benchmark --run-real --timeout 120
+```
+
+The default small cases are:
+
+```text
+direct lean + import Init + Nat equality
+lake env lean + import Init + Nat equality
+lake env lean + import Std + Nat equality
+```
+
+The heavy Mathlib case is disabled unless explicitly requested:
+
+```bash
+python -m app.lean.checker_path_benchmark --run-real --include-mathlib-heavy
+```
+
+Reports can be JSON and optionally Markdown. Each run records command kind,
+imports, duration, exit status, stdout/stderr previews, and classifications
+such as `PASS_WITH_SORRY`, `TIMEOUT`, `SYNTAX_ERROR`, `NONZERO_EXIT`,
+`SKIPPED`, or `DRY_RUN`. Missing Lean/Lake executables or missing Lake project
+files are reported as explainable skipped runs, not as validation passes.
 
 ### Pipeline Consumption
 

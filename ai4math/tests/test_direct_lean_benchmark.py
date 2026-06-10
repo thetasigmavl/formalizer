@@ -49,6 +49,8 @@ class FakeDirectChecker:
         timeout_seconds: float,
         backend_name: str,
         import_strategy: str,
+        fast_path_enabled: bool = False,
+        fast_path_fallback_enabled: bool = False,
     ) -> LeanCheckResult:
         call_number = len(self.calls) + 1
         self.calls.append(
@@ -58,6 +60,8 @@ class FakeDirectChecker:
                 "timeout_seconds": timeout_seconds,
                 "backend_name": backend_name,
                 "import_strategy": import_strategy,
+                "fast_path_enabled": fast_path_enabled,
+                "fast_path_fallback_enabled": fast_path_fallback_enabled,
             }
         )
         if self.raise_on_call is not None and call_number == self.raise_on_call:
