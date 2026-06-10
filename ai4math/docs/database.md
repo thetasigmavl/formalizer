@@ -294,6 +294,23 @@ For PostgreSQL, use an operator-provided non-secret
 `upgrade head` command before application startup. Do not use ad hoc schema
 changes.
 
+## P4E Deployment Preflight Smoke
+
+P4E adds an offline preflight helper:
+
+```bash
+bash deploy/p4_preflight.example.sh
+```
+
+The database part of the preflight creates a temporary SQLite database, runs
+Alembic `upgrade head`, verifies the core tables including
+`formalize_queue_jobs`, and checks that current/head revisions resolve. It
+does not touch the configured production database, does not read `.env.local`,
+does not read or create `.env.production`, and does not replace the real
+PostgreSQL rule above: PostgreSQL deployments must still run Alembic
+`upgrade head` against the operator-provided production database before
+traffic.
+
 ## Vector Search
 
 Use pgvector over trusted examples first.

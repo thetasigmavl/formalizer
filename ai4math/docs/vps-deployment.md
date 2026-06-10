@@ -123,6 +123,8 @@ Included:
   with memory backend still the default for the current VPS runbook
 - P4D structured application logging, request correlation, error taxonomy
   fields, and redaction helpers in the application code
+- P4E offline deployment-readiness preflight and operational closeout helpers
+  for checking repository wiring before a future VPS update
 
 Deferred:
 
@@ -143,6 +145,11 @@ foundation plus a durable DB-backed `/formalize` queue table. This runbook
 still describes the current SQLite VPS deployment; P4B does not require a real
 VPS switch to PostgreSQL. PostgreSQL deployments must run Alembic before
 application traffic.
+
+P4E note: the repository now includes an offline deployment-readiness
+preflight at `deploy/p4_preflight.example.sh`. P4E is repository closeout only:
+it does not mean the VPS has already been updated, migrated, restarted, or
+live-smoked.
 
 ## Future PostgreSQL Migration Path
 
@@ -168,6 +175,50 @@ this file, terminal transcripts, issues, or chat. Application startup no
 longer relies on runtime `create_all()` for PostgreSQL-like databases; the
 schema must exist through Alembic before production traffic starts. The
 existing SQLite compatibility migration remains only for MVP SQLite files.
+
+## P4E Offline Preflight And Update Order
+
+Before updating the VPS with a newer repository revision, run the local
+preflight from a clean checkout or from the deployment checkout after pulling:
+
+```bash
+bash deploy/p4_preflight.example.sh
+```
+
+Optional targeted migration smoke:
+
+```bash
+bash deploy/p4_preflight.example.sh --run-targeted-unittest
+```
+
+The preflight is intentionally offline. It checks Python availability, imports
+for FastAPI/config/DB session/Alembic/queue/rate-limit/observability, a
+temporary SQLite Alembic `upgrade head` smoke, and Alembic current/head
+resolution. It does not read `.env.local`, does not read or create
+`.env.production`, does not print secret values, does not call OpenAI or other
+live providers, does not call Loogle, does not call live `/formalize`, and
+does not run Lean/Lake/Mathlib. It is not part of application startup and must
+not become a production boot dependency.
+
+Recommended order for a real future VPS code update:
+
+1. Confirm an existing VPS backup is available before changing code or schema.
+2. Pull the target git revision on the VPS.
+3. Install Python/frontend/container dependencies for that revision.
+4. If the deployment uses PostgreSQL, run Alembic `upgrade head` before
+   serving production traffic.
+5. Restart the backend/frontend services.
+6. Run `/health` and non-live smoke checks such as `deploy/smoke_vps.example.sh`;
+   do not use live `/formalize` as an uptime or routine deployment check.
+7. Inspect structured logs for request ids, startup errors, queue events, and
+   redacted rate-limit/provider diagnostics.
+
+Rollback for a bad code update:
+
+1. Return the working tree or deployment checkout to the previous git commit.
+2. Restart services from that previous commit.
+3. If a schema/data problem requires it, restore from the previously confirmed
+   DB backup according to the operator's existing backup procedure.
 
 ## Prerequisites
 
@@ -964,7 +1015,9 @@ P4B async queue behavior:
   for VPS Compose commands.
 - Open only SSH, HTTP, and HTTPS in the firewall for public use.
 - Use HTTPS before sending product keys from a browser.
-- Back up `/opt/ai4math/data/ai4math.db` and store backups securely.
+- Before updates, confirm an existing backup of
+  `/opt/ai4math/data/ai4math.db` or the production PostgreSQL database is
+  available according to the operator's backup procedure.
 - Keep `/opt/ai4math/lean-project` on the Linux filesystem with writable
   `.ai4math_tmp` space for checker candidates.
 - In the backend container, `command -v lake` should return
@@ -982,7 +1035,10 @@ deploy/check_env.example.sh    validates required env presence without printing 
 deploy/backup_sqlite.example.sh timestamped SQLite backups with optional integrity_check
 deploy/healthcheck.example.sh   non-mutating /health monitor check
 deploy/smoke_vps.example.sh    localhost health/auth smoke without formalization
+deploy/p4_preflight.example.sh offline repository preflight before future VPS updates
 ```
 
-They are examples. Review them before use, pass only deployment env files, and
-do not run them against `.env.local`.
+They are examples. Review them before use. The env checker is the only helper
+above that accepts an env file; pass only deployment-managed env files to it
+and do not run it against `.env.local`. The P4E preflight does not accept or
+read env files.

@@ -434,6 +434,20 @@
   formalize queues, distributed workers, proof generation, or any change to
   Lean hard gates, verdict thresholds, score validation, or trusted-write
   semantics.
+- P4E deployment-readiness preflight and operational closeout is complete in
+  the repository. `deploy/p4_preflight.example.sh` wraps
+  `deploy/p4_preflight.py` to run offline checks for Python availability,
+  FastAPI/config/DB session/Alembic/queue/rate-limit/observability imports,
+  memory rate-limit wiring, structured-log redaction, and a temporary SQLite
+  Alembic `upgrade head` plus current/head smoke. Tests cover empty explicit
+  env operation, temporary SQLite Alembic smoke, secret/redaction output, and
+  refusal to read production/local env file arguments. P4E did not update the
+  VPS, did not read `.env.local`, did not read/create `.env.production`, did
+  not print real secret values, did not call live providers, did not call
+  Loogle, did not call live `/formalize`, did not run Lean/Lake/Mathlib, did
+  not change API response shapes, queue lifecycle, rate-limit defaults,
+  logging defaults, Lean gates, validation thresholds, or trusted-write
+  boundaries, and did not commit or push.
 
 ## Current
 
@@ -480,6 +494,9 @@
   PostgreSQL deployments must run `.venv/bin/alembic -c alembic.ini upgrade
   head` against an explicit `AI4MATH_DATABASE_URL` before starting traffic;
   application startup must not silently `create_all()` PostgreSQL schemas.
+- P4E preflight is available for offline repository checks before a future VPS
+  update: `bash deploy/p4_preflight.example.sh`. It is not a production
+  startup dependency and does not mean the VPS has already been updated.
 - Unit tests use fake external retrieval clients only and do not access the
   real Loogle service.
 - Benchmark smoke datasets are checked in under `benchmarks/datasets/`.
@@ -531,10 +548,11 @@
   a DNS, HTTPS, Nginx, backend, or Lean deployment failure.
 - Current P0 ops helper templates live under `deploy/`:
   `backup_sqlite.example.sh` for SQLite backups and
-  `healthcheck.example.sh` for non-mutating health monitoring. The live VPS has
-  the MVP local backup, health-monitor, Docker log-limit, and Nginx logrotate
-  check baseline installed. Routine health checks should use `/health` only
-  and must not run live `/formalize`.
+  `healthcheck.example.sh` for non-mutating health monitoring. P4E adds
+  `p4_preflight.example.sh` for offline repository checks before a future VPS
+  update. The live VPS has the MVP local backup, health-monitor, Docker
+  log-limit, and Nginx logrotate check baseline installed. Routine health
+  checks should use `/health` only and must not run live `/formalize`.
 - Current public ingress posture includes the P1A Nginx abuse/cost guard for
   `/formalize`. It protects the provider/Lean-costly start-work endpoint from
   burst abuse. P2D.1 makes exact `POST /formalize` a fast enqueue route while

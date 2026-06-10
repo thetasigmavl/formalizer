@@ -206,6 +206,28 @@ P4D does not add a public admin/debug endpoint, alerts, offsite backups,
 metrics dashboards, tracing backends, PostgreSQL production migration, Redis
 VPS deployment, Redis formalize queues, or distributed workers.
 
+## P4E Deployment Preflight
+
+P4E adds an offline repository preflight for deployment readiness:
+
+```bash
+bash deploy/p4_preflight.example.sh
+```
+
+The preflight checks local Python/import wiring, memory rate-limit wiring,
+structured-log redaction, and a temporary SQLite Alembic `upgrade head` smoke.
+It does not read `.env.local`, does not read or create `.env.production`, does
+not print secret values, does not call live providers or Loogle, does not call
+live `/formalize`, and does not run Lean/Lake/Mathlib. It is an operator-run
+check only and must not become a production startup dependency.
+
+Recommended future VPS update order is: confirm an existing VPS backup is
+available, pull code, install dependencies, run Alembic `upgrade head` first
+when using PostgreSQL, restart services, run `/health` plus non-live smoke,
+and inspect structured logs/request ids. Rollback is to return to the previous
+git commit, restart services, and restore the previously confirmed DB backup
+only if needed. P4E does not mean the VPS has already been updated.
+
 ## Reverse Proxy And HTTPS
 
 For a public VPS, bind the Compose backend and frontend ports to localhost:
