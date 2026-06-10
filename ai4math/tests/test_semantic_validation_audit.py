@@ -50,6 +50,15 @@ theorem unknown_statement (x : MysteryType) :
   sorry
 """
 
+NAT_EQ_SELF_LEAN = """\
+import Std
+
+set_option autoImplicit false
+
+theorem nat_eq_self (n : Nat) : n = n := by
+  sorry
+"""
+
 ODD_SUM_INTENT = {
     "domain": "number_theory",
     "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
@@ -72,6 +81,36 @@ class SemanticValidationAuditTests(unittest.TestCase):
                     normalized_intent=ODD_SUM_INTENT,
                     lean_code=ODD_SUM_LEAN,
                     expected_verdict="HIGH_CONFIDENCE",
+                ),
+                SemanticAuditCase(
+                    case_id="nat_eq_self_false_critic",
+                    original_problem="For every natural number n, n is equal to itself.",
+                    canonical_english="For every natural number n, n is equal to itself.",
+                    normalized_intent={
+                        "domain": "number_theory",
+                        "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                        "assumptions": [],
+                        "claim": "n = n",
+                        "formal_choices": ["Use Nat for n"],
+                        "ambiguities": [],
+                    },
+                    lean_code=NAT_EQ_SELF_LEAN,
+                    expected_verdict="HUMAN_REVIEW",
+                    critic_response={
+                        "label": "FAIL",
+                        "score": 0.1,
+                        "issues": [],
+                        "reasoning": "The critic disagreed but did not identify semantic drift.",
+                        "confidence": 0.85,
+                    },
+                    backtranslator_response={
+                        "natural_language": "For every natural number n, n is equal to itself.",
+                        "variables": ["n : Nat"],
+                        "assumptions": [],
+                        "claim": "n = n",
+                        "ambiguities": [],
+                        "confidence": 0.7,
+                    },
                 ),
                 SemanticAuditCase(
                     case_id="semantic_mismatch",
@@ -189,15 +228,20 @@ class SemanticValidationAuditTests(unittest.TestCase):
             ]
         )
 
-        self.assertEqual(summary["total_cases"], 8)
+        self.assertEqual(summary["total_cases"], 9)
         self.assertEqual(summary["failed_cases"], 0)
-        self.assertEqual(summary["passed_cases"], 8)
+        self.assertEqual(summary["passed_cases"], 9)
         self.assertIn("category_counts", summary)
         self.assertIn("verdict_counts", summary)
         self.assertEqual(summary["expected_category_match_rate"], 1.0)
         self.assertEqual(summary["failed_case_ids"], [])
         by_id = {item["case_id"]: item for item in summary["per_case_results"]}
         self.assertEqual(by_id["simple_pass"]["actual_verdict"], "HIGH_CONFIDENCE")
+        self.assertEqual(by_id["nat_eq_self_false_critic"]["actual_verdict"], "HUMAN_REVIEW")
+        self.assertIsNone(by_id["nat_eq_self_false_critic"]["primary_rejection_reason"])
+        self.assertTrue(
+            by_id["nat_eq_self_false_critic"]["validation_report"]["critic"]["downgraded"]
+        )
         self.assertIn("validation_report", by_id["simple_pass"])
         self.assertIn("semantic_diagnostics", by_id["simple_pass"]["validation_report"])
         self.assertIn("mathlib_context", by_id["simple_pass"]["validation_report"])

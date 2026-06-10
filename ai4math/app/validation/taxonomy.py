@@ -114,7 +114,11 @@ def critic_issues(critic_report: Mapping[str, Any] | None) -> list[SemanticIssue
     if not critic_report or critic_report.get("status") == "not_run":
         return []
 
-    verdict = str(critic_report.get("verdict") or "").upper()
+    verdict = str(
+        critic_report.get("effective_verdict")
+        or critic_report.get("verdict")
+        or ""
+    ).upper()
     force_severity = "fail" if verdict == "FAIL" else None
     default_severity = "warning" if verdict == "UNCERTAIN" else "info"
     issues: list[SemanticIssue] = []
@@ -145,10 +149,18 @@ def critic_issues(critic_report: Mapping[str, Any] | None) -> list[SemanticIssue
     if verdict == "UNCERTAIN" and not issues:
         issues.append(
             SemanticIssue(
-                category="ambiguous_original",
+                category=(
+                    "critic_failure"
+                    if critic_report.get("downgraded") is True
+                    else "ambiguous_original"
+                ),
                 severity="warning",
                 source="critic",
-                message=_first_reason(critic_report) or "Semantic critic was uncertain.",
+                message=(
+                    str(critic_report.get("downgrade_reason") or "")
+                    or _first_reason(critic_report)
+                    or "Semantic critic was uncertain."
+                ),
                 evidence=dict(critic_report),
             )
         )

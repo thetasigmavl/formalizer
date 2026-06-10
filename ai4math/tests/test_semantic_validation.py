@@ -21,6 +21,24 @@ theorem number_theory_sum_first_n_odd_numbers (n : Nat) :
   sorry
 """
 
+NAT_EQ_SELF_LEAN = """\
+import Std
+
+set_option autoImplicit false
+
+theorem nat_eq_self (n : Nat) : n = n := by
+  sorry
+"""
+
+INT_EQ_SELF_LEAN = """\
+import Std
+
+set_option autoImplicit false
+
+theorem int_eq_self (n : Int) : n = n := by
+  sorry
+"""
+
 
 def passing_lean_result(lean_code: str = ODD_SUM_LEAN) -> dict[str, object]:
     return {
@@ -155,6 +173,106 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
         self.assertEqual(
             result.report["primary_rejection_reason"]["category"],
             "wrong_conclusion",
+        )
+
+    def test_simple_nat_eq_self_critic_false_fail_is_downgraded(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": "For every natural number n, n is equal to itself.",
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "ambiguities": [],
+                    "confidence": 0.7,
+                },
+                "critic": {
+                    "label": "FAIL",
+                    "score": 0.1,
+                    "issues": [],
+                    "reasoning": "The critic disagreed but did not identify semantic drift.",
+                    "confidence": 0.85,
+                },
+            }
+        )
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="nat-eq-self",
+                original_problem="For every natural number n, n is equal to itself.",
+                canonical_english="For every natural number n, n is equal to itself.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "formal_choices": ["Use Nat for n"],
+                    "ambiguities": [],
+                },
+                lean_code=NAT_EQ_SELF_LEAN,
+                lean_check_result=passing_lean_result(NAT_EQ_SELF_LEAN),
+            )
+        )
+
+        self.assertEqual(result.report["roundtrip"]["verdict"], "UNCERTAIN")
+        self.assertEqual(result.report["critic"]["verdict"], "FAIL")
+        self.assertTrue(result.report["critic"]["downgraded"])
+        self.assertEqual(result.report["critic"]["effective_verdict"], "UNCERTAIN")
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertGreaterEqual(result.normalized_score, 0.75)
+        self.assertEqual(result.report["detected_drifts"], [])
+        self.assertNotIn("wrong_domain", _issue_categories(result.report))
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertIn("critic_failure", result.report["review_summary"]["warning_categories"])
+        self.assertTrue(result.report["review_summary"]["critic_downgraded"])
+        self.assertIn(
+            "critic disagreed",
+            result.report["review_summary"]["message"],
+        )
+
+    def test_wrong_domain_critic_fail_is_not_downgraded(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": "For every integer n, n is equal to itself.",
+                    "variables": ["n : Int"],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "ambiguities": [],
+                    "confidence": 0.9,
+                },
+                "critic": {
+                    "label": "FAIL",
+                    "score": 0.2,
+                    "issues": ["wrong domain: Nat intent is represented over Int"],
+                    "reasoning": "The Lean statement uses Int instead of Nat.",
+                    "confidence": 0.95,
+                },
+            }
+        )
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="wrong-domain",
+                original_problem="For every natural number n, n is equal to itself.",
+                canonical_english="For every natural number n, n is equal to itself.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "formal_choices": ["Use Nat for n"],
+                    "ambiguities": [],
+                },
+                lean_code=INT_EQ_SELF_LEAN,
+                lean_check_result=passing_lean_result(INT_EQ_SELF_LEAN),
+            )
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        self.assertFalse(result.report["critic"]["downgraded"])
+        self.assertIn("wrong_domain", _issue_categories(result.report))
+        self.assertEqual(
+            result.report["primary_rejection_reason"]["category"],
+            "wrong_domain",
         )
 
     def test_valid_odd_sum_validation_report_is_backward_compatible(self) -> None:

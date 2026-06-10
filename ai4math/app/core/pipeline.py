@@ -1141,6 +1141,7 @@ class FormalizationPipeline:
                         normalized_intent=task.normalized_intent or {},
                         lean_code=candidate.lean_code,
                         lean_check_result=candidate.lean_check_result,
+                        candidate_possible_issues=candidate.possible_issues,
                     )
                 )
                 validation_run = validation.to_validation_run()

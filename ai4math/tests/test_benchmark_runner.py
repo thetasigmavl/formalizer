@@ -65,7 +65,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
     def test_semantic_reliability_smoke_dataset_loader_works(self) -> None:
         cases = load_jsonl_dataset("benchmarks/datasets/semantic_reliability_smoke.jsonl")
 
-        self.assertEqual(len(cases), 10)
+        self.assertEqual(len(cases), 11)
         labels = {case.expected_semantic_label for case in cases}
         categories = {
             category
@@ -402,8 +402,8 @@ class BenchmarkRunnerTests(unittest.TestCase):
         )
 
         metrics = report["metrics"]
-        self.assertEqual(metrics["semantic_label_total"], 10)
-        self.assertEqual(metrics["semantic_label_match_count"], 10)
+        self.assertEqual(metrics["semantic_label_total"], 11)
+        self.assertEqual(metrics["semantic_label_match_count"], 11)
         self.assertEqual(metrics["semantic_label_match_rate"], 1.0)
         self.assertEqual(metrics["semantic_false_accept_count"], 0)
         self.assertEqual(metrics["semantic_false_reject_count"], 0)
@@ -414,7 +414,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
                 "ambiguous_or_underspecified": 1,
                 "hard_gate_failure": 1,
                 "semantic_mismatch": 6,
-                "semantically_correct": 2,
+                "semantically_correct": 3,
             },
         )
         self.assertEqual(

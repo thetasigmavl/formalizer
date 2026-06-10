@@ -54,6 +54,7 @@ def score_validation(
     critic_verdict: str | None,
     critic_score: float | None,
     lean_code: str,
+    blocking_semantic_drift: bool = False,
 ) -> ScoringResult:
     if not hard_gates_passed or not hidden_assumption_passed:
         breakdown = ScoreBreakdown(
@@ -76,6 +77,8 @@ def score_validation(
     earned = roundtrip_points + critic_points + style_points
     normalized = earned / IMPLEMENTED_MAX_POINTS
     verdict = _verdict_for_score(normalized)
+    if blocking_semantic_drift:
+        verdict = "REJECTED"
     if critic_verdict == "FAIL" and verdict == "HIGH_CONFIDENCE":
         verdict = "HUMAN_REVIEW"
     breakdown = ScoreBreakdown(
@@ -138,4 +141,3 @@ def _clamp(value: float | None) -> float:
     if value is None:
         return 0.0
     return max(0.0, min(float(value), 1.0))
-

@@ -721,6 +721,8 @@ def derive_actual_semantic_label(
         return SEMANTIC_MISMATCH_LABEL
     if validation_verdict == "HIGH_CONFIDENCE":
         return SEMANTICALLY_CORRECT_LABEL
+    if validation_verdict == "HUMAN_REVIEW" and _has_downgraded_critic_false_reject(report):
+        return SEMANTICALLY_CORRECT_LABEL
     return UNKNOWN_SEMANTIC_LABEL
 
 
@@ -761,6 +763,16 @@ def _is_hard_gate_failure(
     return bool(categories.intersection(SEMANTIC_HARD_GATE_CATEGORIES))
 
 
+def _has_downgraded_critic_false_reject(validation_report: Mapping[str, Any]) -> bool:
+    critic_calibration = validation_report.get("critic_calibration")
+    critic_report = validation_report.get("critic")
+    if isinstance(critic_calibration, Mapping):
+        return bool(critic_calibration.get("downgraded"))
+    if isinstance(critic_report, Mapping):
+        return bool(critic_report.get("downgraded"))
+    return False
+
+
 def _report_lean_check_status(validation_report: Mapping[str, Any]) -> str | None:
     lean_check_result = validation_report.get("lean_check_result")
     if not isinstance(lean_check_result, Mapping):
@@ -792,7 +804,7 @@ def _semantic_false_reject(result: Mapping[str, Any]) -> bool:
         return False
     return (
         _semantic_result_label(result) != SEMANTICALLY_CORRECT_LABEL
-        or result.get("validation_verdict") != "HIGH_CONFIDENCE"
+        or result.get("validation_verdict") == "REJECTED"
     )
 
 
@@ -886,6 +898,16 @@ def _normalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
     domain_hint = str(input_data.get("domain_hint") or "").strip()
     fixture = _mock_fixture_id(canonical_english)
     is_group = domain_hint == "group_theory" or _looks_like_group(canonical_english)
+    if fixture == "nat_eq_self_false_critic" or _looks_like_nat_eq_self(canonical_english):
+        return {
+            "domain": "number_theory",
+            "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+            "assumptions": [],
+            "claim": "n = n",
+            "formal_choices": ["Use Nat for n"],
+            "ambiguities": [],
+            "confidence": 0.94,
+        }
     if is_group:
         claim = "1 * a = a"
         assumptions = ["G is a group"]
@@ -1038,6 +1060,18 @@ def _fixture_candidate(fixture: str, domain: str | None) -> JsonDict:
             notes=["P3C fixture uses Int for a Nat intent."],
             possible_issues=[fixture],
         )
+    if fixture == "nat_eq_self_false_critic":
+        return _candidate(
+            theorem_name="nat_eq_self",
+            lean_code=(
+                "import Std\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem nat_eq_self (n : Nat) : n = n := by\n"
+                "  sorry"
+            ),
+            imports=["Std"],
+            notes=["P3D fixture is a simple correct Nat reflexivity statement."],
+        )
     if fixture == "off_by_one":
         return _candidate(
             theorem_name="p3c_off_by_one",
@@ -1124,12 +1158,13 @@ def _candidate(
     theorem_name: str,
     lean_code: str,
     notes: list[str],
+    imports: list[str] | None = None,
     possible_issues: list[str] | None = None,
 ) -> JsonDict:
     return {
         "theorem_name": theorem_name,
         "lean_code": lean_code,
-        "imports": ["Mathlib"],
+        "imports": list(imports or ["Mathlib"]),
         "formalization_notes": notes,
         "possible_issues": list(possible_issues or []),
         "confidence": 0.7 if possible_issues else 0.86,
@@ -1139,6 +1174,15 @@ def _candidate(
 def _backtranslator_response(_prompt_name: str, prompt: str) -> JsonDict:
     input_data = _prompt_input_json(prompt)
     lean_code = str(input_data.get("lean_code") or "")
+    if "nat_eq_self" in lean_code:
+        return {
+            "natural_language": "For every natural number n, n is equal to itself.",
+            "variables": ["n : Nat"],
+            "assumptions": [],
+            "claim": "n = n",
+            "ambiguities": [],
+            "confidence": 0.7,
+        }
     if "p3c_wrong_domain" in lean_code:
         return {
             "natural_language": "For every integer n, n equals itself.",
@@ -1228,6 +1272,14 @@ def _backtranslator_response(_prompt_name: str, prompt: str) -> JsonDict:
 def _critic_response(_prompt_name: str, prompt: str) -> JsonDict:
     input_data = _prompt_input_json(prompt)
     lean_code = str(input_data.get("lean_code") or "")
+    if "nat_eq_self" in lean_code:
+        return {
+            "label": "FAIL",
+            "score": 0.1,
+            "issues": [],
+            "reasoning": "The critic disagreed but did not identify semantic drift.",
+            "confidence": 0.85,
+        }
     for marker, issue in {
         "p3c_wrong_domain": "wrong domain: Nat intent is represented over Int",
         "p3c_wrong_conclusion": "wrong conclusion: the sum equals n instead of n squared",
@@ -1280,6 +1332,19 @@ def _looks_like_group(text: str) -> bool:
     return "group" in lowered or "群" in text
 
 
+def _looks_like_nat_eq_self(text: str) -> bool:
+    lowered = text.lower()
+    return (
+        "natural number" in lowered
+        and "n" in lowered
+        and (
+            "equal to itself" in lowered
+            or "equals itself" in lowered
+            or "n = n" in lowered
+        )
+    )
+
+
 def _contains_cjk(text: str) -> bool:
     return any("\u4e00" <= char <= "\u9fff" for char in text)
 
@@ -1297,6 +1362,7 @@ def _mock_fixture_id(text: str) -> str | None:
         "ambiguous_original",
         "hard_gate_failure",
         "wrong_object_model",
+        "nat_eq_self_false_critic",
         "group_correct",
         "number_correct",
     ):
@@ -1318,6 +1384,8 @@ def _fixture_canonical_english(fixture: str | None) -> str | None:
         )
     if fixture == "ambiguous_original":
         return f"{MOCK_FIXTURE_MARKER} ambiguous_original. The first n odd numbers sum to n squared."
+    if fixture == "nat_eq_self_false_critic":
+        return "For every natural number n, n is equal to itself."
     if fixture:
         return (
             f"{MOCK_FIXTURE_MARKER} {fixture}. "

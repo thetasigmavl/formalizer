@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any, Mapping
+from difflib import SequenceMatcher
+import re
+from typing import Any, Mapping, Sequence
 
 from app.llm.client import LLMClient
 from app.validation.assumption_check import AssumptionCheckResult, check_hidden_assumptions
@@ -37,6 +39,7 @@ class SemanticValidationInput:
     normalized_intent: Mapping[str, Any]
     lean_code: str
     lean_check_result: Mapping[str, Any] | None
+    candidate_possible_issues: Sequence[str] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,22 @@ class SemanticValidationResult:
         return self.to_validation_run()
 
 
+@dataclass(frozen=True)
+class CriticCalibrationResult:
+    downgraded: bool = False
+    original_verdict: str | None = None
+    effective_verdict: str | None = None
+    original_score: float | None = None
+    effective_score: float | None = None
+    effective_roundtrip_verdict: str | None = None
+    effective_roundtrip_confidence: float | None = None
+    reason: str | None = None
+    evidence: JsonDict = field(default_factory=dict)
+
+    def to_dict(self) -> JsonDict:
+        return asdict(self)
+
+
 class SemanticValidator:
     def __init__(self, llm_client: LLMClient) -> None:
         self.llm_client = llm_client
@@ -104,14 +123,65 @@ class SemanticValidator:
                 backtranslation=roundtrip.backtranslation,
             )
 
+        mathlib_context = build_fixture_mathlib_context(request.lean_code)
+        pre_calibration_issues = _base_issue_taxonomy(
+            hard_gates=hard_gates,
+            assumption_check=assumption_check,
+            critic_report=(
+                critic.to_dict()
+                if critic
+                else _not_run("hard_gates_or_assumptions_failed")
+            ),
+        )
+        diagnostics = run_semantic_diagnostics(
+            normalized_intent=request.normalized_intent,
+            lean_code=request.lean_code,
+            existing_issues=[issue.to_dict() for issue in pre_calibration_issues],
+            mathlib_context=mathlib_context,
+        )
+        concept_diagnostics = run_concept_diagnostics(
+            normalized_intent=request.normalized_intent,
+            lean_code=request.lean_code,
+            mathlib_context=mathlib_context,
+        )
+        critic_calibration = _calibrate_critic_result(
+            canonical_english=request.canonical_english,
+            hard_gates=hard_gates,
+            assumption_check=assumption_check,
+            roundtrip=roundtrip,
+            critic=critic,
+            diagnostics=diagnostics.to_dict(),
+            candidate_possible_issues=request.candidate_possible_issues,
+        )
+        effective_roundtrip_verdict = (
+            critic_calibration.effective_roundtrip_verdict
+            if critic_calibration.downgraded
+            else (roundtrip.verdict if roundtrip else None)
+        )
+        effective_roundtrip_confidence = (
+            critic_calibration.effective_roundtrip_confidence
+            if critic_calibration.downgraded
+            else (roundtrip.confidence if roundtrip else None)
+        )
+        effective_critic_verdict = (
+            critic_calibration.effective_verdict
+            if critic_calibration.downgraded
+            else (critic.verdict if critic else None)
+        )
+        effective_critic_score = (
+            critic_calibration.effective_score
+            if critic_calibration.downgraded
+            else (critic.score if critic else None)
+        )
         scoring = score_validation(
             hard_gates_passed=hard_gates.passed,
             hidden_assumption_passed=assumption_check.passed,
-            roundtrip_verdict=roundtrip.verdict if roundtrip else None,
-            roundtrip_confidence=roundtrip.confidence if roundtrip else None,
-            critic_verdict=critic.verdict if critic else None,
-            critic_score=critic.score if critic else None,
+            roundtrip_verdict=effective_roundtrip_verdict,
+            roundtrip_confidence=effective_roundtrip_confidence,
+            critic_verdict=effective_critic_verdict,
+            critic_score=effective_critic_score,
             lean_code=request.lean_code,
+            blocking_semantic_drift=_has_blocking_critic_drift(critic, critic_calibration),
         )
         report = _build_report(
             normalized_intent=request.normalized_intent,
@@ -120,8 +190,12 @@ class SemanticValidator:
             assumption_check=assumption_check,
             roundtrip=roundtrip,
             critic=critic,
+            critic_calibration=critic_calibration,
             scoring=scoring,
             lean_check_result=request.lean_check_result,
+            mathlib_context=mathlib_context,
+            diagnostics=diagnostics,
+            concept_diagnostics=concept_diagnostics,
         )
         return SemanticValidationResult(
             candidate_id=request.candidate_id,
@@ -146,29 +220,25 @@ def _build_report(
     assumption_check: AssumptionCheckResult,
     roundtrip: RoundTripResult | None,
     critic: CriticValidationResult | None,
+    critic_calibration: CriticCalibrationResult,
     scoring: ScoringResult,
     lean_check_result: Mapping[str, Any] | None,
+    mathlib_context: JsonDict,
+    diagnostics: Any,
+    concept_diagnostics: Any,
 ) -> JsonDict:
     detected_drifts = [drift.to_dict() for drift in assumption_check.detected_drifts]
     if critic is not None:
         detected_drifts.extend(critic.detected_drifts)
-    critic_report = critic.to_dict() if critic else _not_run("hard_gates_or_assumptions_failed")
-    issue_taxonomy = [
-        *hard_gate_issues(hard_gates.to_dict()),
-        *hidden_assumption_issues(detected_drifts[: len(assumption_check.detected_drifts)]),
-        *critic_issues(critic_report),
-    ]
-    mathlib_context = build_fixture_mathlib_context(lean_code)
-    diagnostics = run_semantic_diagnostics(
-        normalized_intent=normalized_intent,
-        lean_code=lean_code,
-        existing_issues=[issue.to_dict() for issue in issue_taxonomy],
-        mathlib_context=mathlib_context,
+    critic_report = _critic_report_with_calibration(
+        critic,
+        critic_calibration,
+        not_run_reason="hard_gates_or_assumptions_failed",
     )
-    concept_diagnostics = run_concept_diagnostics(
-        normalized_intent=normalized_intent,
-        lean_code=lean_code,
-        mathlib_context=mathlib_context,
+    issue_taxonomy = _base_issue_taxonomy(
+        hard_gates=hard_gates,
+        assumption_check=assumption_check,
+        critic_report=critic_report,
     )
     issue_taxonomy.extend(_issues_from_diagnostics(diagnostics.diagnostic_issues))
     if not issue_taxonomy and scoring.verdict == "REJECTED":
@@ -189,14 +259,16 @@ def _build_report(
         "semantic_diagnostics": diagnostics.to_dict(),
         "mathlib_context": mathlib_context,
         "concept_diagnostics": concept_diagnostics.to_dict(),
+        "critic_calibration": critic_calibration.to_dict(),
         "detected_drifts": detected_drifts,
         "issue_taxonomy": [issue.to_dict() for issue in issue_taxonomy],
         "primary_rejection_reason": choose_primary_issue(issue_taxonomy),
-        "review_summary": review_summary(
+        "review_summary": _review_summary_with_calibration(
             verdict=scoring.verdict,
             issues=issue_taxonomy,
             hard_gates_passed=hard_gates.passed,
             hidden_assumption_passed=assumption_check.passed,
+            critic_calibration=critic_calibration,
         ),
         "warnings": warnings,
         "lean_check_result": dict(lean_check_result or {}),
@@ -217,6 +289,23 @@ def _issues_from_diagnostics(items: list[JsonDict]) -> list[SemanticIssue]:
     ]
 
 
+def _base_issue_taxonomy(
+    *,
+    hard_gates: HardGateResult,
+    assumption_check: AssumptionCheckResult,
+    critic_report: Mapping[str, Any] | None,
+) -> list[SemanticIssue]:
+    assumption_drift_dicts = [
+        drift.to_dict()
+        for drift in assumption_check.detected_drifts
+    ]
+    return [
+        *hard_gate_issues(hard_gates.to_dict()),
+        *hidden_assumption_issues(assumption_drift_dicts),
+        *critic_issues(critic_report),
+    ]
+
+
 def _unique_messages(values: Any) -> list[str]:
     messages: list[str] = []
     for value in values:
@@ -224,3 +313,316 @@ def _unique_messages(values: Any) -> list[str]:
         if message not in messages:
             messages.append(message)
     return messages
+
+
+BLOCKING_SEMANTIC_CATEGORIES = {
+    "extra_assumption",
+    "missing_assumption",
+    "wrong_domain",
+    "wrong_quantifier",
+    "off_by_one",
+    "stronger_statement",
+    "weaker_statement",
+    "wrong_object_model",
+    "wrong_conclusion",
+    "ambiguous_original",
+}
+
+BLOCKING_REASON_KEYWORDS = {
+    "additional assumption",
+    "ambiguous",
+    "commgroup",
+    "conclusion",
+    "domain",
+    "extra assumption",
+    "missing assumption",
+    "model",
+    "off by one",
+    "off-by-one",
+    "quantifier",
+    "stronger",
+    "weaker",
+    "wrong",
+}
+
+LOW_RISK_POSSIBLE_ISSUE_KEYWORDS = {
+    "format",
+    "import",
+    "low risk",
+    "minor",
+    "name",
+    "naming",
+    "notation",
+    "style",
+    "warning",
+}
+
+
+def _calibrate_critic_result(
+    *,
+    canonical_english: str,
+    hard_gates: HardGateResult,
+    assumption_check: AssumptionCheckResult,
+    roundtrip: RoundTripResult | None,
+    critic: CriticValidationResult | None,
+    diagnostics: Mapping[str, Any],
+    candidate_possible_issues: Sequence[str],
+) -> CriticCalibrationResult:
+    if critic is None:
+        return CriticCalibrationResult()
+
+    base = {
+        "original_verdict": critic.verdict,
+        "effective_verdict": critic.verdict,
+        "original_score": critic.score,
+        "effective_score": critic.score,
+    }
+    if critic.verdict != "FAIL":
+        return CriticCalibrationResult(**base)
+
+    evidence = _critic_downgrade_evidence(
+        canonical_english=canonical_english,
+        hard_gates=hard_gates,
+        assumption_check=assumption_check,
+        roundtrip=roundtrip,
+        critic=critic,
+        diagnostics=diagnostics,
+        candidate_possible_issues=candidate_possible_issues,
+    )
+    if not _can_downgrade_critic_fail(evidence):
+        return CriticCalibrationResult(**base, evidence=evidence)
+
+    return CriticCalibrationResult(
+        downgraded=True,
+        original_verdict=critic.verdict,
+        effective_verdict="UNCERTAIN",
+        original_score=critic.score,
+        effective_score=max(float(critic.score), 0.5),
+        effective_roundtrip_verdict="PASS",
+        effective_roundtrip_confidence=max(
+            float(roundtrip.confidence if roundtrip else 0.0),
+            float(evidence.get("roundtrip_effective_confidence_floor") or 0.0),
+        ),
+        reason=(
+            "Semantic critic returned FAIL, but Lean hard gates passed and "
+            "round-trip text plus deterministic diagnostics showed no hard drift."
+        ),
+        evidence=evidence,
+    )
+
+
+def _critic_downgrade_evidence(
+    *,
+    canonical_english: str,
+    hard_gates: HardGateResult,
+    assumption_check: AssumptionCheckResult,
+    roundtrip: RoundTripResult | None,
+    critic: CriticValidationResult,
+    diagnostics: Mapping[str, Any],
+    candidate_possible_issues: Sequence[str],
+) -> JsonDict:
+    similarity = _roundtrip_similarity(
+        canonical_english=canonical_english,
+        backtranslation=roundtrip.backtranslation if roundtrip else None,
+    )
+    critic_categories = _drift_categories(critic.detected_drifts)
+    diagnostic_categories = _diagnostic_categories(diagnostics)
+    possible_issues = [str(issue) for issue in candidate_possible_issues]
+    return {
+        "hard_gates_passed": hard_gates.passed,
+        "hidden_assumption_passed": assumption_check.passed,
+        "roundtrip_verdict": roundtrip.verdict if roundtrip else None,
+        "roundtrip_confidence": roundtrip.confidence if roundtrip else None,
+        "roundtrip_backtranslation": roundtrip.backtranslation if roundtrip else None,
+        "roundtrip_similarity": similarity["similarity"],
+        "roundtrip_token_overlap": similarity["token_overlap"],
+        "roundtrip_normalized_exact": similarity["normalized_exact"],
+        "roundtrip_highly_consistent": similarity["highly_consistent"],
+        "roundtrip_effective_confidence_floor": (
+            1.0 if similarity["normalized_exact"] else 0.9
+        ),
+        "roundtrip_differences": list(roundtrip.differences if roundtrip else []),
+        "critic_detected_drift_categories": critic_categories,
+        "critic_reasons_low_risk": _messages_are_low_risk(
+            [*critic.reasons, critic.reasoning]
+        ),
+        "diagnostic_drift_categories": diagnostic_categories,
+        "candidate_possible_issues": possible_issues,
+        "candidate_possible_issues_low_risk": _possible_issues_are_low_risk(
+            possible_issues
+        ),
+    }
+
+
+def _can_downgrade_critic_fail(evidence: Mapping[str, Any]) -> bool:
+    return bool(
+        evidence.get("hard_gates_passed")
+        and evidence.get("hidden_assumption_passed")
+        and evidence.get("roundtrip_highly_consistent")
+        and not evidence.get("critic_detected_drift_categories")
+        and not evidence.get("diagnostic_drift_categories")
+        and not evidence.get("roundtrip_differences")
+        and evidence.get("critic_reasons_low_risk")
+        and evidence.get("candidate_possible_issues_low_risk")
+    )
+
+
+def _roundtrip_similarity(
+    *,
+    canonical_english: str,
+    backtranslation: str | None,
+) -> JsonDict:
+    canonical = _normalize_math_text(canonical_english)
+    translated = _normalize_math_text(backtranslation or "")
+    if not canonical or not translated:
+        return {
+            "similarity": 0.0,
+            "token_overlap": 0.0,
+            "normalized_exact": False,
+            "highly_consistent": False,
+        }
+
+    similarity = SequenceMatcher(None, canonical, translated).ratio()
+    canonical_tokens = set(canonical.split())
+    translated_tokens = set(translated.split())
+    token_overlap = (
+        len(canonical_tokens.intersection(translated_tokens))
+        / len(canonical_tokens.union(translated_tokens))
+        if canonical_tokens or translated_tokens
+        else 0.0
+    )
+    normalized_exact = canonical == translated
+    return {
+        "similarity": similarity,
+        "token_overlap": token_overlap,
+        "normalized_exact": normalized_exact,
+        "highly_consistent": bool(
+            normalized_exact or similarity >= 0.94 or token_overlap >= 0.9
+        ),
+    }
+
+
+def _normalize_math_text(value: str) -> str:
+    text = value.lower()
+    replacements = {
+        " is equal to ": " equals ",
+        " are equal to ": " equals ",
+        " equal to ": " equals ",
+        " equals ": " equals ",
+        " for all ": " for every ",
+    }
+    text = f" {text} "
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    text = re.sub(r"[^a-z0-9_+*^<>=\\-]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _drift_categories(drifts: Sequence[Mapping[str, Any]]) -> list[str]:
+    categories: list[str] = []
+    for drift in drifts:
+        category = drift.get("category")
+        if isinstance(category, str) and category in BLOCKING_SEMANTIC_CATEGORIES:
+            categories.append(category)
+    return _ordered_unique(categories)
+
+
+def _diagnostic_categories(diagnostics: Mapping[str, Any]) -> list[str]:
+    categories: list[str] = []
+    raw_issues = diagnostics.get("diagnostic_issues")
+    if not isinstance(raw_issues, list):
+        return categories
+    for issue in raw_issues:
+        if not isinstance(issue, Mapping):
+            continue
+        category = issue.get("category")
+        if isinstance(category, str) and category in BLOCKING_SEMANTIC_CATEGORIES:
+            categories.append(category)
+    return _ordered_unique(categories)
+
+
+def _messages_are_low_risk(messages: Sequence[str]) -> bool:
+    if not messages:
+        return True
+    for message in messages:
+        lowered = str(message).lower()
+        if any(keyword in lowered for keyword in BLOCKING_REASON_KEYWORDS):
+            return False
+    return True
+
+
+def _possible_issues_are_low_risk(possible_issues: Sequence[str]) -> bool:
+    if not possible_issues:
+        return True
+    for issue in possible_issues:
+        lowered = str(issue).lower()
+        if any(keyword in lowered for keyword in BLOCKING_REASON_KEYWORDS):
+            return False
+        if not any(keyword in lowered for keyword in LOW_RISK_POSSIBLE_ISSUE_KEYWORDS):
+            return False
+    return True
+
+
+def _has_blocking_critic_drift(
+    critic: CriticValidationResult | None,
+    calibration: CriticCalibrationResult,
+) -> bool:
+    if critic is None or calibration.downgraded or critic.verdict != "FAIL":
+        return False
+    return bool(_drift_categories(critic.detected_drifts))
+
+
+def _critic_report_with_calibration(
+    critic: CriticValidationResult | None,
+    calibration: CriticCalibrationResult,
+    *,
+    not_run_reason: str,
+) -> JsonDict:
+    if critic is None:
+        return _not_run(not_run_reason)
+    report = critic.to_dict()
+    report["downgraded"] = calibration.downgraded
+    report["original_verdict"] = calibration.original_verdict or critic.verdict
+    report["effective_verdict"] = calibration.effective_verdict or critic.verdict
+    report["original_score"] = calibration.original_score
+    report["effective_score"] = calibration.effective_score
+    if calibration.downgraded:
+        report["downgrade_reason"] = calibration.reason
+        report["downgrade_evidence"] = dict(calibration.evidence)
+    return report
+
+
+def _review_summary_with_calibration(
+    *,
+    verdict: str,
+    issues: list[SemanticIssue],
+    hard_gates_passed: bool,
+    hidden_assumption_passed: bool,
+    critic_calibration: CriticCalibrationResult,
+) -> JsonDict:
+    summary = review_summary(
+        verdict=verdict,
+        issues=issues,
+        hard_gates_passed=hard_gates_passed,
+        hidden_assumption_passed=hidden_assumption_passed,
+    )
+    summary["critic_downgraded"] = critic_calibration.downgraded
+    summary["critic_result"] = critic_calibration.original_verdict
+    summary["critic_effective_result"] = critic_calibration.effective_verdict
+    if critic_calibration.downgraded:
+        summary["critic_downgrade_reason"] = critic_calibration.reason
+        summary["critic_downgrade_evidence"] = dict(critic_calibration.evidence)
+        summary["message"] = (
+            "Validation found no blocking semantic drift; critic disagreed but "
+            "strong consistency evidence prevented hard rejection."
+        )
+    return summary
+
+
+def _ordered_unique(values: Any) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        item = str(value)
+        if item not in result:
+            result.append(item)
+    return result
