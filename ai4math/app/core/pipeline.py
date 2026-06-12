@@ -1506,6 +1506,19 @@ def _exception_lean_result(exc: Exception) -> JsonDict:
         "message": "Lean checker raised an exception",
         "rejected_by_sanitizer": False,
         "sanitizer_reason": None,
+        "import_strategy": None,
+        "import_attempts": [],
+        "import_fallback_used": False,
+        "checker_backend": None,
+        "checker_command_kind": None,
+        "fast_path_attempted": False,
+        "fast_path_used": False,
+        "fast_path_fallback_reason": None,
+        "checked_imports": [],
+        "original_imports": [],
+        "import_minimized": False,
+        "inferred_imports": [],
+        "import_inference_reason": None,
     }
 
 

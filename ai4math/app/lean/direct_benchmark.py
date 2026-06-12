@@ -166,14 +166,38 @@ theorem p2c7_nat_zero_add (n : Nat) : 0 + n = n := by
         DirectBenchmarkCase(
             id="finset_odd_sum",
             description=(
-                "Production-shaped finite-sum statement with generated imports "
-                "that may need Mathlib fallback."
+                "Production-shaped finite-sum statement where the candidate "
+                "still imports full Mathlib; the generated strategy should "
+                "infer narrow Finset/BigOperators imports before fallback."
             ),
             candidate_name="p2c5_sum_first_n_odd_numbers",
-            import_expectation="measure; finite sums may still need fallback",
+            import_expectation=(
+                "expected inferred narrow generated-import attempt before "
+                "full Mathlib fallback"
+            ),
             group=CASE_GROUP_HEAVY,
             operator_notes=(
-                "heavy Finset/BigOperators case; may take many minutes per strategy"
+                "heavy production-regression case; generated strategy should "
+                "not skip directly because of import Mathlib"
+            ),
+            lean_code="""\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem p2c5_sum_first_n_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+""",
+        ),
+        DirectBenchmarkCase(
+            id="finset_odd_sum_narrow_imports",
+            description="Finite-sum statement with known narrow generated imports.",
+            candidate_name="p2c5_sum_first_n_odd_numbers_narrow_imports",
+            import_expectation="expected narrow generated-import pass",
+            group=CASE_GROUP_HEAVY,
+            operator_notes=(
+                "heavy Finset/BigOperators reference case with explicit narrow modules"
             ),
             lean_code="""\
 import Mathlib.Algebra.BigOperators.Ring.Finset
@@ -182,7 +206,7 @@ import Mathlib.Data.Nat.Basic
 
 set_option autoImplicit false
 
-theorem p2c5_sum_first_n_odd_numbers (n : Nat) :
+theorem p2c5_sum_first_n_odd_numbers_narrow_imports (n : Nat) :
     (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
   sorry
 """,
@@ -528,6 +552,8 @@ def run_result_to_dict(
         "checked_imports": list(result.checked_imports),
         "original_imports": list(result.original_imports),
         "import_minimized": result.import_minimized,
+        "inferred_imports": list(result.inferred_imports),
+        "import_inference_reason": result.import_inference_reason,
         "message": result.message,
         "rejected_by_sanitizer": result.rejected_by_sanitizer,
         "sanitizer_reason": result.sanitizer_reason,
@@ -575,6 +601,8 @@ def run_error_to_dict(
         "checked_imports": [],
         "original_imports": [],
         "import_minimized": False,
+        "inferred_imports": [],
+        "import_inference_reason": None,
         "message": error,
         "error": error,
         "aborted": aborted,

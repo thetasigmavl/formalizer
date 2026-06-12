@@ -250,7 +250,8 @@ The experimental P2C.4 import path is:
 LeanChecker.check
   -> sanitize_lean_candidate
   -> inspect top generated import block
-  -> if safe and not full Mathlib, try generated imports
+  -> if safe narrow imports, try generated imports
+  -> if full Mathlib, infer safe narrow imports from surface syntax when possible
   -> accept only PASS_WITH_SORRY
   -> otherwise rewrite to import Mathlib and run fallback
   -> return generated pass or fallback result as LeanCheckResult
@@ -261,21 +262,27 @@ Safe generated import modules must be exactly module-style tokens under
 Arbitrary paths, quotes, semicolons, whitespace injections, and non-module
 tokens are skipped before the generated-import attempt; the checker then uses
 the full Mathlib fallback. The backend still runs the sanitizer before every
-actual check attempt.
+actual check attempt. A top-level `import Mathlib` is not accepted as a
+generated import by itself; it first goes through conservative surface-syntax
+inference for common Init, Nat/Int/Rat/Real, Finset, List, Set, Function, and
+basic algebraic-structure statements. If inference is uncertain, the generated
+attempt is skipped and the full Mathlib fallback remains authoritative.
 
 The Init-safe direct command path is more conservative than the generated
 import strategy. It is allowed only for surface syntax using core objects such
 as `Nat`, `Int`, `Bool`, `Prop`, equality, theorem parameters, and basic logic,
 with the final theorem body still exactly `by sorry`. It can minimize an
-explicit `import Std` to checked `import Init` only when the rest of the
-statement is clearly Init-safe, such as a Nat equality statement.
+explicit `import Std`, `import Mathlib`, or sanitizer-inserted import to checked
+`import Init` only when the rest of the statement is clearly Init-safe, such as
+a Nat equality statement.
 
-It must not run for explicit `Mathlib` imports or surface syntax involving
-`Finset`, `Fintype`, `Set`, `Real`, `Rat`, algebraic structures such as
-`Group`, `CommGroup`, `Monoid`, or `Semigroup`, `BigOperators`, sums/ranges,
-Mathlib namespaces/modules, unknown qualified identifiers, or tactics such as
-`ring`, `linarith`, `norm_num`, `omega`, `simp`, or `simp?`. Unknown or
-uncertain syntax stays on the normal Lake/Mathlib path.
+It must not run for surface syntax involving `Finset`, `Fintype`, `Set`,
+`Real`, `Rat`, algebraic structures such as `Group`, `CommGroup`, `Monoid`, or
+`Semigroup`, `BigOperators`, sums/ranges, Mathlib namespaces/modules, unknown
+qualified identifiers, or tactics such as `ring`, `linarith`, `norm_num`,
+`omega`, `simp`, or `simp?`. Unknown or uncertain syntax stays on the
+generated-import path with full Mathlib fallback, or directly on the normal
+Lake/Mathlib path.
 
 If a direct Init attempt returns `UNKNOWN_IDENTIFIER` or `IMPORT_ERROR` and the
 original candidate was not explicitly Init-only, the checker may fall back to
@@ -727,6 +734,8 @@ Rules:
 - sanitizer runs before any import strategy attempt
 - generated imports are used only if every top import token is a safe module
   under `Mathlib`, `Std`, or `Init`
+- top-level `import Mathlib` is minimized through conservative import inference
+  when surface syntax is recognized; otherwise it skips directly to full Mathlib
 - unsafe or empty generated imports skip directly to full Mathlib
 - generated-import `PASS_WITH_SORRY` may be returned as the final result
 - generated-import `TIMEOUT`, `SYNTAX_ERROR`, import error, type error,
@@ -734,7 +743,8 @@ Rules:
 - fallback to full `import Mathlib` runs on any generated-import failure
 - if fallback fails, the final result fails
 - `LeanCheckResult` keeps backward-compatible fields and adds import attempt
-  metadata for diagnostics
+  metadata for diagnostics, including original imports, checked imports,
+  inferred imports, minimization reason, and fallback usage
 
 This does not guarantee lower latency. It can only help when a candidate's
 safe narrow imports avoid enough of full Mathlib startup/import work, and that
@@ -990,10 +1000,11 @@ currently recommends:
 AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback
 ```
 
-In `generated_with_mathlib_fallback` mode, generated-import
-`PASS_WITH_SORRY` may be returned as final. Generated-import `TIMEOUT`,
-`SYNTAX_ERROR`, import/type errors, nonzero exits, `OTHER_ERROR`, and worker
-crashes still do not pass by themselves; they trigger the full Mathlib
+In `generated_with_mathlib_fallback` mode, full `import Mathlib` candidates may
+first be rewritten to inferred narrow imports when surface syntax is recognized.
+Generated-import `PASS_WITH_SORRY` may be returned as final. Generated-import
+`TIMEOUT`, `SYNTAX_ERROR`, import/type errors, nonzero exits, `OTHER_ERROR`, and
+worker crashes still do not pass by themselves; they trigger the full Mathlib
 fallback and remain failures if fallback fails.
 
 P2C.6/P2C.7/P2C.8/P2C.9 stay scoped to import strategy support, measurement,

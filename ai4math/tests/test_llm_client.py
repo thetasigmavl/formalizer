@@ -94,13 +94,16 @@ class LLMClientTests(unittest.TestCase):
     def test_formalizer_prompt_guides_parser_stable_finset_sum_syntax(self) -> None:
         prompt = load_prompt("formalizer")
 
-        self.assertEqual(prompt.version, "v3")
+        self.assertEqual(prompt.version, "v4")
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
         self.assertIn("prefer `Nat`", prompt.text)
         self.assertIn("Unicode alias `ℕ`", prompt.text)
         self.assertIn("Prefer a safe narrower import", prompt.text)
         self.assertIn("Use import Mathlib when a safe narrower import is not known", prompt.text)
+        self.assertIn("Mathlib.Algebra.BigOperators.Ring.Finset", prompt.text)
+        self.assertIn("Mathlib.Data.Finset.Range", prompt.text)
+        self.assertIn("Mathlib.Data.Nat.Basic", prompt.text)
         self.assertIn("Imports are suggestions for the checker", prompt.text)
         self.assertIn("Do not generate a proof", prompt.text)
         self.assertIn("The theorem body must be by sorry", prompt.text)

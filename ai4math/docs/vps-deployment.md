@@ -83,8 +83,9 @@ but it is not a public `/formalize` latency result. A later operator benchmark
 also measured a complex generated-import `Finset` example at about 25 seconds
 versus about 526 seconds with full `Mathlib`, so production now recommends
 `AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback`. This still
-runs Lean, accepts only `PASS_WITH_SORRY`, and falls back to full Mathlib on
-any generated-import failure. Roll back with
+runs Lean, accepts only `PASS_WITH_SORRY`, tries conservative narrow-import
+inference when a candidate still starts with `import Mathlib`, and falls back to
+full Mathlib on any generated-import failure. Roll back with
 `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. Native warm Lean worker/server work
 remains later if imports are not enough.
 
@@ -696,11 +697,13 @@ The first verified VPS result used
 `generated_with_mathlib_fallback` averaging `9.966s` and `mathlib` averaging
 `440.143s`; both returned `PASS_WITH_SORRY`.
 
-This result is direct checker-only. It does not prove public `/formalize` is
-now fast, because real generated candidates may still contain `import Mathlib`.
-Only stable `PASS_WITH_SORRY`, low fallback frequency, and a significant
-direct-checker speedup on realistic cases should justify a default change for
-that case family. If a benchmark times out, fails, falls back frequently, or
+This result is direct checker-only. Real generated candidates may still contain
+`import Mathlib`; the checker can now attempt safe narrow-import inference for
+those candidates, but only a real Lean `PASS_WITH_SORRY` from that attempt is
+accepted. Only stable `PASS_WITH_SORRY`, low fallback frequency, and a
+significant direct-checker speedup on realistic cases should justify a default
+change for that case family. If a benchmark times out, fails, falls back
+frequently, or
 does not show a clear direct-checker latency benefit while preserving failure
 semantics, use the rollback override:
 

@@ -142,6 +142,7 @@ class DirectLeanBenchmarkTests(unittest.TestCase):
                 "nat_identity",
                 "nat_arithmetic",
                 "finset_odd_sum",
+                "finset_odd_sum_narrow_imports",
                 "int_arithmetic",
                 "list_append_nil",
                 "function_injective_comp",
@@ -169,10 +170,24 @@ class DirectLeanBenchmarkTests(unittest.TestCase):
                     all(
                         module == "Init"
                         or module == "Std"
+                        or module == "Mathlib"
                         or module.startswith(("Mathlib.", "Std.", "Init."))
                         for module in modules
                     )
                 )
+        finset_case = next(case for case in cases if case.id == "finset_odd_sum")
+        self.assertTrue(finset_case.lean_code.startswith("import Mathlib\n"))
+        self.assertIn(
+            "infer narrow Finset/BigOperators imports",
+            finset_case.description,
+        )
+        narrow_case = next(
+            case for case in cases if case.id == "finset_odd_sum_narrow_imports"
+        )
+        self.assertIn(
+            "import Mathlib.Algebra.BigOperators.Ring.Finset",
+            narrow_case.lean_code,
+        )
 
     def test_run_direct_benchmark_uses_fake_checker_and_records_fallback(self) -> None:
         checker = FakeDirectChecker()
@@ -267,6 +282,7 @@ class DirectLeanBenchmarkTests(unittest.TestCase):
             [case.id for case in select_cases(cases, case_group=CASE_GROUP_HEAVY)],
             [
                 "finset_odd_sum",
+                "finset_odd_sum_narrow_imports",
                 "generated_import_fallback_probe",
                 "invalid_import_module_fallback",
             ],

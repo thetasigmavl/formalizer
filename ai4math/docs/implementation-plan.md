@@ -133,12 +133,12 @@ The recommended implementation is conservative:
    cancellation, diagnostic parity, restart, and memory bounds. Mocked
    isolation/fail-closed tests are in place and do not run real Mathlib.
 4. P2C.4 implement a safe narrow-import fast path with full Mathlib fallback.
-   Status: implemented behind `AI4MATH_LEAN_IMPORT_STRATEGY`. The default
-   remains `mathlib`. The experimental
+   Status: implemented behind `AI4MATH_LEAN_IMPORT_STRATEGY`. The
    `generated_with_mathlib_fallback` strategy accepts only whitelisted generated
-   module names, skips unsafe import strings, accepts a generated-import result
-   only on `PASS_WITH_SORRY`, and otherwise returns the full Mathlib fallback
-   result.
+   module names, skips unsafe import strings, minimizes full `import Mathlib`
+   candidates through conservative surface-syntax import inference when safe,
+   accepts a generated-import result only on `PASS_WITH_SORRY`, and otherwise
+   returns the full Mathlib fallback result.
 5. P2C.5 run an operator-approved VPS/direct checker benchmark, not live
    provider or public `/formalize`, before any production-default change.
    Status: completed/verified with the first VPS result. For
@@ -149,8 +149,8 @@ The recommended implementation is conservative:
    `9.966s`; the `mathlib` strategy returned `PASS_WITH_SORRY` in `440.143s`.
    This proves narrow imports are promising for direct Lean checker latency on
    simple theorem statements that do not need Mathlib. It does not prove public
-   `/formalize` latency is now about 10s, because real generated candidates
-   may still contain `import Mathlib`.
+   `/formalize` latency is now about 10s. Real generated candidates may still
+   contain `import Mathlib`, which requires safe minimization or fallback.
 6. P2C.6 connect formalizer/prompt and candidate-path import support while
    keeping full Mathlib fallback and all hard gates unchanged. Status:
    implemented. The formalizer prompt now asks for top-level imports and an
@@ -215,8 +215,9 @@ The recommended implementation is conservative:
     representative direct-checker evidence showed large safe-import speedups,
     including a complex `Finset` example around 25s versus about 526s with
     full `Mathlib`. The strategy still accepts only real Lean
-    `PASS_WITH_SORRY` results and falls back to full `Mathlib` on any
-    generated-import failure.
+    `PASS_WITH_SORRY` results, now tries safe narrow-import inference for
+    production-shaped candidates that still output `import Mathlib`, and falls
+    back to full `Mathlib` on any generated-import failure.
 
 The preferred production target is a separate Lean checker service/container
 with a bounded queue and a long-lived warm Lean runtime inside it, if a local

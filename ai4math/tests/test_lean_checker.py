@@ -126,6 +126,32 @@ class FakeLeanRunner:
                 ),
             )
 
+        if (
+            "mathlib_inferred_import_fail_then_fallback" in candidate
+            and not candidate.startswith("import Mathlib\n")
+        ):
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:1:0: error: unknown module prefix 'Mathlib.Data.Finset.Range'",
+            )
+
+        if "mathlib_inferred_import_and_mathlib_fail" in candidate:
+            if not candidate.startswith("import Mathlib\n"):
+                return subprocess.CompletedProcess(
+                    list(command_tuple),
+                    1,
+                    stdout="",
+                    stderr="Candidate.lean:1:0: error: unknown module prefix 'Mathlib.Data.Finset.Range'",
+                )
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:5:8: error: syntax error",
+            )
+
         if "generated_timeout_then_fallback" in candidate and candidate.startswith(
             "import Std"
         ):
@@ -355,7 +381,8 @@ import Mathlib
 
 set_option autoImplicit false
 
-theorem explicit_mathlib_nat_eq_self (n : Nat) : n = n := by
+theorem explicit_mathlib_finset_not_fast_path (n : Nat) :
+    (Finset.range n).sum (fun k => k) = n := by
   sorry
 """,
             "finset": """\
@@ -406,6 +433,35 @@ theorem bigoperators_not_fast_path : BigOperators = BigOperators := by
                 self.assertFalse(result.fast_path_used)
                 self.assertEqual(result.checker_command_kind, "lake_env_lean")
                 self.assertTrue(result.fast_path_fallback_reason)
+
+    def test_mathlib_import_init_safe_nat_equality_minimizes_to_direct_fast_path(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem mathlib_import_nat_eq_self (n : Nat) : n = n := by
+  sorry
+""",
+            fast_path_enabled=True,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0][0][0], "lean")
+        self.assertTrue(runner.candidates[0].startswith("import Init\n"))
+        self.assertTrue(result.fast_path_attempted)
+        self.assertTrue(result.fast_path_used)
+        self.assertEqual(result.original_imports, ("Mathlib",))
+        self.assertEqual(result.checked_imports, ("Init",))
+        self.assertEqual(result.inferred_imports, ("Init",))
+        self.assertTrue(result.import_minimized)
+        self.assertEqual(
+            result.import_inference_reason,
+            "surface syntax is Init-safe",
+        )
 
     def test_fast_path_unknown_identifier_can_fallback_when_original_not_init_only(self) -> None:
         result, runner = self.check_with_fake_runner(
@@ -518,6 +574,119 @@ theorem generated_import_success : True := by
         self.assertEqual(result.import_attempts[0]["attempt"], "generated")
         self.assertEqual(result.import_attempts[0]["imports"], ["Std"])
         self.assertTrue(runner.candidates[0].startswith("import Std\n"))
+
+    def test_mathlib_odd_sum_infers_narrow_generated_imports(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            ODD_SUM_THEOREM,
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        expected_imports = (
+            "Mathlib.Data.Finset.Range",
+            "Mathlib.Algebra.BigOperators.Ring.Finset",
+            "Mathlib.Data.Nat.Basic",
+        )
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertFalse(result.import_fallback_used)
+        self.assertEqual(len(runner.calls), 1)
+        for module in expected_imports:
+            self.assertIn(f"import {module}", runner.candidates[0])
+        self.assertNotIn("import Mathlib\n\n", runner.candidates[0])
+        self.assertEqual(result.original_imports, ("Mathlib",))
+        self.assertEqual(result.checked_imports, expected_imports)
+        self.assertEqual(result.inferred_imports, expected_imports)
+        self.assertTrue(result.import_minimized)
+        self.assertIn("Finset.range", result.import_inference_reason or "")
+        self.assertEqual(result.import_attempts[0]["attempt"], "generated")
+        self.assertEqual(result.import_attempts[0]["imports"], list(expected_imports))
+        self.assertEqual(result.import_attempts[0]["original_imports"], ["Mathlib"])
+        self.assertTrue(result.import_attempts[0]["inferred"])
+        self.assertTrue(result.import_attempts[0]["import_minimized"])
+
+    def test_mathlib_inferred_import_failure_keeps_mathlib_fallback(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem mathlib_inferred_import_fail_then_fallback (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertTrue(result.import_fallback_used)
+        self.assertEqual(len(runner.calls), 2)
+        self.assertFalse(runner.candidates[0].startswith("import Mathlib\n\n"))
+        self.assertTrue(runner.candidates[1].startswith("import Mathlib\n"))
+        self.assertEqual(result.original_imports, ("Mathlib",))
+        self.assertTrue(result.import_minimized)
+        self.assertTrue(result.inferred_imports)
+        self.assertEqual(
+            result.import_attempts[0]["status"],
+            LeanCheckStatus.IMPORT_ERROR.value,
+        )
+        self.assertEqual(
+            result.import_attempts[1]["status"],
+            LeanCheckStatus.PASS_WITH_SORRY.value,
+        )
+
+    def test_mathlib_inferred_import_and_fallback_failure_remains_failed(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem mathlib_inferred_import_and_mathlib_fail (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.SYNTAX_ERROR)
+        self.assertTrue(result.import_fallback_used)
+        self.assertEqual(len(runner.calls), 2)
+        self.assertEqual(
+            result.import_attempts[-1]["status"],
+            LeanCheckStatus.SYNTAX_ERROR.value,
+        )
+
+    def test_mathlib_unknown_symbol_skips_inference_and_remains_failed(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem unknown_identifier_test : Mystery.foo = 0 := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.UNKNOWN_IDENTIFIER)
+        self.assertTrue(result.import_fallback_used)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertTrue(runner.candidates[0].startswith("import Mathlib\n"))
+        self.assertEqual(result.import_attempts[0]["status"], "SKIPPED")
+        self.assertIn(
+            "could not safely infer",
+            result.import_attempts[0]["reason"],
+        )
+        self.assertEqual(result.original_imports, ("Mathlib",))
+        self.assertEqual(result.inferred_imports, ())
 
     def test_generated_import_strategy_falls_back_to_mathlib_on_failure(self) -> None:
         runner = FakeLeanRunner()
@@ -664,7 +833,7 @@ theorem p2c7_invalid_import_module_fallback (n : Nat) : n = n := by
         )
         self.assertTrue(runner.candidates[1].startswith("import Mathlib\n"))
 
-    def test_missing_generated_imports_skip_to_mathlib_fallback(self) -> None:
+    def test_missing_imports_can_be_minimized_after_sanitizer_inserts_mathlib(self) -> None:
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
             write_minimal_lake_project(project_dir)
@@ -683,12 +852,16 @@ theorem missing_imports_use_mathlib_fallback : True := by
             )
 
         self.assertTrue(result.passed)
-        self.assertTrue(result.import_fallback_used)
+        self.assertFalse(result.import_fallback_used)
         self.assertEqual(len(runner.calls), 1)
         self.assertEqual(result.import_attempts[0]["attempt"], "generated")
-        self.assertEqual(result.import_attempts[0]["status"], "SKIPPED")
-        self.assertIn("generated imports include full Mathlib", result.import_attempts[0]["reason"])
-        self.assertTrue(runner.candidates[0].startswith("import Mathlib\n"))
+        self.assertEqual(
+            result.import_attempts[0]["status"],
+            LeanCheckStatus.PASS_WITH_SORRY.value,
+        )
+        self.assertEqual(result.checked_imports, ("Init",))
+        self.assertTrue(result.import_minimized)
+        self.assertTrue(runner.candidates[0].startswith("import Init\n"))
 
     def test_unsafe_import_after_top_comment_is_removed_before_fallback(self) -> None:
         runner = FakeLeanRunner()
@@ -863,7 +1036,8 @@ set_option autoImplicit false
 
 theorem unknown_identifier_test : not_a_known_identifier = 0 := by
   sorry
-"""
+""",
+            import_strategy="mathlib",
         )
 
         self.assertEqual(len(runner.calls), 1)
@@ -879,7 +1053,8 @@ set_option autoImplicit false
 
 theorem type_mismatch_test : (1 : Nat) = (1 : Int) := by
   sorry
-"""
+""",
+            import_strategy="mathlib",
         )
 
         self.assertEqual(len(runner.calls), 1)
@@ -895,7 +1070,8 @@ set_option autoImplicit false
 
 theorem syntax_error_test : True := by
   sorry
-"""
+""",
+            import_strategy="mathlib",
         )
 
         self.assertEqual(len(runner.calls), 1)
@@ -912,7 +1088,8 @@ set_option autoImplicit false
 
 theorem timeout_test : True := by
   sorry
-"""
+""",
+            import_strategy="mathlib",
         )
 
         self.assertEqual(len(runner.calls), 1)
@@ -953,7 +1130,8 @@ set_option autoImplicit false
 
 theorem other_error_test : True := by
   sorry
-"""
+""",
+            import_strategy="mathlib",
         )
 
         self.assertEqual(len(runner.calls), 1)

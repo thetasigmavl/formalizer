@@ -215,19 +215,18 @@
   mocked isolation/fail-closed tests that do not run real Lean/Mathlib. The
   production default remains `AI4MATH_LEAN_CHECKER_BACKEND=subprocess`.
 - P2C.4 safe narrow-import Lean check fast path with full Mathlib fallback is
-  implemented behind `AI4MATH_LEAN_IMPORT_STRATEGY`. The production default is
-  `mathlib`, which rewrites checker input to full `import Mathlib` and keeps
-  the current safe path. The experimental
+  implemented behind `AI4MATH_LEAN_IMPORT_STRATEGY`. The
   `generated_with_mathlib_fallback` strategy first inspects sanitized top-level
   generated import lines, allows only strict module names under `Mathlib`,
-  `Std`, or `Init`, and skips the fast path if imports are missing, full
-  `Mathlib`, or unsafe. A generated-import result is accepted only if it
-  independently returns `PASS_WITH_SORRY`; otherwise the checker runs the full
-  `import Mathlib` fallback and returns the fallback result. Sanitizer checks
-  still run before any attempt and again inside the backend. `TIMEOUT`,
-  `SYNTAX_ERROR`, nonzero exits, `OTHER_ERROR`, and worker crashes remain
-  failures. This is not a guaranteed latency fix until an operator-approved
-  VPS/direct-check benchmark proves it for real candidates.
+  `Std`, or `Init`, and skips the generated attempt if imports are missing or
+  unsafe. If the candidate imports full `Mathlib`, the checker now first tries
+  conservative narrow-import inference from surface syntax; an inferred attempt
+  is accepted only if it independently returns `PASS_WITH_SORRY`. Otherwise the
+  checker runs the full `import Mathlib` fallback and returns the fallback
+  result. Sanitizer checks still run before any attempt and again inside the
+  backend. `TIMEOUT`, `SYNTAX_ERROR`, nonzero exits, `OTHER_ERROR`, and worker
+  crashes remain failures. This is not a guaranteed latency fix until an
+  operator-approved VPS/direct-check benchmark proves it for real candidates.
 - P2C.5 operator-run direct checker benchmark is completed/verified with the
   first VPS result for the experimental generated-import strategy. The run was
   direct Lean checker only: no `/formalize`, LLM provider, Loogle, review
@@ -242,8 +241,7 @@
   direct Lean check latency from about 440s to about 10s. This proves narrow
   imports are a promising Lean latency optimization direction, but it does not
   prove public `/formalize` is faster because real LLM candidates may still
-  contain `import Mathlib`. Production remains on
-  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+  contain `import Mathlib`, which requires safe minimization or fallback.
 - P2C.6 safe narrow-import support is connected to the real candidate
   generation path without changing production defaults. The formalizer prompt
   now asks for top-level imports plus an `imports` list, preferring safe
@@ -545,7 +543,9 @@
   `AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback` by default,
   with `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` as the rollback value. The
   generated strategy still runs real Lean, accepts only `PASS_WITH_SORRY`, and
-  falls back to full Mathlib on any generated-import failure. Operator
+  first tries safe narrow-import inference when a production-shaped candidate
+  still imports full `Mathlib`; it falls back to full Mathlib on any
+  generated-import failure. Operator
   benchmark evidence includes a complex `Finset` generated-import example
   around 25s versus about 526s with full `Mathlib`; this is still direct
   checker evidence, not a claim that every live `/formalize` request is fast.

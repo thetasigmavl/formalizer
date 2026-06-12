@@ -82,6 +82,8 @@ class LeanCheckResult:
     checked_imports: tuple[str, ...] = ()
     original_imports: tuple[str, ...] = ()
     import_minimized: bool = False
+    inferred_imports: tuple[str, ...] = ()
+    import_inference_reason: str | None = None
 
     @property
     def classification(self) -> str:
@@ -399,6 +401,7 @@ class LeanChecker:
             plan = plan_init_fast_path(
                 sanitized.code,
                 import_inserted=sanitized.import_inserted,
+                allow_mathlib_minimization=True,
             )
             fast_path_original_imports = plan.original_modules
             if plan.safe and isinstance(self.backend, SubprocessLeanCheckerBackend):
@@ -456,6 +459,12 @@ class LeanChecker:
                 checked_imports=plan.checked_modules,
                 original_imports=plan.original_modules,
                 import_minimized=plan.import_minimized,
+                inferred_imports=(
+                    plan.checked_modules if plan.import_minimized else ()
+                ),
+                import_inference_reason=(
+                    plan.reason if plan.import_minimized else None
+                ),
             )
 
         fallback_reason = (
@@ -481,6 +490,12 @@ class LeanChecker:
                 checked_imports=plan.checked_modules,
                 original_imports=plan.original_modules,
                 import_minimized=plan.import_minimized,
+                inferred_imports=(
+                    plan.checked_modules if plan.import_minimized else ()
+                ),
+                import_inference_reason=(
+                    plan.reason if plan.import_minimized else None
+                ),
             )
 
         fallback_result = self._check_without_fast_path(sanitized.code, start)
@@ -490,7 +505,15 @@ class LeanChecker:
             fast_path_used=False,
             fast_path_fallback_reason=fallback_reason,
             original_imports=plan.original_modules,
-            import_minimized=plan.import_minimized,
+            import_minimized=plan.import_minimized or fallback_result.import_minimized,
+            inferred_imports=(
+                fallback_result.inferred_imports
+                or (plan.checked_modules if plan.import_minimized else ())
+            ),
+            import_inference_reason=(
+                fallback_result.import_inference_reason
+                or (plan.reason if plan.import_minimized else None)
+            ),
             import_attempts=(
                 *attempts,
                 *_fallback_attempts_after_fast_path(fallback_result),
@@ -536,6 +559,9 @@ class LeanChecker:
                 plan.modules,
                 reason=plan.reason,
             )
+            generated_attempt["original_imports"] = list(plan.original_modules)
+            generated_attempt["inferred"] = plan.inferred
+            generated_attempt["import_minimized"] = plan.import_minimized
             attempts.append(generated_attempt)
             if (
                 generated_result.passed
@@ -550,7 +576,10 @@ class LeanChecker:
                     checker_backend=self.backend_name,
                     checker_command_kind=generated_result.checker_command_kind,
                     checked_imports=tuple(plan.modules),
-                    original_imports=tuple(plan.modules),
+                    original_imports=tuple(plan.original_modules or plan.modules),
+                    import_minimized=plan.import_minimized,
+                    inferred_imports=tuple(plan.modules) if plan.inferred else (),
+                    import_inference_reason=plan.reason if plan.inferred else None,
                 )
         else:
             attempts.append(
@@ -560,6 +589,9 @@ class LeanChecker:
                     "status": "SKIPPED",
                     "passed": False,
                     "reason": plan.reason,
+                    "original_imports": list(plan.original_modules),
+                    "inferred": plan.inferred,
+                    "import_minimized": plan.import_minimized,
                 }
             )
 
@@ -582,7 +614,10 @@ class LeanChecker:
             checker_backend=self.backend_name,
             checker_command_kind=fallback_result.checker_command_kind,
             checked_imports=("Mathlib",),
-            original_imports=tuple(plan.modules) or ("Mathlib",),
+            original_imports=tuple(plan.original_modules or plan.modules) or ("Mathlib",),
+            import_minimized=plan.import_minimized,
+            inferred_imports=tuple(plan.modules) if plan.inferred else (),
+            import_inference_reason=plan.reason if plan.inferred else None,
         )
 
     def close(self) -> None:

@@ -96,6 +96,13 @@ _INIT_SAFE_FORBIDDEN_COMMANDS = frozenset(
         "variable",
     }
 )
+_INFERENCE_FORBIDDEN_COMMANDS = _INIT_SAFE_FORBIDDEN_COMMANDS | frozenset(
+    {
+        "classical",
+        "open",
+        "open scoped",
+    }
+)
 _INIT_SAFE_FORBIDDEN_SUBSTRINGS = (
     "simp?",
     "import ",
@@ -110,6 +117,16 @@ _INIT_SAFE_FORBIDDEN_SUBSTRINGS = (
 
 @dataclass(frozen=True)
 class GeneratedImportPlan:
+    modules: tuple[str, ...]
+    safe: bool
+    reason: str
+    original_modules: tuple[str, ...] = ()
+    inferred: bool = False
+    import_minimized: bool = False
+
+
+@dataclass(frozen=True)
+class ImportInferencePlan:
     modules: tuple[str, ...]
     safe: bool
     reason: str
@@ -144,23 +161,41 @@ def plan_generated_imports(sanitized_code: str) -> GeneratedImportPlan:
             modules=(),
             safe=False,
             reason=f"unsafe generated import token(s): {', '.join(unsafe_tokens)}",
+            original_modules=modules,
         )
     if not modules:
         return GeneratedImportPlan(
             modules=(),
             safe=False,
             reason="no generated imports found",
+            original_modules=(),
         )
     if "Mathlib" in modules:
+        inference = infer_narrow_imports(sanitized_code)
+        if inference.safe:
+            return GeneratedImportPlan(
+                modules=inference.modules,
+                safe=True,
+                reason=inference.reason,
+                original_modules=modules,
+                inferred=True,
+                import_minimized=inference.modules != modules,
+            )
         return GeneratedImportPlan(
-            modules=modules,
+            modules=(),
             safe=False,
-            reason="generated imports include full Mathlib",
+            reason=(
+                "generated imports include full Mathlib; "
+                f"{inference.reason}"
+            ),
+            original_modules=modules,
+            inferred=True,
         )
     return GeneratedImportPlan(
         modules=modules,
         safe=True,
         reason="safe generated imports",
+        original_modules=modules,
     )
 
 
@@ -180,6 +215,7 @@ def plan_init_fast_path(
     sanitized_code: str,
     *,
     import_inserted: bool = False,
+    allow_mathlib_minimization: bool = False,
 ) -> InitFastPathPlan:
     """Conservatively decide whether a theorem can be checked with `import Init`.
 
@@ -204,7 +240,13 @@ def plan_init_fast_path(
             explicit_init_only=explicit_init_only,
             import_minimized=import_minimized,
         )
-    if any(module == "Mathlib" or module.startswith("Mathlib.") for module in original_modules):
+    if (
+        not allow_mathlib_minimization
+        and any(
+            module == "Mathlib" or module.startswith("Mathlib.")
+            for module in original_modules
+        )
+    ):
         return _init_fast_path_rejection(
             original_modules,
             explicit_init_only,
@@ -310,6 +352,108 @@ def plan_init_fast_path(
         reason="surface syntax is Init-safe",
         explicit_init_only=explicit_init_only,
         import_minimized=import_minimized,
+    )
+
+
+def infer_narrow_imports(sanitized_code: str) -> ImportInferencePlan:
+    """Infer a conservative narrow import block for a full-Mathlib candidate.
+
+    This function is intentionally surface-syntax based. It may return
+    ``safe=False`` for many statements that a human could minimize, because an
+    uncertain inference should use the existing full Mathlib fallback instead
+    of spending an extra Lean attempt on a guess.
+    """
+
+    init_plan = plan_init_fast_path(
+        sanitized_code,
+        allow_mathlib_minimization=True,
+    )
+    if init_plan.safe:
+        return ImportInferencePlan(
+            modules=init_plan.checked_modules,
+            safe=True,
+            reason="inferred Init imports from full Mathlib surface syntax",
+        )
+
+    _modules, _unsafe_tokens, body = _split_top_import_block(sanitized_code)
+    scrubbed = strip_comments_and_strings(body)
+    scrubbed = _remove_allowed_set_option_lines(scrubbed)
+    command_reason = _unsupported_inference_command_reason(scrubbed)
+    if command_reason:
+        return ImportInferencePlan(
+            modules=(),
+            safe=False,
+            reason=command_reason,
+        )
+
+    modules: list[str] = []
+    features: list[str] = []
+    if _has_token(scrubbed, "Finset") or "∑" in scrubbed:
+        if re.search(r"\bFinset\s*\.\s*range\b|\brange\b|∑", scrubbed):
+            _add_module(modules, "Mathlib.Data.Finset.Range")
+            features.append("Finset.range")
+        else:
+            _add_module(modules, "Mathlib.Data.Finset.Basic")
+            features.append("Finset")
+        if _uses_finset_sum(scrubbed):
+            _add_module(modules, "Mathlib.Algebra.BigOperators.Ring.Finset")
+            features.append("Finset.sum")
+        if _has_nat_surface(scrubbed):
+            _add_module(modules, "Mathlib.Data.Nat.Basic")
+            features.append("Nat")
+
+    if _has_token(scrubbed, "List") or re.search(r"\+\+|::|\[\]", scrubbed):
+        _add_module(modules, "Mathlib.Data.List.Basic")
+        features.append("List")
+
+    if _has_token(scrubbed, "Set"):
+        _add_module(modules, "Mathlib.Data.Set.Basic")
+        features.append("Set")
+        if _has_nat_surface(scrubbed):
+            _add_module(modules, "Mathlib.Data.Nat.Basic")
+
+    if re.search(r"\bFunction\s*\.\s*(?:Injective|Surjective)\b", scrubbed):
+        _add_module(modules, "Mathlib.Logic.Function.Basic")
+        features.append("Function")
+
+    if _has_token(scrubbed, "Real") or "ℝ" in scrubbed:
+        _add_module(modules, "Mathlib.Data.Real.Basic")
+        features.append("Real")
+
+    if _has_token(scrubbed, "Rat") or "ℚ" in scrubbed:
+        _add_module(modules, "Mathlib.Data.Rat.Basic")
+        features.append("Rat")
+
+    if _has_token(scrubbed, "Int") or "ℤ" in scrubbed:
+        _add_module(modules, "Mathlib.Data.Int.Basic")
+        features.append("Int")
+
+    if re.search(r"\b(?:Semigroup|Monoid|Group|CommGroup)\b", scrubbed):
+        _add_module(modules, "Mathlib.Algebra.Group.Basic")
+        features.append("algebraic structure")
+
+    if not modules:
+        return ImportInferencePlan(
+            modules=(),
+            safe=False,
+            reason="could not safely infer narrower imports from surface syntax",
+        )
+
+    unknown_reason = _unknown_inference_identifier_reason(scrubbed, features)
+    if unknown_reason:
+        return ImportInferencePlan(
+            modules=(),
+            safe=False,
+            reason=unknown_reason,
+        )
+
+    return ImportInferencePlan(
+        modules=tuple(modules),
+        safe=True,
+        reason=(
+            "inferred narrow imports from full Mathlib surface syntax"
+            f" ({', '.join(_dedupe_modules(features))})"
+        ),
     )
 
 
@@ -480,4 +624,117 @@ def _init_safe_user_identifiers(source: str) -> set[str]:
         for token in re.findall(r"\b[A-Za-z_][A-Za-z0-9_']*\b", quantifier):
             identifiers.add(token)
 
+    for lambda_args in re.findall(r"(?:fun|λ)\s+(.+?)\s*=>", source):
+        lambda_head = re.split(r"[:,]", lambda_args, maxsplit=1)[0]
+        for token in re.findall(r"\b[A-Za-z_][A-Za-z0-9_']*\b", lambda_head):
+            identifiers.add(token)
+
     return identifiers
+
+
+def _unsupported_inference_command_reason(source: str) -> str | None:
+    lowered = source.lower()
+    for command in sorted(_INFERENCE_FORBIDDEN_COMMANDS, key=len, reverse=True):
+        if re.search(rf"(?m)^\s*{re.escape(command)}\b", lowered):
+            return f"Lean command {command!r} is outside safe import inference"
+    if re.search(r"(?m)^\s*set_option\b", source):
+        return "non-core set_option is outside safe import inference"
+    return None
+
+
+def _unknown_inference_identifier_reason(source: str, features: Sequence[str]) -> str | None:
+    user_identifiers = _init_safe_user_identifiers(source)
+    allowed_qualifiers = {
+        "Finset",
+        "Function",
+        "Int",
+        "List",
+        "Nat",
+        "Rat",
+        "Real",
+        "Set",
+    }
+    allowed_capitalized = {
+        *_INIT_SAFE_ALLOWED_CAPITALIZED,
+        "CommGroup",
+        "Finset",
+        "Function",
+        "Group",
+        "Injective",
+        "List",
+        "Monoid",
+        "Rat",
+        "Real",
+        "Semigroup",
+        "Set",
+        "Surjective",
+    }
+    allowed_lower = {
+        *_INIT_SAFE_ALLOWED_LOWER_IDENTIFIERS,
+        "card",
+        "range",
+        "sum",
+    }
+    if any(feature.startswith("List") for feature in features):
+        allowed_lower.update({"append", "cons", "length", "nil", "reverse"})
+    if any(feature.startswith("Set") for feature in features):
+        allowed_lower.update({"mem", "subset"})
+
+    unknown_qualifiers = sorted(
+        {
+            qualifier
+            for qualifier in re.findall(r"\b([A-Za-z][A-Za-z0-9_']*)\s*\.", source)
+            if qualifier not in allowed_qualifiers and qualifier not in user_identifiers
+        }
+    )
+    if unknown_qualifiers:
+        return (
+            "qualified identifier(s) outside safe import inference: "
+            + ", ".join(unknown_qualifiers)
+        )
+
+    unknown_capitalized = sorted(
+        {
+            token
+            for token in re.findall(r"\b[A-Z][A-Za-z0-9_']*\b", source)
+            if len(token) > 1
+            and token not in allowed_capitalized
+            and token not in user_identifiers
+        }
+    )
+    if unknown_capitalized:
+        return (
+            "capitalized identifier(s) outside safe import inference: "
+            + ", ".join(unknown_capitalized)
+        )
+
+    unknown_lower_identifiers = sorted(
+        {
+            token
+            for token in re.findall(r"\b[a-z_][A-Za-z0-9_']*\b", source)
+            if token not in allowed_lower and token not in user_identifiers
+        }
+    )
+    if unknown_lower_identifiers:
+        return (
+            "lowercase identifier(s) outside safe import inference: "
+            + ", ".join(unknown_lower_identifiers)
+        )
+    return None
+
+
+def _has_token(source: str, token: str) -> bool:
+    return bool(re.search(_token_pattern(token), source))
+
+
+def _has_nat_surface(source: str) -> bool:
+    return _has_token(source, "Nat") or "ℕ" in source
+
+
+def _uses_finset_sum(source: str) -> bool:
+    return bool(re.search(r"\.\s*sum\b|\bFinset\s*\.\s*sum\b|∑", source))
+
+
+def _add_module(modules: list[str], module: str) -> None:
+    if module not in modules:
+        modules.append(module)

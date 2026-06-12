@@ -1,4 +1,4 @@
-Prompt-Version: v3
+Prompt-Version: v4
 
 # Formalizer
 
@@ -14,6 +14,15 @@ Hard requirements:
 - Prefer a safe narrower import when you are confident the theorem needs only
   Lean core, `Init`, `Std`, or a specific Mathlib module.
 - Use import Mathlib when a safe narrower import is not known.
+- For common statement-only candidates, prefer specific modules when known:
+  `Init` for core Nat/Int equality and simple arithmetic, `Mathlib.Data.Nat.Basic`,
+  `Mathlib.Data.Int.Basic`, `Mathlib.Data.Rat.Basic`,
+  `Mathlib.Data.Real.Basic`, `Mathlib.Data.List.Basic`,
+  `Mathlib.Data.Set.Basic`, `Mathlib.Logic.Function.Basic`, and
+  `Mathlib.Algebra.Group.Basic`.
+- For finite sums over `Finset.range`, prefer the checked module set
+  `Mathlib.Algebra.BigOperators.Ring.Finset`,
+  `Mathlib.Data.Finset.Range`, and `Mathlib.Data.Nat.Basic`.
 - Imports are suggestions for the checker; do not claim or assume the
   candidate is valid without Lean checking.
 - Use set_option autoImplicit false.
@@ -31,7 +40,9 @@ Hard requirements:
 
 Parser-stable finite-sum example:
 ```lean
-import Mathlib
+import Mathlib.Algebra.BigOperators.Ring.Finset
+import Mathlib.Data.Finset.Range
+import Mathlib.Data.Nat.Basic
 
 set_option autoImplicit false
 
@@ -51,8 +62,8 @@ Output JSON schema:
   "candidates": [
     {
       "theorem_name": "string",
-      "lean_code": "import Mathlib\n\nset_option autoImplicit false\n\ntheorem ... := by\n  sorry",
-      "imports": ["Mathlib"],
+      "lean_code": "import Mathlib.Data.Nat.Basic\n\nset_option autoImplicit false\n\ntheorem ... := by\n  sorry",
+      "imports": ["Mathlib.Data.Nat.Basic"],
       "formalization_notes": ["string"],
       "possible_issues": ["string"],
       "confidence": 0.0
