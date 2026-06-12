@@ -98,6 +98,11 @@ def _print_summary(summary: Mapping[str, Any]) -> None:
         "passed_cases": summary.get("passed_cases"),
         "failed_cases": summary.get("failed_cases"),
         "expected_category_match_rate": summary.get("expected_category_match_rate"),
+        "semantic_label_match_rate": summary.get("semantic_label_match_rate"),
+        "semantic_false_accept_count": summary.get("semantic_false_accept_count"),
+        "semantic_false_reject_count": summary.get("semantic_false_reject_count"),
+        "semantic_unknown_count": summary.get("semantic_unknown_count"),
+        "top_semantic_failure_categories": summary.get("top_semantic_failure_categories") or [],
         "verdict_counts": summary.get("verdict_counts") or {},
         "category_counts": summary.get("category_counts") or {},
     }

@@ -39,10 +39,15 @@ class SemanticAuditCase:
 @dataclass(frozen=True)
 class SemanticAuditResult:
     case_id: str
+    expected_semantic_label: str | None
+    actual_semantic_label: str
     expected_verdict: str | None
     actual_verdict: str
     expected_categories: list[str]
     detected_categories: list[str]
+    blocking_issue_categories: list[str]
+    warning_issue_categories: list[str]
+    info_issue_categories: list[str]
     passed: bool
     primary_rejection_reason: JsonDict | None
     score: float
@@ -81,14 +86,53 @@ def run_semantic_validation_audit(
         _expected_category_match_count(item)
         for item in per_case_results
     )
+    semantic_label_cases = [
+        item for item in per_case_results if item.get("expected_semantic_label")
+    ]
+    semantic_label_match_count = sum(
+        1
+        for item in semantic_label_cases
+        if item.get("expected_semantic_label") == item.get("actual_semantic_label")
+    )
+    semantic_false_accept_count = sum(
+        1 for item in semantic_label_cases if _semantic_false_accept(item)
+    )
+    semantic_false_reject_count = sum(
+        1 for item in semantic_label_cases if _semantic_false_reject(item)
+    )
+    semantic_unknown_count = sum(
+        1
+        for item in semantic_label_cases
+        if item.get("actual_semantic_label") == "unknown"
+    )
     return {
         "total_cases": len(per_case_results),
         "passed_cases": passed_cases,
         "failed_cases": len(per_case_results) - passed_cases,
         "category_counts": _category_counts(per_case_results),
+        "top_semantic_failure_categories": _top_semantic_failure_categories(
+            per_case_results
+        ),
         "failed_case_ids": failed_case_ids,
         "passed_case_ids": passed_case_ids,
         "verdict_counts": _verdict_counts(per_case_results),
+        "semantic_label_total": len(semantic_label_cases),
+        "semantic_label_match_count": semantic_label_match_count,
+        "semantic_label_match_rate": _rate(
+            semantic_label_match_count,
+            len(semantic_label_cases),
+        ),
+        "semantic_false_accept_count": semantic_false_accept_count,
+        "semantic_false_reject_count": semantic_false_reject_count,
+        "semantic_unknown_count": semantic_unknown_count,
+        "semantic_expected_label_counts": _semantic_label_counts(
+            semantic_label_cases,
+            "expected_semantic_label",
+        ),
+        "semantic_actual_label_counts": _semantic_label_counts(
+            semantic_label_cases,
+            "actual_semantic_label",
+        ),
         "expected_category_total": expected_category_total,
         "expected_category_match_count": expected_category_match_count,
         "expected_category_match_rate": _rate(
@@ -112,8 +156,13 @@ def render_semantic_audit_markdown(
         f"- Passed cases: `{summary.get('passed_cases')}`",
         f"- Failed cases: `{summary.get('failed_cases')}`",
         f"- Expected category match rate: `{summary.get('expected_category_match_rate')}`",
+        f"- Semantic label match rate: `{summary.get('semantic_label_match_rate')}`",
+        f"- Semantic false accepts: `{summary.get('semantic_false_accept_count')}`",
+        f"- Semantic false rejects: `{summary.get('semantic_false_reject_count')}`",
+        f"- Semantic unknown labels: `{summary.get('semantic_unknown_count')}`",
         f"- Verdict counts: `{json.dumps(summary.get('verdict_counts') or {}, sort_keys=True)}`",
         f"- Category counts: `{json.dumps(summary.get('category_counts') or {}, sort_keys=True)}`",
+        f"- Top semantic failure categories: `{json.dumps(summary.get('top_semantic_failure_categories') or [], sort_keys=True)}`",
         "",
         "## Failed Cases",
         "",
@@ -140,8 +189,12 @@ def render_semantic_audit_markdown(
             lines.extend(
                 [
                     f"- `{item.get('case_id')}`",
+                    f"  - Expected semantic label: `{item.get('expected_semantic_label')}`",
+                    f"  - Actual semantic label: `{item.get('actual_semantic_label')}`",
                     f"  - Expected categories: `{item.get('expected_categories')}`",
                     f"  - Detected categories: `{item.get('detected_categories')}`",
+                    f"  - Blocking issue categories: `{item.get('blocking_issue_categories')}`",
+                    f"  - Warning/info categories: `{item.get('warning_issue_categories')}` / `{item.get('info_issue_categories')}`",
                     f"  - Actual verdict: `{item.get('actual_verdict')}`",
                     "  - Primary rejection reason: "
                     f"`{json.dumps(item.get('primary_rejection_reason'), sort_keys=True)}`",
@@ -156,8 +209,16 @@ def render_semantic_audit_markdown(
         lines.append(
             "- "
             f"`{item.get('case_id')}`: verdict `{item.get('actual_verdict')}`, "
+            f"semantic `{item.get('expected_semantic_label')}` -> `{item.get('actual_semantic_label')}`, "
             f"passed `{item.get('passed')}`. "
             f"{item.get('review_summary_message') or ''}"
+        )
+        blocking = item.get("blocking_issue_categories") or []
+        warnings = item.get("warning_issue_categories") or []
+        info = item.get("info_issue_categories") or []
+        lines.append(
+            "  - Issues: "
+            f"`blocking={blocking}; warnings={warnings}; info={info}`"
         )
         if include_context_summary:
             lines.extend(_markdown_context_summary(item))
@@ -211,13 +272,24 @@ def _run_case(
     expected_categories = [str(category) for category in case.expected_categories]
     verdict_matches = case.expected_verdict is None or result.verdict == case.expected_verdict
     categories_match = all(category in detected_categories for category in expected_categories)
+    actual_semantic_label = _actual_semantic_label(result.report, result.verdict)
+    label_matches = (
+        case.expected_semantic_label is None
+        or case.expected_semantic_label == actual_semantic_label
+    )
+    issue_categories = _issue_categories_by_severity(result.report)
     return SemanticAuditResult(
         case_id=case.case_id,
+        expected_semantic_label=case.expected_semantic_label,
+        actual_semantic_label=actual_semantic_label,
         expected_verdict=case.expected_verdict,
         actual_verdict=result.verdict,
         expected_categories=expected_categories,
         detected_categories=detected_categories,
-        passed=verdict_matches and categories_match,
+        blocking_issue_categories=issue_categories["fail"],
+        warning_issue_categories=issue_categories["warning"],
+        info_issue_categories=issue_categories["info"],
+        passed=verdict_matches and categories_match and label_matches,
         primary_rejection_reason=result.report.get("primary_rejection_reason"),
         score=result.normalized_score,
         validation_report=dict(result.report) if include_validation_report else None,
@@ -265,6 +337,19 @@ def _category_counts(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
     return dict(sorted(counts.items()))
 
 
+def _top_semantic_failure_categories(
+    per_case_results: Sequence[Mapping[str, Any]],
+) -> list[JsonDict]:
+    counts: Counter[str] = Counter()
+    for item in per_case_results:
+        for category in item.get("blocking_issue_categories") or []:
+            counts[str(category)] += 1
+    return [
+        {"category": category, "count": count}
+        for category, count in counts.most_common(8)
+    ]
+
+
 def _verdict_counts(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
     counts = Counter(
         str(item.get("actual_verdict"))
@@ -272,6 +357,37 @@ def _verdict_counts(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
         if item.get("actual_verdict")
     )
     return dict(sorted(counts.items()))
+
+
+def _semantic_label_counts(
+    per_case_results: Sequence[Mapping[str, Any]],
+    field_name: str,
+) -> JsonDict:
+    counts = Counter(
+        str(item.get(field_name))
+        for item in per_case_results
+        if item.get(field_name)
+    )
+    return dict(sorted(counts.items()))
+
+
+def _semantic_false_accept(item: Mapping[str, Any]) -> bool:
+    expected = item.get("expected_semantic_label")
+    if not expected or expected == "semantically_correct":
+        return False
+    return (
+        item.get("actual_semantic_label") == "semantically_correct"
+        or item.get("actual_verdict") == "HIGH_CONFIDENCE"
+    )
+
+
+def _semantic_false_reject(item: Mapping[str, Any]) -> bool:
+    if item.get("expected_semantic_label") != "semantically_correct":
+        return False
+    return (
+        item.get("actual_semantic_label") != "semantically_correct"
+        or item.get("actual_verdict") == "REJECTED"
+    )
 
 
 def _expected_category_match_count(item: Mapping[str, Any]) -> int:
@@ -293,6 +409,64 @@ def _review_summary_message(report: Mapping[str, Any]) -> str | None:
         if isinstance(message, str):
             return message
     return None
+
+
+def _issue_categories_by_severity(report: Mapping[str, Any]) -> dict[str, list[str]]:
+    result = {"fail": [], "warning": [], "info": []}
+    issues = report.get("issue_taxonomy")
+    if not isinstance(issues, list):
+        return result
+    for issue in issues:
+        if not isinstance(issue, Mapping):
+            continue
+        category = issue.get("category")
+        severity = issue.get("severity")
+        if not isinstance(category, str) or severity not in result:
+            continue
+        if category not in result[str(severity)]:
+            result[str(severity)].append(category)
+    return result
+
+
+def _actual_semantic_label(report: Mapping[str, Any], verdict: str) -> str:
+    if report.get("error_type") == "provider_validation_error":
+        return "unknown"
+    hard_gates = report.get("hard_gates")
+    if isinstance(hard_gates, Mapping) and hard_gates.get("passed") is False:
+        return "hard_gate_failure"
+    categories = set(_detected_categories(report))
+    if categories.intersection(
+        {
+            "lean_typecheck",
+            "statement_shape",
+            "auto_implicit",
+            "proof_placeholder",
+            "hard_gate_failure",
+        }
+    ):
+        return "hard_gate_failure"
+    if "ambiguous_original" in categories:
+        return "ambiguous_or_underspecified"
+    if categories.intersection(
+        {
+            "extra_assumption",
+            "missing_assumption",
+            "wrong_domain",
+            "wrong_quantifier",
+            "off_by_one",
+            "stronger_statement",
+            "weaker_statement",
+            "wrong_object_model",
+            "wrong_conclusion",
+        }
+    ):
+        return "semantic_mismatch"
+    if verdict == "HIGH_CONFIDENCE":
+        return "semantically_correct"
+    critic = report.get("critic")
+    if verdict == "HUMAN_REVIEW" and isinstance(critic, Mapping) and critic.get("downgraded"):
+        return "semantically_correct"
+    return "unknown"
 
 
 def _markdown_context_summary(item: Mapping[str, Any]) -> list[str]:

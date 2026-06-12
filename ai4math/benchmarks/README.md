@@ -60,10 +60,12 @@ validation verdict, issue taxonomy, and Lean status:
 
 - non-`PASS_WITH_SORRY` Lean status or explicit hard-gate failure becomes
   `hard_gate_failure`
+- provider or malformed-response failures during validation become `unknown`,
+  not semantic mismatch
 - `ambiguous_original` becomes `ambiguous_or_underspecified`
 - `wrong_conclusion`, `wrong_domain`, `wrong_object_model`, `off_by_one`,
-  `stronger_statement`, `missing_assumption`, or `extra_assumption` becomes
-  `semantic_mismatch`
+  `wrong_quantifier`, `stronger_statement`, `weaker_statement`,
+  `missing_assumption`, or `extra_assumption` becomes `semantic_mismatch`
 - `HIGH_CONFIDENCE` with no prior issue becomes `semantically_correct`
 - otherwise the label is `unknown`
 
@@ -78,6 +80,7 @@ production verdict behavior.
 - `benchmarks/datasets/group_theory_smoke.jsonl`
 - `benchmarks/datasets/semantic_validation_smoke.jsonl`
 - `benchmarks/datasets/semantic_reliability_smoke.jsonl`
+- `benchmarks/datasets/semantic_reliability_extended.jsonl`
 
 These are small offline fixtures for runner and metrics testing. The semantic
 validation smoke dataset is a label-calibration set for drift categories such
@@ -89,7 +92,17 @@ ambiguous original, hard-gate failure, and group/monoid wrong-object-model
 cases. It is not a proof benchmark and is not run by default. These files are
 not the full curated benchmark set.
 
-Use `semantic_reliability_smoke.jsonl` for `--fail-on-semantic-regression`.
+Use `semantic_reliability_smoke.jsonl` for a fast
+`--fail-on-semantic-regression` check. Use
+`semantic_reliability_extended.jsonl` for P3D/P3E/P3F/P3G semantic reliability
+coverage. The extended dataset covers correct, ambiguous/underspecified,
+wrong-domain, wrong-conclusion, wrong-quantifier, off-by-one,
+missing-assumption, extra-assumption, stronger/weaker statement,
+wrong-object-model, and hard-gate-failure categories. It includes the
+regression family around "The sum of the first n odd numbers is n squared",
+"first n positive odd integers", and "first n positive integers", including
+extra `(hn : 0 < n)`, Nat-to-Int/Real drift, `Finset.range (n + 1)`,
+all-numbers-instead-of-odd, and product-instead-of-sum candidates.
 `semantic_validation_smoke.jsonl` is kept as a drift-label reference set and is
 not calibrated to pass the gate under the generic mock runner.
 
@@ -122,18 +135,21 @@ offline CI.
 When `--output` is omitted, the JSON report defaults to
 `benchmarks/reports/<dataset-stem>.json`.
 
-P3C adds an explicit offline regression gate:
+P3C added an explicit offline regression gate, and P3D-G extended it for the
+larger semantic reliability corpus:
 
 ```bash
 .venv/bin/python -m benchmarks.runner \
-  --dataset benchmarks/datasets/semantic_reliability_smoke.jsonl \
+  --dataset benchmarks/datasets/semantic_reliability_extended.jsonl \
   --fail-on-semantic-regression
 ```
 
-The gate is opt-in. By default the runner writes reports and exits with the
-existing behavior. With `--fail-on-semantic-regression`, it exits nonzero when
-any labeled semantic case has a false accept, an `unknown` actual label, or a
-semantic label match rate below `1.0`.
+`--fail-on-p3-regression` is an equivalent stricter P3 alias. The gate is
+opt-in. By default the runner writes reports and exits with the existing
+behavior. With either gate flag, it exits nonzero when any labeled semantic
+case has a false accept, an `unknown` actual label, a false reject of a
+semantically correct case, a known mismatch with `HIGH_CONFIDENCE`, a semantic
+label match rate below `1.0`, or an expected category match rate below `1.0`.
 
 ## Report
 
@@ -148,8 +164,9 @@ JSON reports include:
 Metrics include total/completed/failed cases, Lean pass count/rate, validation
 verdict counts, human-review/high-confidence/rejected counts, average
 validation score, expected-fragment pass count/rate, semantic label counts and
-match rate, false accepts/rejects, unknown-label count, semantic confusion
-matrix, and error category counts.
+match rate, false accepts/rejects, unknown-label count, known-mismatch
+`HIGH_CONFIDENCE` count, semantic confusion matrix, per-category pass/fail
+summary, expected category match rate, and error category counts.
 `completed_cases` means the pipeline returned a task record for the case;
 `failed_cases` means the runner caught an unexpected per-case exception.
 Rejected formalizations are counted through `validation_verdict_counts` and
@@ -167,7 +184,10 @@ label is not `semantically_correct` but the actual label is
 `semantically_correct` or the validation verdict is `HIGH_CONFIDENCE`.
 `semantic_false_reject_count` counts labeled cases where the expected label is
 `semantically_correct` but the actual label is not `semantically_correct` or
-the validation verdict is not `HIGH_CONFIDENCE`.
+the validation verdict is `REJECTED`.
+
+`semantic_per_category_summary` records the expected, matched, failed, and
+match-rate totals for each expected drift category.
 
 Generated files under `benchmarks/reports/` are ignored by git. Keep fixture
 datasets checked in; do not commit generated reports.

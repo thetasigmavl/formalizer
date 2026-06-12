@@ -113,6 +113,30 @@ def fixture_concept_graph() -> dict[str, ConceptNode]:
             description="A finite collection used to index finite operators.",
         ),
         ConceptNode(
+            concept_id="list",
+            label="List",
+            domain="collection",
+            aliases=["List", "list", "lists"],
+            semantic_tags=["list", "collection", "ordered_collection"],
+            description="A finite ordered sequence represented by List in Lean.",
+        ),
+        ConceptNode(
+            concept_id="set",
+            label="Set",
+            domain="collection",
+            aliases=["Set", "set", "sets"],
+            semantic_tags=["set", "collection", "membership"],
+            description="A set represented by Set in Lean.",
+        ),
+        ConceptNode(
+            concept_id="membership",
+            label="Membership",
+            domain="collection",
+            aliases=["∈", "mem", "member", "membership", "belongs to", "in"],
+            semantic_tags=["membership", "relation"],
+            description="Membership relation for lists, sets, finsets, or other collections.",
+        ),
+        ConceptNode(
             concept_id="finite_index_range",
             label="Finite index range",
             domain="finite_sum",
@@ -146,6 +170,14 @@ def fixture_concept_graph() -> dict[str, ConceptNode]:
             aliases=["odd", "2*k+1", "2 * k + 1"],
             semantic_tags=["odd_number", "number_theory"],
             description="Numbers of the form 2k+1.",
+        ),
+        ConceptNode(
+            concept_id="even_number",
+            label="Even number",
+            domain="number_theory",
+            aliases=["even", "2*k", "2 * k"],
+            semantic_tags=["even_number", "number_theory"],
+            description="Numbers divisible by two.",
         ),
         ConceptNode(
             concept_id="square",
@@ -375,6 +407,12 @@ def extract_expected_concepts(normalized_intent: Mapping[str, Any]) -> list[Conc
             "normalized_intent",
             "finite range/indexing choice",
         )
+    if re.search(r"\blist\b|\blists\b|\bList\b", text, re.IGNORECASE):
+        _add_occurrence(occurrences, "list", "normalized_intent", "list intent")
+    if re.search(r"\bset\b|\bsets\b|\bSet\b", text, re.IGNORECASE):
+        _add_occurrence(occurrences, "set", "normalized_intent", "set intent")
+    if re.search(r"∈|\bmember\b|\bmembership\b|\bbelongs to\b|\bin\b", lowered):
+        _add_occurrence(occurrences, "membership", "normalized_intent", "membership intent")
     if re.search(r"\bzero[- ]based\b|k\s*=\s*0|0\s+to\s+n\s*-\s*1", lowered):
         _add_occurrence(
             occurrences,
@@ -384,6 +422,8 @@ def extract_expected_concepts(normalized_intent: Mapping[str, Any]) -> list[Conc
         )
     if re.search(r"\bodd\b|2\s*\*\s*k\s*\+\s*1|2\*k\s*\+\s*1", lowered):
         _add_occurrence(occurrences, "odd_number", "normalized_intent", "odd number claim")
+    if re.search(r"\beven\b|2\s*\*\s*k(?!\s*\+)|2\*k(?!\s*\+)", lowered):
+        _add_occurrence(occurrences, "even_number", "normalized_intent", "even number claim")
     if re.search(r"\bsquare\b|\bsquared\b|\bn\s*\^\s*2\b|\^\s*2\b", lowered):
         _add_occurrence(occurrences, "square", "normalized_intent", "square claim")
         _add_occurrence(occurrences, "power", "normalized_intent", "square uses power")
@@ -391,7 +431,10 @@ def extract_expected_concepts(normalized_intent: Mapping[str, Any]) -> list[Conc
         _add_occurrence(occurrences, "power", "normalized_intent", "power notation")
     if "=" in text or re.search(r"\bequal\b|\bequals\b", lowered):
         _add_occurrence(occurrences, "equality", "normalized_intent", "equality claim")
-    if re.search(r"\bpositive\b|0\s*<|>\s*0", lowered):
+    if re.search(r"0\s*<|>\s*0", lowered) or (
+        re.search(r"\bpositive\b", lowered)
+        and not _positive_modifier_attaches_to_sequence(lowered)
+    ):
         _add_occurrence(
             occurrences,
             "positive_assumption",
@@ -741,6 +784,11 @@ def _concepts_from_mathlib_item(item: Mapping[str, Any]) -> list[str]:
             "natural_number",
         ],
         "Finset.sum": ["finite_sum"],
+        "List": ["list"],
+        "Set": ["set"],
+        "Membership.mem": ["membership"],
+        "List.Mem": ["membership", "list"],
+        "Set.Mem": ["membership", "set"],
         "Group": [
             "group",
             "monoid",
@@ -800,6 +848,9 @@ def _concepts_from_mathlib_item(item: Mapping[str, Any]) -> list[str]:
         "zero_based": ["zero_based_indexing"],
         "finite_sum": ["finite_sum"],
         "sum": ["finite_sum"],
+        "list": ["list"],
+        "set": ["set"],
+        "membership": ["membership"],
         "group": ["group"],
         "commutative": ["commutativity"],
         "commutative_group": ["commutative_group"],
@@ -818,6 +869,8 @@ def _concepts_from_mathlib_item(item: Mapping[str, Any]) -> list[str]:
         "weak_inequality": ["order_relation"],
         "power": ["power"],
         "exponentiation": ["power"],
+        "odd_number": ["odd_number"],
+        "even_number": ["even_number"],
     }
     for tag in tags:
         concepts.extend(tag_map.get(tag, []))
@@ -834,7 +887,12 @@ def _add_surface_concepts(occurrences: list[ConceptOccurrence], lean_code: str) 
         (r"Finset\.range", "finite_set", "Lean surface Finset.range"),
         (r"Finset\.range", "zero_based_indexing", "Lean surface Finset.range"),
         (r"\.sum|\bFinset\.sum\b", "finite_sum", "Lean surface finite sum"),
+        (r"\bList\b", "list", "Lean surface List"),
+        (r"\bSet\b", "set", "Lean surface Set"),
+        (r"∈|\bMembership\.mem\b|\bList\.Mem\b|\bSet\.Mem\b", "membership", "Lean surface membership"),
         (r"2\s*\*\s*[A-Za-z_][A-Za-z0-9_']*\s*\+\s*1", "odd_number", "Lean surface odd-number shape"),
+        (r"\bOdd\b|\bNat\.Odd\b", "odd_number", "Lean surface odd predicate"),
+        (r"\bEven\b|\bNat\.Even\b|2\s*\*\s*[A-Za-z_][A-Za-z0-9_']*(?!\s*\+)", "even_number", "Lean surface even-number shape"),
         (r"\bCommGroup\b", "commutative_group", "Lean surface CommGroup"),
         (r"\bCommGroup\b", "group", "Lean surface CommGroup"),
         (r"\bCommGroup\b", "commutativity", "Lean surface CommGroup"),
@@ -875,6 +933,19 @@ def _add_domain_occurrences(
         _add_occurrence(occurrences, "rational_number", source, evidence)
     if "group_theory" in lowered:
         _add_occurrence(occurrences, "group", source, evidence)
+
+
+def _positive_modifier_attaches_to_sequence(text: str) -> bool:
+    return bool(
+        re.search(
+            r"\bpositive\s+odd\s+(?:integer|integers|number|numbers)\b",
+            text,
+        )
+        or re.search(
+            r"\bfirst\s+n\s+positive\s+odd\s+(?:integer|integers|number|numbers)\b",
+            text,
+        )
+    )
 
 
 def _mentions_sum(text: str) -> bool:

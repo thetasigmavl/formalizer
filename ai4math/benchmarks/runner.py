@@ -38,8 +38,10 @@ SEMANTIC_MISMATCH_CATEGORIES = {
     "wrong_conclusion",
     "wrong_domain",
     "wrong_object_model",
+    "wrong_quantifier",
     "off_by_one",
     "stronger_statement",
+    "weaker_statement",
     "missing_assumption",
     "extra_assumption",
 }
@@ -136,6 +138,7 @@ class RunnerConfig:
     mock: bool = True
     max_candidates: int = 1
     fail_on_semantic_regression: bool = False
+    fail_on_p3_regression: bool = False
 
     def to_report_dict(self) -> JsonDict:
         return {
@@ -151,6 +154,7 @@ class RunnerConfig:
             "output_path": self.output_path,
             "markdown_output_path": self.markdown_output_path,
             "fail_on_semantic_regression": self.fail_on_semantic_regression,
+            "fail_on_p3_regression": self.fail_on_p3_regression,
         }
 
 
@@ -286,6 +290,17 @@ def compute_metrics(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
         for result in semantic_label_cases
         if _semantic_result_label(result) == UNKNOWN_SEMANTIC_LABEL
     )
+    known_mismatch_high_confidence_count = sum(
+        1
+        for result in semantic_label_cases
+        if result.get("expected_semantic_label")
+        in {
+            SEMANTIC_MISMATCH_LABEL,
+            AMBIGUOUS_OR_UNDERSPECIFIED_LABEL,
+            HARD_GATE_FAILURE_LABEL,
+        }
+        and result.get("validation_verdict") == "HIGH_CONFIDENCE"
+    )
     expected_category_cases = [
         result
         for result in per_case_results
@@ -346,6 +361,7 @@ def compute_metrics(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
         "semantic_false_accept_count": semantic_false_accept_count,
         "semantic_false_reject_count": semantic_false_reject_count,
         "semantic_unknown_count": semantic_unknown_count,
+        "semantic_known_mismatch_high_confidence_count": known_mismatch_high_confidence_count,
         "semantic_expected_label_counts": _semantic_expected_label_counts(
             semantic_label_cases
         ),
@@ -354,6 +370,9 @@ def compute_metrics(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
         ),
         "semantic_confusion_matrix": _semantic_confusion_matrix(
             semantic_label_cases
+        ),
+        "semantic_per_category_summary": _semantic_per_category_summary(
+            expected_category_cases
         ),
         "semantic_expected_category_total": semantic_expected_category_total,
         "semantic_expected_category_match_count": semantic_expected_category_match_count,
@@ -397,7 +416,11 @@ def write_markdown_summary(report: Mapping[str, Any], output_path: str | Path) -
         f"- Semantic false accepts: `{metrics.get('semantic_false_accept_count')}`",
         f"- Semantic false rejects: `{metrics.get('semantic_false_reject_count')}`",
         f"- Semantic unknown labels: `{metrics.get('semantic_unknown_count')}`",
+        f"- Semantic known mismatch HIGH_CONFIDENCE: `{metrics.get('semantic_known_mismatch_high_confidence_count')}`",
+        f"- Semantic category match rate: `{metrics.get('semantic_expected_category_match_rate')}`",
         f"- Verdict counts: `{json.dumps(metrics.get('validation_verdict_counts') or {}, sort_keys=True)}`",
+        f"- Semantic confusion matrix: `{json.dumps(metrics.get('semantic_confusion_matrix') or {}, sort_keys=True)}`",
+        f"- Per-category semantic summary: `{json.dumps(metrics.get('semantic_per_category_summary') or {}, sort_keys=True)}`",
         f"- Error categories: `{json.dumps(metrics.get('error_category_counts') or {}, sort_keys=True)}`",
         "",
         "## Cases",
@@ -426,6 +449,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         mock=args.mock,
         max_candidates=args.max_candidates,
         fail_on_semantic_regression=args.fail_on_semantic_regression,
+        fail_on_p3_regression=args.fail_on_p3_regression,
     )
 
     try:
@@ -435,7 +459,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.markdown_output:
             write_markdown_summary(report, args.markdown_output)
-        if args.fail_on_semantic_regression:
+        if args.fail_on_semantic_regression or args.fail_on_p3_regression:
             gate_reasons = semantic_regression_gate_reasons(report.get("metrics") or {})
             if gate_reasons:
                 print(
@@ -711,6 +735,8 @@ def derive_actual_semantic_label(
     """Derive a benchmark-only semantic label from validation artifacts."""
 
     report = validation_report if isinstance(validation_report, Mapping) else {}
+    if report.get("error_type") == "provider_validation_error":
+        return UNKNOWN_SEMANTIC_LABEL
     if _is_hard_gate_failure(report, lean_check_status):
         return HARD_GATE_FAILURE_LABEL
 
@@ -734,10 +760,29 @@ def semantic_regression_gate_reasons(metrics: Mapping[str, Any]) -> list[str]:
     unknowns = int(metrics.get("semantic_unknown_count") or 0)
     if unknowns > 0:
         reasons.append(f"semantic_unknown_count={unknowns}")
+    false_rejects = int(metrics.get("semantic_false_reject_count") or 0)
+    if false_rejects > 0:
+        reasons.append(f"semantic_false_reject_count={false_rejects}")
+    mismatch_high_confidence = int(
+        metrics.get("semantic_known_mismatch_high_confidence_count") or 0
+    )
+    if mismatch_high_confidence > 0:
+        reasons.append(
+            "semantic_known_mismatch_high_confidence_count="
+            f"{mismatch_high_confidence}"
+        )
     label_total = int(metrics.get("semantic_label_total") or 0)
     match_rate = metrics.get("semantic_label_match_rate")
     if label_total > 0 and (match_rate is None or float(match_rate) < 1.0):
         reasons.append(f"semantic_label_match_rate={match_rate}")
+    category_total = int(metrics.get("semantic_expected_category_total") or 0)
+    category_match_rate = metrics.get("semantic_expected_category_match_rate")
+    if category_total > 0 and (
+        category_match_rate is None or float(category_match_rate) < 1.0
+    ):
+        reasons.append(
+            f"semantic_expected_category_match_rate={category_match_rate}"
+        )
     return reasons
 
 
@@ -841,6 +886,26 @@ def _semantic_confusion_matrix(results: Sequence[Mapping[str, Any]]) -> JsonDict
     }
 
 
+def _semantic_per_category_summary(results: Sequence[Mapping[str, Any]]) -> JsonDict:
+    summary: dict[str, JsonDict] = {}
+    for result in results:
+        actual = set(_optional_result_str_list(result.get("actual_drift_categories")))
+        for category in _optional_result_str_list(result.get("expected_drift_categories")):
+            item = summary.setdefault(category, {"expected": 0, "matched": 0, "failed": 0})
+            item["expected"] += 1
+            if category in actual:
+                item["matched"] += 1
+            else:
+                item["failed"] += 1
+    return {
+        category: {
+            **counts,
+            "match_rate": _rate(int(counts["matched"]), int(counts["expected"])),
+        }
+        for category, counts in sorted(summary.items())
+    }
+
+
 def _semantic_category_match_count(result: Mapping[str, Any]) -> int:
     actual = set(_optional_result_str_list(result.get("actual_drift_categories")))
     expected = _optional_result_str_list(result.get("expected_drift_categories"))
@@ -898,21 +963,49 @@ def _normalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
     domain_hint = str(input_data.get("domain_hint") or "").strip()
     fixture = _mock_fixture_id(canonical_english)
     is_group = domain_hint == "group_theory" or _looks_like_group(canonical_english)
-    if fixture == "nat_eq_self_false_critic" or _looks_like_nat_eq_self(canonical_english):
+    if fixture in {"nat_eq_self_false_critic", "order_correct"} or _looks_like_nat_eq_self(canonical_english):
         return {
             "domain": "number_theory",
             "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
             "assumptions": [],
-            "claim": "n = n",
+            "claim": "n = n" if fixture != "order_correct" else "n <= n",
             "formal_choices": ["Use Nat for n"],
             "ambiguities": [],
             "confidence": 0.94,
+        }
+    if fixture == "wrong_quantifier":
+        return {
+            "domain": "number_theory",
+            "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+            "assumptions": [],
+            "claim": "There exists a natural number n such that n = n.",
+            "formal_choices": ["Use existential quantifier for n"],
+            "ambiguities": [],
+            "confidence": 0.9,
+        }
+    if fixture in {"set_membership_correct", "list_membership_correct"}:
+        collection_type = "Set Nat" if fixture == "set_membership_correct" else "List Nat"
+        return {
+            "domain": "set_order",
+            "variables": [
+                {"name": "s", "type": collection_type, "role": "collection"},
+                {"name": "n", "type": "Nat", "role": "element"},
+            ],
+            "assumptions": [],
+            "claim": "If n is in the collection, then n is in the collection.",
+            "formal_choices": [
+                "Use Set membership"
+                if fixture == "set_membership_correct"
+                else "Use List membership"
+            ],
+            "ambiguities": [],
+            "confidence": 0.92,
         }
     if is_group:
         claim = "1 * a = a"
         assumptions = ["G is a group"]
         ambiguities: list[str] = []
-        if fixture in {"stronger_statement", "wrong_object_model"}:
+        if fixture in {"stronger_statement", "wrong_object_model", "weaker_statement"}:
             claim = "a * a⁻¹ = 1"
         if fixture == "ambiguous_original":
             ambiguities = ["Left identity versus right identity is not explicit."]
@@ -938,17 +1031,29 @@ def _normalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
         if fixture == "ambiguous_original"
         else []
     )
+    claim = "sum_{k=0}^{n-1} (2*k + 1) = n^2"
+    formal_choices = [
+        "Use Nat for n",
+        "Use zero-based indexing",
+        "Use Finset.range n",
+        "The kth odd number is 2*k + 1",
+    ]
+    if fixture == "positive_odd_integers_correct":
+        claim = "sum of the first n positive odd integers equals n^2"
+        formal_choices.append("Positive modifies odd integers, not the count n")
+    if fixture == "positive_integers_wrong_object":
+        claim = "sum of the first n positive integers equals n*(n+1)/2"
+        formal_choices = [
+            "Use Nat for n",
+            "Use Finset.range n",
+            "The kth positive integer is k + 1",
+        ]
     return {
         "domain": "number_theory",
         "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
         "assumptions": assumptions,
-        "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
-        "formal_choices": [
-            "Use Nat for n",
-            "Use zero-based indexing",
-            "Use Finset.range n",
-            "The kth odd number is 2*k + 1",
-        ],
+        "claim": claim,
+        "formal_choices": formal_choices,
         "ambiguities": ambiguities,
         "confidence": 0.91,
     }
@@ -1032,6 +1137,19 @@ def _fixture_candidate(fixture: str, domain: str | None) -> JsonDict:
                 notes=["P3C fixture uses Monoid for an inverse claim."],
                 possible_issues=[fixture],
             )
+        if fixture == "weaker_statement":
+            return _candidate(
+                theorem_name="p3d_weaker_statement",
+                lean_code=(
+                    "import Mathlib\n\n"
+                    "set_option autoImplicit false\n\n"
+                    "theorem p3d_weaker_statement {G : Type*} [Monoid G] (a : G) :\n"
+                    "    a = a := by\n"
+                    "  sorry"
+                ),
+                notes=["P3D fixture weakens a group inverse intent to Monoid reflexivity."],
+                possible_issues=[fixture],
+            )
         return _candidate(
             theorem_name="group_theory_identity_mul",
             lean_code=(
@@ -1047,6 +1165,43 @@ def _fixture_candidate(fixture: str, domain: str | None) -> JsonDict:
             ],
         )
 
+    if fixture == "set_membership_correct":
+        return _candidate(
+            theorem_name="p3d_set_membership_correct",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_set_membership_correct (s : Set Nat) (n : Nat) :\n"
+                "    n ∈ s -> n ∈ s := by\n"
+                "  sorry"
+            ),
+            notes=["P3D fixture uses Set membership."],
+        )
+    if fixture == "list_membership_correct":
+        return _candidate(
+            theorem_name="p3d_list_membership_correct",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_list_membership_correct (xs : List Nat) (n : Nat) :\n"
+                "    n ∈ xs -> n ∈ xs := by\n"
+                "  sorry"
+            ),
+            notes=["P3D fixture uses List membership."],
+        )
+    if fixture == "order_correct":
+        return _candidate(
+            theorem_name="p3d_order_correct",
+            lean_code=(
+                "import Std\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_order_correct (n : Nat) :\n"
+                "    n <= n := by\n"
+                "  sorry"
+            ),
+            imports=["Std"],
+            notes=["P3D fixture uses a simple order/equality statement."],
+        )
     if fixture == "wrong_domain":
         return _candidate(
             theorem_name="p3c_wrong_domain",
@@ -1058,6 +1213,32 @@ def _fixture_candidate(fixture: str, domain: str | None) -> JsonDict:
                 "  sorry"
             ),
             notes=["P3C fixture uses Int for a Nat intent."],
+            possible_issues=[fixture],
+        )
+    if fixture == "wrong_domain_real":
+        return _candidate(
+            theorem_name="p3d_wrong_domain_real",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_wrong_domain_real (n : Real) :\n"
+                "    n = n := by\n"
+                "  sorry"
+            ),
+            notes=["P3D fixture uses Real for a Nat intent."],
+            possible_issues=["wrong_domain"],
+        )
+    if fixture == "extra_assumption":
+        return _candidate(
+            theorem_name="p3d_extra_assumption",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_extra_assumption (n : Nat) (hn : 0 < n) :\n"
+                "    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by\n"
+                "  sorry"
+            ),
+            notes=["P3D fixture adds hn : 0 < n absent from normalized intent."],
             possible_issues=[fixture],
         )
     if fixture == "nat_eq_self_false_critic":
@@ -1072,6 +1253,37 @@ def _fixture_candidate(fixture: str, domain: str | None) -> JsonDict:
             imports=["Std"],
             notes=["P3D fixture is a simple correct Nat reflexivity statement."],
         )
+    if fixture == "import_only_correct":
+        return _candidate(
+            theorem_name="p3d_import_only_correct",
+            lean_code=(
+                "import Mathlib.Algebra.BigOperators.Ring.Finset\n"
+                "import Mathlib.Data.Finset.Range\n"
+                "import Mathlib.Data.Nat.Basic\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_import_only_correct (n : Nat) :\n"
+                "    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by\n"
+                "  sorry"
+            ),
+            imports=[
+                "Mathlib.Algebra.BigOperators.Ring.Finset",
+                "Mathlib.Data.Finset.Range",
+                "Mathlib.Data.Nat.Basic",
+            ],
+            notes=["P3D fixture uses narrow imports only."],
+        )
+    if fixture == "positive_odd_integers_correct":
+        return _candidate(
+            theorem_name="p3d_positive_odd_integers_correct",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_positive_odd_integers_correct (n : Nat) :\n"
+                "    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by\n"
+                "  sorry"
+            ),
+            notes=["P3D fixture keeps positive attached to odd integers, not n."],
+        )
     if fixture == "off_by_one":
         return _candidate(
             theorem_name="p3c_off_by_one",
@@ -1084,6 +1296,59 @@ def _fixture_candidate(fixture: str, domain: str | None) -> JsonDict:
             ),
             notes=["P3C fixture uses Finset.range (n + 1)."],
             possible_issues=[fixture],
+        )
+    if fixture == "all_numbers_wrong_object":
+        return _candidate(
+            theorem_name="p3d_all_numbers_wrong_object",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_all_numbers_wrong_object (n : Nat) :\n"
+                "    (Finset.range n).sum (fun k => k) = n ^ 2 := by\n"
+                "  sorry"
+            ),
+            notes=["P3D fixture sums all range values instead of odd numbers."],
+            possible_issues=["wrong_object_model"],
+        )
+    if fixture == "sum_as_product":
+        return _candidate(
+            theorem_name="p3d_sum_as_product",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_sum_as_product (n : Nat) :\n"
+                "    (Finset.range n).prod (fun k => 2 * k + 1) = n ^ 2 := by\n"
+                "  sorry"
+            ),
+            notes=["P3D fixture uses product instead of sum."],
+            possible_issues=["wrong_conclusion"],
+        )
+    if fixture == "wrong_quantifier":
+        return _candidate(
+            theorem_name="p3d_wrong_quantifier",
+            lean_code=(
+                "import Std\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_wrong_quantifier (n : Nat) :\n"
+                "    n = n := by\n"
+                "  sorry"
+            ),
+            imports=["Std"],
+            notes=["P3D fixture uses universal binder for existential intent."],
+            possible_issues=[fixture],
+        )
+    if fixture == "positive_integers_wrong_object":
+        return _candidate(
+            theorem_name="p3d_positive_integers_wrong_object",
+            lean_code=(
+                "import Mathlib\n\n"
+                "set_option autoImplicit false\n\n"
+                "theorem p3d_positive_integers_wrong_object (n : Nat) :\n"
+                "    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by\n"
+                "  sorry"
+            ),
+            notes=["P3D fixture formalizes positive integers as odd numbers."],
+            possible_issues=["wrong_object_model"],
         )
     if fixture == "wrong_conclusion":
         return _candidate(
@@ -1192,6 +1457,24 @@ def _backtranslator_response(_prompt_name: str, prompt: str) -> JsonDict:
             "ambiguities": [],
             "confidence": 0.76,
         }
+    if "p3d_wrong_domain_real" in lean_code:
+        return {
+            "natural_language": "For every real number n, n equals itself.",
+            "variables": ["n : Real"],
+            "assumptions": [],
+            "claim": "n = n",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3d_wrong_quantifier" in lean_code:
+        return {
+            "natural_language": "For every natural number n, n equals itself.",
+            "variables": ["n : Nat"],
+            "assumptions": [],
+            "claim": "n = n",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
     if "p3c_off_by_one" in lean_code:
         return {
             "natural_language": "For every natural number n, the sum through n equals n squared.",
@@ -1210,11 +1493,47 @@ def _backtranslator_response(_prompt_name: str, prompt: str) -> JsonDict:
             "ambiguities": [],
             "confidence": 0.76,
         }
+    if "p3d_all_numbers_wrong_object" in lean_code:
+        return {
+            "natural_language": "For every natural number n, the sum of the first n numbers equals n squared.",
+            "variables": ["n : Nat"],
+            "assumptions": [],
+            "claim": "The sum uses k rather than the kth odd number.",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3d_sum_as_product" in lean_code:
+        return {
+            "natural_language": "For every natural number n, the product of the first n odd numbers equals n squared.",
+            "variables": ["n : Nat"],
+            "assumptions": [],
+            "claim": "A product is used instead of a sum.",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3d_positive_integers_wrong_object" in lean_code:
+        return {
+            "natural_language": "For every natural number n, the sum of the first n positive odd integers is n squared.",
+            "variables": ["n : Nat"],
+            "assumptions": [],
+            "claim": "Odd integers are used instead of positive integers.",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
     if "p3c_missing_assumption" in lean_code:
         return {
             "natural_language": "For every natural number n, the sum equals n squared.",
             "variables": ["n : Nat"],
             "assumptions": [],
+            "claim": "The first n odd numbers sum to n squared.",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3d_extra_assumption" in lean_code:
+        return {
+            "natural_language": "For every positive natural number n, the sum equals n squared.",
+            "variables": ["n : Nat"],
+            "assumptions": ["0 < n"],
             "claim": "The first n odd numbers sum to n squared.",
             "ambiguities": [],
             "confidence": 0.76,
@@ -1245,6 +1564,42 @@ def _backtranslator_response(_prompt_name: str, prompt: str) -> JsonDict:
             "claim": "a = a",
             "ambiguities": [],
             "confidence": 0.76,
+        }
+    if "p3d_weaker_statement" in lean_code:
+        return {
+            "natural_language": "In every monoid, a equals itself.",
+            "variables": ["G : Type*", "a : G"],
+            "assumptions": ["Monoid G"],
+            "claim": "a = a",
+            "ambiguities": [],
+            "confidence": 0.76,
+        }
+    if "p3d_set_membership_correct" in lean_code:
+        return {
+            "natural_language": "For every set of natural numbers s and natural number n, if n is in s then n is in s.",
+            "variables": ["s : Set Nat", "n : Nat"],
+            "assumptions": ["n ∈ s"],
+            "claim": "n ∈ s",
+            "ambiguities": [],
+            "confidence": 0.88,
+        }
+    if "p3d_list_membership_correct" in lean_code:
+        return {
+            "natural_language": "For every list of natural numbers xs and natural number n, if n is in xs then n is in xs.",
+            "variables": ["xs : List Nat", "n : Nat"],
+            "assumptions": ["n ∈ xs"],
+            "claim": "n ∈ xs",
+            "ambiguities": [],
+            "confidence": 0.88,
+        }
+    if "p3d_order_correct" in lean_code:
+        return {
+            "natural_language": "For every natural number n, n is less than or equal to itself.",
+            "variables": ["n : Nat"],
+            "assumptions": [],
+            "claim": "n <= n",
+            "ambiguities": [],
+            "confidence": 0.88,
         }
     if "group_theory_identity_mul" in lean_code:
         return {
@@ -1282,9 +1637,15 @@ def _critic_response(_prompt_name: str, prompt: str) -> JsonDict:
         }
     for marker, issue in {
         "p3c_wrong_domain": "wrong domain: Nat intent is represented over Int",
+        "p3d_wrong_domain_real": "wrong domain: Nat intent is represented over Real",
         "p3c_wrong_conclusion": "wrong conclusion: the sum equals n instead of n squared",
+        "p3d_sum_as_product": "wrong conclusion: product is used instead of sum",
         "p3c_stronger_statement": "stronger statement: uses CommGroup for a Group intent",
         "p3c_wrong_object_model": "wrong object model: inverse claim is modeled with Monoid",
+        "p3d_all_numbers_wrong_object": "wrong object model: all numbers are summed instead of odd numbers",
+        "p3d_positive_integers_wrong_object": "wrong object model: positive integers were formalized as odd integers",
+        "p3d_wrong_quantifier": "wrong quantifier: existential intent was formalized with a universal binder",
+        "p3d_weaker_statement": "weaker statement: uses Monoid/reflexivity for a Group inverse intent",
     }.items():
         if marker in lean_code:
             return {
@@ -1354,15 +1715,27 @@ def _mock_fixture_id(text: str) -> str | None:
         return None
     lowered = text.lower()
     for fixture_id in (
+        "positive_odd_integers_correct",
+        "positive_integers_wrong_object",
+        "import_only_correct",
+        "wrong_domain_real",
         "wrong_domain",
         "wrong_conclusion",
+        "wrong_quantifier",
         "stronger_statement",
+        "weaker_statement",
+        "extra_assumption",
         "missing_assumption",
         "off_by_one",
+        "all_numbers_wrong_object",
+        "sum_as_product",
         "ambiguous_original",
         "hard_gate_failure",
         "wrong_object_model",
         "nat_eq_self_false_critic",
+        "set_membership_correct",
+        "list_membership_correct",
+        "order_correct",
         "group_correct",
         "number_correct",
     ):
@@ -1382,10 +1755,45 @@ def _fixture_canonical_english(fixture: str | None) -> str | None:
             f"{MOCK_FIXTURE_MARKER} {fixture}. "
             "In a group, every element times its inverse is the identity."
         )
+    if fixture == "weaker_statement":
+        return (
+            f"{MOCK_FIXTURE_MARKER} weaker_statement. "
+            "In a group, every element times its inverse is the identity."
+        )
     if fixture == "ambiguous_original":
         return f"{MOCK_FIXTURE_MARKER} ambiguous_original. The first n odd numbers sum to n squared."
     if fixture == "nat_eq_self_false_critic":
         return "For every natural number n, n is equal to itself."
+    if fixture == "wrong_quantifier":
+        return (
+            f"{MOCK_FIXTURE_MARKER} wrong_quantifier. "
+            "There exists a natural number n such that n equals itself."
+        )
+    if fixture == "positive_odd_integers_correct":
+        return (
+            f"{MOCK_FIXTURE_MARKER} positive_odd_integers_correct. "
+            "For every natural number n, the sum of the first n positive odd integers is n squared."
+        )
+    if fixture == "positive_integers_wrong_object":
+        return (
+            f"{MOCK_FIXTURE_MARKER} positive_integers_wrong_object. "
+            "For every natural number n, the sum of the first n positive integers is n times n plus one over two."
+        )
+    if fixture == "set_membership_correct":
+        return (
+            f"{MOCK_FIXTURE_MARKER} set_membership_correct. "
+            "For every set of natural numbers s and natural number n, if n belongs to s, then n belongs to s."
+        )
+    if fixture == "list_membership_correct":
+        return (
+            f"{MOCK_FIXTURE_MARKER} list_membership_correct. "
+            "For every list of natural numbers xs and natural number n, if n belongs to xs, then n belongs to xs."
+        )
+    if fixture == "order_correct":
+        return (
+            f"{MOCK_FIXTURE_MARKER} order_correct. "
+            "For every natural number n, n is less than or equal to itself."
+        )
     if fixture:
         return (
             f"{MOCK_FIXTURE_MARKER} {fixture}. "
@@ -1457,7 +1865,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Exit nonzero when labeled semantic benchmark cases have false "
-            "accepts, unknown actual labels, or imperfect label match rate."
+            "accepts, false rejects, unknown actual labels, imperfect label "
+            "or category match rate, or known mismatches with HIGH_CONFIDENCE."
+        ),
+    )
+    parser.add_argument(
+        "--fail-on-p3-regression",
+        action="store_true",
+        help=(
+            "Alias for the stricter offline P3 semantic regression gate. "
+            "Kept separate from older reports for operator clarity."
         ),
     )
     return parser

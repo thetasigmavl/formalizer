@@ -60,6 +60,26 @@ theorem monoid_candidate {G : Type*} [Monoid G] (a : G) :
   sorry
 """
 
+SET_MEMBERSHIP_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem set_membership_candidate (s : Set Nat) (n : Nat) :
+    n ∈ s -> n ∈ s := by
+  sorry
+"""
+
+LIST_MEMBERSHIP_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem list_membership_candidate (xs : List Nat) (n : Nat) :
+    n ∈ xs -> n ∈ xs := by
+  sorry
+"""
+
 GROUP_INVERSE_INTENT = {
     "domain": "group_theory",
     "variables": [
@@ -86,8 +106,12 @@ class ConceptDiagnosticsTests(unittest.TestCase):
             "commutative_group",
             "monoid",
             "semigroup",
+            "list",
+            "set",
+            "membership",
             "inverse",
             "identity_element",
+            "even_number",
         ):
             self.assertIn(concept_id, graph)
         self.assertIn("group", graph["commutative_group"].stronger_than)
@@ -134,6 +158,69 @@ class ConceptDiagnosticsTests(unittest.TestCase):
         self.assertIn("positive_assumption", concepts)
         self.assertIn("order_relation", concepts)
 
+    def test_expected_extraction_keeps_positive_odd_modifier_off_n(self) -> None:
+        concepts = _ids(
+            extract_expected_concepts(
+                {
+                    **ODD_SUM_INTENT,
+                    "claim": "The sum of the first n positive odd integers is n squared.",
+                    "formal_choices": [
+                        "Use Finset.range n",
+                        "Positive modifies odd integers, not the count n",
+                    ],
+                }
+            )
+        )
+
+        self.assertIn("odd_number", concepts)
+        self.assertNotIn("positive_assumption", concepts)
+        self.assertNotIn("order_relation", concepts)
+
+    def test_expected_extraction_for_list_set_membership_and_even(self) -> None:
+        set_concepts = _ids(
+            extract_expected_concepts(
+                {
+                    "domain": "set_order",
+                    "variables": [
+                        {"name": "s", "type": "Set Nat", "role": "collection"},
+                        {"name": "n", "type": "Nat", "role": "element"},
+                    ],
+                    "assumptions": [],
+                    "claim": "If n belongs to the set s, then n is in s.",
+                    "formal_choices": ["Use Set membership"],
+                }
+            )
+        )
+        list_concepts = _ids(
+            extract_expected_concepts(
+                {
+                    "domain": "set_order",
+                    "variables": [
+                        {"name": "xs", "type": "List Nat", "role": "collection"},
+                        {"name": "n", "type": "Nat", "role": "element"},
+                    ],
+                    "assumptions": [],
+                    "claim": "If n belongs to the list xs, then n is in xs.",
+                    "formal_choices": ["Use List membership"],
+                }
+            )
+        )
+        even_concepts = _ids(
+            extract_expected_concepts(
+                {
+                    "domain": "number_theory",
+                    "variables": [{"name": "k", "type": "Nat", "role": "index"}],
+                    "assumptions": [],
+                    "claim": "2*k is even.",
+                    "formal_choices": ["Use the even-number shape 2*k"],
+                }
+            )
+        )
+
+        self.assertTrue({"set", "membership", "natural_number"}.issubset(set_concepts))
+        self.assertTrue({"list", "membership", "natural_number"}.issubset(list_concepts))
+        self.assertIn("even_number", even_concepts)
+
     def test_actual_extraction_for_odd_sum_lean(self) -> None:
         concepts = _ids(
             extract_actual_concepts(ODD_SUM_LEAN, build_fixture_mathlib_context(ODD_SUM_LEAN))
@@ -169,6 +256,23 @@ class ConceptDiagnosticsTests(unittest.TestCase):
 
         self.assertTrue({"monoid", "identity_element", "multiplication"}.issubset(concepts))
         self.assertNotIn("inverse", concepts)
+
+    def test_actual_extraction_for_set_and_list_membership(self) -> None:
+        set_concepts = _ids(
+            extract_actual_concepts(
+                SET_MEMBERSHIP_LEAN,
+                build_fixture_mathlib_context(SET_MEMBERSHIP_LEAN),
+            )
+        )
+        list_concepts = _ids(
+            extract_actual_concepts(
+                LIST_MEMBERSHIP_LEAN,
+                build_fixture_mathlib_context(LIST_MEMBERSHIP_LEAN),
+            )
+        )
+
+        self.assertTrue({"set", "membership", "natural_number"}.issubset(set_concepts))
+        self.assertTrue({"list", "membership", "natural_number"}.issubset(list_concepts))
 
     def test_correct_odd_sum_has_no_missing_critical_concepts(self) -> None:
         result = run_concept_diagnostics(

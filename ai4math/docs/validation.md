@@ -194,6 +194,12 @@ classified issue records its category, severity, source, message, and optional
 evidence. This makes semantic rejections easier to reproduce and debug without
 changing the verdict thresholds.
 
+P3D extends the taxonomy with stable non-drift categories for
+`import_strategy`, `style_issue`, and `provider_validation_error`.
+Import-only and style-only differences are warnings or info; they are not
+semantic blockers. Provider validation failures are classified as provider
+validation errors and should not be reported as semantic mismatch.
+
 ## Validation Output
 
 ```json
@@ -312,12 +318,26 @@ CommGroup strengthening, missing positive assumptions, obvious
 `Finset.range n` versus `Finset.range (n + 1)` indexing drift, missing surface
 claim terms, and unresolved normalized ambiguities.
 
-This pass is offline and diagnostic-only: it does not call an LLM, Lean,
+This pass is offline and deterministic: it does not call an LLM, Lean,
 Mathlib, Loogle, network services, or environment files. It does not replace
-Lean checking, does not change `score_validation` thresholds or final verdict
-logic, does not prove semantic correctness, and cannot write trusted records.
-Its output appears as `report["semantic_diagnostics"]` and may add warning or
-info entries to `report["issue_taxonomy"]` for human review.
+Lean checking, does not change production score thresholds, does not prove
+semantic correctness, and cannot write trusted records. Its output appears as
+`report["semantic_diagnostics"]`.
+
+P3D promotes deterministic evidence for real semantic drift into blocking
+issue taxonomy categories: extra or missing assumptions, wrong domain, wrong
+quantifier, wrong conclusion, off-by-one indexing, stronger or weaker
+statements, and wrong object models. `ambiguous_original` remains a warning by
+default and does not alone reject; if an ambiguous original also has real
+semantic mismatch evidence, the mismatch category still rejects. Import-only
+and style-only issues remain non-blocking warning/info categories.
+
+P3D also adds a deterministic modifier-attachment diagnostic for phrases such
+as "first n positive odd integers". The positive modifier attaches to the odd
+integers being summed, not to the count variable `n`; therefore validation
+must not infer a required `0 < n` assumption from that phrase. If a Lean
+candidate adds `(hn : 0 < n)` anyway, it is classified as `extra_assumption`
+and rejected.
 
 ### P3A.5 Context-Aware Diagnostics v0
 
@@ -328,11 +348,11 @@ fixture Mathlib context once from the Lean statement, passes that context into
 `mathlib_context` in the report. Diagnostics do not call the resolver
 themselves.
 
-This is still metadata-only. Context-aware diagnostics do not call live Lean,
-Lake, Mathlib search, Loogle, providers, network services, `/formalize`, or
-environment files. They do not change `score_validation`, score thresholds,
-final verdicts, hard gates, trusted writes, or the requirement that human
-review confirms accepted formalizations.
+This still uses offline context only. Context-aware diagnostics do not call
+live Lean, Lake, Mathlib search, Loogle, providers, network services,
+`/formalize`, or environment files. They do not change Lean hard gates,
+trusted writes, or the requirement that human review confirms accepted
+formalizations.
 
 `semantic_diagnostics["grounded_context_summary"]` records:
 
@@ -351,9 +371,11 @@ Unresolved symbols are surfaced in the grounded summary for reviewer/debug
 visibility only; they are not warnings or failures by default.
 
 Diagnostics warnings are deduplicated by category, source, and evidence.
-Diagnostics issues use `source="diagnostics"` and remain warning/info metadata;
-hard gates, hidden-assumption failures, and critic FAIL issues keep higher
-priority for primary rejection reasons.
+Diagnostics issues use `source="diagnostics"`. Concept and unresolved-context
+metadata remains report-only, while deterministic semantic drift diagnostics
+for the blocking categories listed above can force a rejected verdict. Hard
+gates and hidden-assumption failures keep higher priority for primary
+rejection reasons.
 
 ### P3A.4 Offline Mathlib Context v0
 
@@ -421,17 +443,18 @@ The validator now stores `report["concept_diagnostics"]` alongside
 
 The fixture graph covers the P3A/P3B offline target domains: natural,
 integer, real, and rational number domains; finite sets, finite ranges,
-finite sums, zero-based indexing, odd numbers, powers/squares, equality,
-order and positivity; and algebraic structures from semigroup through monoid,
-group, and commutative group with multiplication, identity, inverse,
-associativity, commutativity, and group elements.
+finite sums, zero-based indexing, List/Set membership, odd and even numbers,
+powers/squares, equality, order and positivity; and algebraic structures from
+semigroup through monoid, group, and commutative group with multiplication,
+identity, inverse, associativity, commutativity, and group elements.
 
-This is report metadata only. P3B does not call live Lean, Lake, Mathlib
+This is report metadata only. P3B/P3F concept diagnostics do not call live Lean, Lake, Mathlib
 search, Loogle, providers, network services, `/formalize`, or environment
-files. It does not change `score_validation`, score thresholds, final
-verdicts, hard gates, issue taxonomy priority, trusted writes, or human review
-requirements. It is not proof generation and does not implement automatic
-repair.
+files. Concept diagnostics do not by themselves change `score_validation`,
+score thresholds, final verdicts, hard gates, issue taxonomy priority,
+trusted writes, or human review requirements; blocking still requires explicit
+semantic drift evidence. This is not proof generation and does not implement
+automatic repair.
 
 Audit Markdown remains compact by default. Pass
 `include_concept_summary=True` to `render_semantic_audit_markdown(...)`, or use
@@ -440,8 +463,8 @@ actual, and missing concepts plus compact warning counts per case.
 
 ## P3C Semantic Reliability Benchmark Gate
 
-P3C turns the existing P3A/P3B diagnostic reports into an offline semantic
-reliability benchmark and regression gate. Benchmark cases may define
+P3C/P3G turn the existing P3A/P3B/P3D/P3F diagnostic reports into an offline
+semantic reliability benchmark and regression gate. Benchmark cases may define
 `expected_semantic_label` with one of:
 
 ```text
@@ -458,16 +481,29 @@ validation artifacts: Lean status, `hard_gates`, `issue_taxonomy`,
 status or explicit hard-gate failures become `hard_gate_failure`;
 `ambiguous_original` becomes `ambiguous_or_underspecified`; semantic drift
 categories such as `wrong_domain`, `wrong_conclusion`,
-`wrong_object_model`, `off_by_one`, `stronger_statement`,
-`missing_assumption`, and `extra_assumption` become `semantic_mismatch`; a
-clean `HIGH_CONFIDENCE` result becomes `semantically_correct`; otherwise the
-label is `unknown`.
+`wrong_object_model`, `wrong_quantifier`, `off_by_one`,
+`stronger_statement`, `weaker_statement`, `missing_assumption`, and
+`extra_assumption` become `semantic_mismatch`; provider validation errors
+become `unknown`; a clean `HIGH_CONFIDENCE` result becomes
+`semantically_correct`; otherwise the label is `unknown`.
 
 The runner reports semantic label totals, match counts/rates, false accepts,
-false rejects, unknown counts, expected/actual label counts, and a confusion
-matrix. `--fail-on-semantic-regression` is an explicit opt-in offline gate:
-it fails if any labeled case has a semantic false accept, any unknown actual
-label, or a match rate below `1.0`.
+false rejects, unknown counts, known-mismatch `HIGH_CONFIDENCE` count,
+expected/actual label counts, a confusion matrix, expected category match
+rate, and a per-category pass/fail summary. `--fail-on-semantic-regression`
+and `--fail-on-p3-regression` are explicit opt-in offline gates. They fail if
+there is any semantic false accept, unknown actual label, false reject of a
+semantically correct case, known mismatch accepted as `HIGH_CONFIDENCE`,
+semantic label match rate below `1.0`, or expected category match rate below
+`1.0`.
+
+The checked-in `benchmarks/datasets/semantic_reliability_extended.jsonl`
+dataset covers correct, ambiguous/underspecified, wrong-domain,
+wrong-conclusion, wrong-quantifier, off-by-one, missing-assumption,
+extra-assumption, stronger/weaker statement, wrong-object-model, and
+hard-gate-failure categories across number theory, finite sums/ranges,
+sets/lists, order/equality, and semigroup/monoid/group/commutative-group MVP
+fixtures.
 
 P3C does not change production `score_validation`, verdict thresholds, Lean
 hard-gate behavior, issue-taxonomy priority, concept diagnostics defaults,

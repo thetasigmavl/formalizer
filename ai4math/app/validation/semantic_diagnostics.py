@@ -52,6 +52,7 @@ def run_semantic_diagnostics(
     notes: list[str] = _string_list(grounded_context_summary.get("notes"))
 
     issues.extend(_domain_issues(features, lean_code, context))
+    issues.extend(_quantifier_issues(features, lean_code))
     issues.extend(_typeclass_issues(features, context))
     issues.extend(_assumption_issues(features, lean_code, existing_categories, notes))
     issues.extend(_indexing_issues(features, lean_code, context))
@@ -96,6 +97,7 @@ def _extract_features(normalized_intent: Mapping[str, Any], lean_code: str) -> J
         "normalized_variables": _normalized_variables(normalized_intent),
         "normalized_assumptions": _string_list(normalized_intent.get("assumptions")),
         "normalized_claim_terms": _normalized_claim_terms(normalized_intent, normalized_text),
+        "normalized_modifier_attachments": _modifier_attachments(normalized_intent),
         "normalized_text": normalized_text,
     }
 
@@ -172,6 +174,24 @@ def _typeclass_issues(
                     evidence=evidence,
                 )
             )
+        weaker_expected = _weaker_than_expected_typeclass(actual_class, expected)
+        if weaker_expected is not None:
+            evidence = {"expected": weaker_expected, "actual": actual_class}
+            expected_context = _context_reference(context, weaker_expected)
+            actual_context = _context_reference(context, actual_class)
+            if expected_context is not None:
+                evidence["expected_context"] = expected_context
+            if actual_context is not None:
+                evidence["actual_context"] = actual_context
+            issues.append(
+                SemanticIssue(
+                    category="weaker_statement",
+                    severity="warning",
+                    source="diagnostics",
+                    message="Lean uses a weaker typeclass than normalized intent.",
+                    evidence=evidence,
+                )
+            )
         if (
             actual_class == "Monoid"
             and "Group" in expected
@@ -201,6 +221,43 @@ def _typeclass_issues(
     return issues
 
 
+def _quantifier_issues(features: Mapping[str, Any], lean_code: str) -> list[SemanticIssue]:
+    text = str(features.get("normalized_text") or "").lower()
+    expects_exists = bool(
+        re.search(r"\bthere exists\b|\bexists\b|\bexistence\b|∃", text)
+    )
+    expects_universal = bool(
+        re.search(r"\bfor every\b|\bfor all\b|\bevery\b|\bany\b|∀", text)
+    )
+    lean_has_exists = bool(re.search(r"∃|\bExists\b|\bexists\b", lean_code))
+    lean_has_binder_universal = bool(features.get("lean_binders"))
+    issues: list[SemanticIssue] = []
+    if expects_exists and not lean_has_exists:
+        issues.append(
+            SemanticIssue(
+                category="wrong_quantifier",
+                severity="warning",
+                source="diagnostics",
+                message="Normalized intent expects an existential statement but Lean surface has no existential quantifier.",
+                evidence={
+                    "expected": "exists",
+                    "actual": "universal_binders" if lean_has_binder_universal else "no_exists",
+                },
+            )
+        )
+    if expects_universal and lean_has_exists:
+        issues.append(
+            SemanticIssue(
+                category="wrong_quantifier",
+                severity="warning",
+                source="diagnostics",
+                message="Normalized intent expects a universal statement but Lean surface uses an existential quantifier.",
+                evidence={"expected": "forall", "actual": "exists"},
+            )
+        )
+    return issues
+
+
 def _assumption_issues(
     features: Mapping[str, Any],
     lean_code: str,
@@ -208,6 +265,7 @@ def _assumption_issues(
     notes: list[str],
 ) -> list[SemanticIssue]:
     assumptions = _string_list(features.get("normalized_assumptions"))
+    modifier_attachments = _string_list(features.get("normalized_modifier_attachments"))
     issues: list[SemanticIssue] = []
     for assumption in assumptions:
         if _mentions_positive_assumption(assumption) and not _lean_has_positive_assumption(
@@ -223,6 +281,10 @@ def _assumption_issues(
                 )
             )
 
+    if "positive_odd_integers" in modifier_attachments:
+        notes.append(
+            "The positive modifier is attached to odd integers, not to the count variable n."
+        )
     if "extra_assumption" in existing_categories:
         notes.append("Existing hidden-assumption gate already recorded an extra assumption.")
     return issues
@@ -269,6 +331,7 @@ def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> l
         "square": {"pow", "^"},
         "inverse": {"inverse"},
         "identity": {"identity"},
+        "odd": {"odd_shape"},
     }.items():
         if term not in claim_terms:
             continue
@@ -282,6 +345,20 @@ def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> l
                     evidence={"expected_term": term, "lean_terms": sorted(lean_terms)},
                 )
             )
+    if "sum" in claim_terms and "product" in lean_terms:
+        issues.append(
+            SemanticIssue(
+                category="wrong_conclusion",
+                severity="warning",
+                source="diagnostics",
+                message="Lean surface uses product where the normalized claim expects a sum.",
+                evidence={
+                    "expected_operator": "sum",
+                    "actual_operator": "product",
+                    "lean_terms": sorted(lean_terms),
+                },
+            )
+        )
     return issues
 
 
@@ -362,6 +439,12 @@ def _normalized_claim_terms(normalized_intent: Mapping[str, Any], text: str) -> 
     source = f"{claim} {text}".lower()
     if "sum" in source or "∑" in source:
         terms.append("sum")
+    if "product" in source or "prod" in source or "∏" in source:
+        terms.append("product")
+    if "odd" in source or re.search(r"2\s*\*\s*k\s*\+\s*1|2\*k\s*\+\s*1", source):
+        terms.append("odd")
+    if "even" in source or re.search(r"2\s*\*\s*k(?!\s*\+)", source):
+        terms.append("even")
     if "n^2" in source or "n ^ 2" in source or "square" in source or "squared" in source:
         terms.append("square")
     if "inverse" in source or "⁻¹" in source:
@@ -392,6 +475,8 @@ def _operator_patterns() -> dict[str, str]:
     return {
         "Finset.range": r"Finset\.range",
         "sum": r"\.sum|\bsum\b",
+        "product": r"\.prod|\bFinset\.prod\b|\bprod\b",
+        "odd_shape": r"2\s*\*\s*[A-Za-z_][A-Za-z0-9_']*\s*\+\s*1",
         "^": r"\^",
         "pow": r"\bpow\b",
         "inverse": r"⁻¹|\binv\b|\.symm",
@@ -405,6 +490,13 @@ def _matching_typeclass(actual: str, expected: list[str]) -> str | None:
         return actual
     if actual == "CommGroup" and "Group" in expected:
         return "Group"
+    return None
+
+
+def _weaker_than_expected_typeclass(actual: str, expected: list[str]) -> str | None:
+    for expected_class in expected:
+        if TYPECLASS_STRENGTH.get(actual, 0) < TYPECLASS_STRENGTH.get(expected_class, 0):
+            return expected_class
     return None
 
 
@@ -568,6 +660,27 @@ def _normalized_text(normalized_intent: Mapping[str, Any]) -> str:
         if isinstance(value, list):
             parts.extend(str(item) for item in value)
     return " ".join(parts)
+
+
+def _modifier_attachments(normalized_intent: Mapping[str, Any]) -> list[str]:
+    """Identify common natural-language modifier attachments in normalized text.
+
+    This is intentionally narrow. The recurring regression is that "first n
+    positive odd integers" attaches positive to the odd integers being summed,
+    not to the count variable n.
+    """
+
+    text = _normalized_text(normalized_intent).lower()
+    attachments: list[str] = []
+    if re.search(
+        r"\bpositive\s+odd\s+(?:integer|integers|number|numbers)\b",
+        text,
+    ) or re.search(
+        r"\bfirst\s+n\s+positive\s+odd\s+(?:integer|integers|number|numbers)\b",
+        text,
+    ):
+        attachments.append("positive_odd_integers")
+    return attachments
 
 
 def _string_list(value: Any) -> list[str]:

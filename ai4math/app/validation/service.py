@@ -188,7 +188,10 @@ class SemanticValidator:
             critic_verdict=effective_critic_verdict,
             critic_score=effective_critic_score,
             lean_code=request.lean_code,
-            blocking_semantic_drift=_has_blocking_critic_drift(critic, critic_calibration),
+            blocking_semantic_drift=(
+                _has_blocking_critic_drift(critic, critic_calibration)
+                or _has_blocking_diagnostic_drift(diagnostics.to_dict())
+            ),
         )
         report = _build_report(
             normalized_intent=request.normalized_intent,
@@ -290,10 +293,23 @@ def _not_run(reason: str) -> JsonDict:
 
 
 def _issues_from_diagnostics(items: list[JsonDict]) -> list[SemanticIssue]:
-    return [
-        issue_from_drift(item, source="diagnostics", default_severity="warning")
-        for item in items
-    ]
+    issues: list[SemanticIssue] = []
+    for item in items:
+        category = str(item.get("category") or "")
+        force_severity = (
+            "fail"
+            if category in BLOCKING_SEMANTIC_CATEGORIES
+            else None
+        )
+        issues.append(
+            issue_from_drift(
+                item,
+                source="diagnostics",
+                default_severity="warning",
+                force_severity=force_severity,
+            )
+        )
+    return issues
 
 
 def _base_issue_taxonomy(
@@ -633,6 +649,10 @@ def _has_blocking_critic_drift(
     if critic is None or calibration.downgraded or critic.verdict != "FAIL":
         return False
     return bool(_drift_categories(critic.detected_drifts))
+
+
+def _has_blocking_diagnostic_drift(diagnostics: Mapping[str, Any]) -> bool:
+    return bool(_diagnostic_categories(diagnostics))
 
 
 def _critic_report_with_calibration(

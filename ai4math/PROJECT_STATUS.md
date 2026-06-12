@@ -687,6 +687,37 @@
   real Lean/Lake/Mathlib, did not change production verdict thresholds,
   `score_validation`, Lean hard gates, human-review trusted writes, concept
   diagnostics defaults, proof generation scope, or repair-loop behavior.
+- P3D/P3E/P3F/P3G semantic reliability follow-up is complete as an offline
+  statement-validation hardening pass. The repo now includes
+  `benchmarks/datasets/semantic_reliability_extended.jsonl`, covering
+  semantically correct, ambiguous/underspecified, wrong-domain,
+  wrong-conclusion, wrong-quantifier, off-by-one, missing-assumption,
+  extra-assumption, stronger/weaker statement, wrong-object-model, and
+  hard-gate-failure cases across number theory, finite sums/ranges,
+  sets/lists, order/equality, and semigroup/monoid/group/commutative-group
+  fixtures. The online regression around "The sum of the first n odd numbers
+  is n squared" is covered, including "first n positive odd integers" where
+  positive modifies the odd integers rather than `n`, and rejected candidates
+  with extra `(hn : 0 < n)`, Nat-to-Int/Real drift, `Finset.range (n + 1)`,
+  all-numbers instead of odd numbers, and product instead of sum. Taxonomy and
+  diagnostics now treat import/style-only differences as non-blocking
+  warning/info categories, classify provider validation failures separately,
+  reject deterministic semantic drift categories, and keep
+  `ambiguous_original` warning-only unless paired with real mismatch evidence.
+  Concept diagnostics now cover Nat/Int/Rat/Real, Finset range/sum,
+  zero-based indexing, List/Set membership, equality/order/inequality,
+  odd/even/square/power, and algebraic structure concepts including identity,
+  inverse, associativity, and commutativity. The benchmark runner reports
+  false accepts/rejects, unknown labels, known-mismatch `HIGH_CONFIDENCE`,
+  confusion matrix, expected category match rate, and per-category summaries;
+  `--fail-on-semantic-regression` and `--fail-on-p3-regression` fail on any
+  P3 semantic regression. Audit CLI/Markdown reports now separate blocking
+  issues from warning/info categories and can show expected-vs-actual semantic
+  labels and concept summaries. This is still statement semantic reliability,
+  not proof generation. It did not run or require live providers, live
+  `/formalize`, Loogle, real Lean/Mathlib heavy benchmarks, env/key files, or
+  trusted writes, and it did not weaken Lean hard gates, production thresholds,
+  auth/rate-limit boundaries, or human-review trusted writes.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
@@ -710,13 +741,12 @@
 - Distributed async formalize coordination beyond P4B: Redis/Celery/RQ-style
   workers if needed, cross-machine locking semantics, and richer operator
   observability.
-- Future P3A extensions remain deferred: an opt-in real local Mathlib metadata
-  resolver, broader semantic fixture coverage, and deeper context retrieval
-  need separate design, safety gates, offline tests, and rollback. Current P3A
-  closeout uses only fixture metadata and heuristic diagnostics.
-- Future P3B extensions remain deferred: a real local Mathlib dependency graph
-  resolver, broader concept coverage, and any concept-guided repair loop need
-  separate design, safety gates, offline tests, and rollback.
+- Future P3 extensions remain deferred: an opt-in real local Mathlib metadata
+  resolver, deeper context retrieval, complex theorem decomposition, any
+  concept-guided repair loop, and proof generation/research-style theorem
+  proving need separate design, safety gates, offline tests, and rollback.
+  Current P3 closeout uses checked-in fixtures, deterministic diagnostics, and
+  benchmark gates only.
 - Production PostgreSQL switch, pgvector setup, and live VPS DB migration
   remain deferred until an operator explicitly chooses that deployment path.
 - Provider key rotation/load balancing and richer provider-side resilience.

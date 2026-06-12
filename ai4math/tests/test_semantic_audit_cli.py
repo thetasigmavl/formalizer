@@ -31,6 +31,11 @@ class SemanticAuditCliTests(unittest.TestCase):
         self.assertIn("passed_cases", output)
         self.assertIn("failed_cases", output)
         self.assertIn("expected_category_match_rate", output)
+        self.assertIn("semantic_label_match_rate", output)
+        self.assertIn("semantic_false_accept_count", output)
+        self.assertIn("semantic_false_reject_count", output)
+        self.assertIn("semantic_unknown_count", output)
+        self.assertIn("top_semantic_failure_categories", output)
         self.assertIn("verdict_counts", output)
         self.assertIn("category_counts", output)
 

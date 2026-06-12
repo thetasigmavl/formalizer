@@ -21,6 +21,7 @@ from benchmarks.runner import (
     derive_actual_semantic_label,
     load_jsonl_dataset,
     run_benchmark,
+    semantic_regression_gate_reasons,
     main as runner_main,
     write_json_report,
 )
@@ -92,6 +93,44 @@ class BenchmarkRunnerTests(unittest.TestCase):
                 "wrong_object_model",
             }.issubset(categories)
         )
+
+    def test_semantic_reliability_extended_dataset_loader_works(self) -> None:
+        cases = load_jsonl_dataset("benchmarks/datasets/semantic_reliability_extended.jsonl")
+
+        self.assertGreaterEqual(len(cases), 24)
+        labels = {case.expected_semantic_label for case in cases}
+        categories = {
+            category
+            for case in cases
+            for category in case.expected_drift_categories
+        }
+        self.assertTrue(
+            {
+                "semantically_correct",
+                "ambiguous_or_underspecified",
+                "semantic_mismatch",
+                "hard_gate_failure",
+            }.issubset(labels)
+        )
+        self.assertTrue(
+            {
+                "ambiguous_original",
+                "wrong_domain",
+                "wrong_conclusion",
+                "wrong_quantifier",
+                "off_by_one",
+                "missing_assumption",
+                "extra_assumption",
+                "stronger_statement",
+                "weaker_statement",
+                "wrong_object_model",
+                "lean_typecheck",
+            }.issubset(categories)
+        )
+        problems = " ".join(case.problem for case in cases)
+        self.assertIn("first n odd numbers", problems)
+        self.assertIn("first n positive odd integers", problems)
+        self.assertIn("first n positive integers", problems)
 
     def test_invalid_jsonl_gives_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -335,6 +374,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(metrics["semantic_false_accept_count"], 0)
         self.assertEqual(metrics["semantic_false_reject_count"], 0)
         self.assertEqual(metrics["semantic_unknown_count"], 0)
+        self.assertEqual(metrics["semantic_known_mismatch_high_confidence_count"], 0)
         self.assertEqual(
             metrics["semantic_expected_label_counts"],
             {"semantic_mismatch": 1, "semantically_correct": 1},
@@ -353,6 +393,14 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(metrics["semantic_expected_category_total"], 2)
         self.assertEqual(metrics["semantic_expected_category_match_count"], 1)
         self.assertEqual(metrics["semantic_expected_category_match_rate"], 0.5)
+        self.assertEqual(
+            metrics["semantic_per_category_summary"]["wrong_domain"],
+            {"expected": 1, "matched": 1, "failed": 0, "match_rate": 1.0},
+        )
+        self.assertEqual(
+            metrics["semantic_per_category_summary"]["missing_assumption"],
+            {"expected": 1, "matched": 0, "failed": 1, "match_rate": 0.0},
+        )
         self.assertEqual(metrics["expected_validation_verdict_match_count"], 2)
         self.assertEqual(metrics["expected_validation_verdict_match_rate"], 1.0)
         self.assertEqual(metrics["error_category_counts"]["TYPE_MISMATCH"], 1)
@@ -426,6 +474,29 @@ class BenchmarkRunnerTests(unittest.TestCase):
             {"semantic_mismatch": 6},
         )
 
+    def test_semantic_reliability_extended_metrics_are_calibrated(self) -> None:
+        report = run_benchmark(
+            RunnerConfig(
+                dataset_path="benchmarks/datasets/semantic_reliability_extended.jsonl",
+                mock=True,
+            )
+        )
+
+        metrics = report["metrics"]
+        self.assertEqual(metrics["semantic_label_total"], 24)
+        self.assertEqual(metrics["semantic_label_match_count"], 24)
+        self.assertEqual(metrics["semantic_label_match_rate"], 1.0)
+        self.assertEqual(metrics["semantic_false_accept_count"], 0)
+        self.assertEqual(metrics["semantic_false_reject_count"], 0)
+        self.assertEqual(metrics["semantic_unknown_count"], 0)
+        self.assertEqual(metrics["semantic_known_mismatch_high_confidence_count"], 0)
+        self.assertEqual(metrics["semantic_expected_category_match_rate"], 1.0)
+        self.assertEqual(metrics["expected_validation_verdict_match_rate"], 1.0)
+        for category, category_summary in metrics["semantic_per_category_summary"].items():
+            with self.subTest(category=category):
+                self.assertEqual(category_summary["failed"], 0)
+                self.assertEqual(category_summary["match_rate"], 1.0)
+
     def test_runner_semantic_category_metrics_use_validation_report(self) -> None:
         metrics = compute_metrics(
             [
@@ -475,6 +546,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(metrics["semantic_false_accept_count"], 1)
         self.assertEqual(metrics["semantic_false_reject_count"], 1)
         self.assertEqual(metrics["semantic_unknown_count"], 1)
+        self.assertEqual(metrics["semantic_known_mismatch_high_confidence_count"], 1)
         self.assertEqual(
             metrics["semantic_confusion_matrix"],
             {
@@ -483,6 +555,27 @@ class BenchmarkRunnerTests(unittest.TestCase):
                 "semantically_correct": {"semantic_mismatch": 1},
             },
         )
+
+    def test_semantic_regression_gate_reasons_cover_strict_p3_conditions(self) -> None:
+        metrics = {
+            "semantic_false_accept_count": 1,
+            "semantic_unknown_count": 1,
+            "semantic_false_reject_count": 1,
+            "semantic_known_mismatch_high_confidence_count": 1,
+            "semantic_label_total": 3,
+            "semantic_label_match_rate": 2 / 3,
+            "semantic_expected_category_total": 2,
+            "semantic_expected_category_match_rate": 0.5,
+        }
+
+        reasons = semantic_regression_gate_reasons(metrics)
+
+        self.assertIn("semantic_false_accept_count=1", reasons)
+        self.assertIn("semantic_unknown_count=1", reasons)
+        self.assertIn("semantic_false_reject_count=1", reasons)
+        self.assertIn("semantic_known_mismatch_high_confidence_count=1", reasons)
+        self.assertIn("semantic_label_match_rate=0.6666666666666666", reasons)
+        self.assertIn("semantic_expected_category_match_rate=0.5", reasons)
 
     def test_concept_diagnostics_do_not_change_semantic_category_metrics(self) -> None:
         metrics = compute_metrics(
@@ -785,6 +878,24 @@ class BenchmarkRunnerTests(unittest.TestCase):
                         "--output",
                         str(output_path),
                         "--fail-on-semantic-regression",
+                    ]
+                )
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Wrote benchmark JSON report", stdout.getvalue())
+
+    def test_cli_p3_regression_gate_alias_passes_extended_dataset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_path = Path(tmp_dir) / "semantic_reliability_extended.json"
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = runner_main(
+                    [
+                        "--dataset",
+                        "benchmarks/datasets/semantic_reliability_extended.jsonl",
+                        "--output",
+                        str(output_path),
+                        "--fail-on-p3-regression",
                     ]
                 )
 

@@ -76,12 +76,19 @@ def _drifts_from_issues(issues: list[str]) -> list[JsonDict]:
         category = _category_for_issue(issue)
         if category is None:
             continue
+        severity = (
+            "info"
+            if category in {"import_strategy", "style_issue"}
+            else "fail"
+            if category in {"wrong_conclusion", "extra_assumption"}
+            else "warning"
+        )
         drifts.append(
             {
                 "category": category,
                 "message": issue,
                 "evidence": issue,
-                "severity": "fail" if category in {"wrong_conclusion", "extra_assumption"} else "warning",
+                "severity": severity,
             }
         )
     return drifts
@@ -90,7 +97,9 @@ def _drifts_from_issues(issues: list[str]) -> list[JsonDict]:
 def _category_for_issue(issue: str) -> str | None:
     lowered = issue.lower()
     if _is_import_only_issue(lowered):
-        return None
+        return "import_strategy"
+    if _is_style_only_issue(lowered):
+        return "style_issue"
     if "extra assumption" in lowered or "additional assumption" in lowered:
         return "extra_assumption"
     if "missing assumption" in lowered:
@@ -143,6 +152,23 @@ def _is_import_only_issue(lowered_issue: str) -> bool:
         "rather than import mathlib",
     )
     return any(term in lowered_issue for term in import_strategy_terms)
+
+
+def _is_style_only_issue(lowered_issue: str) -> bool:
+    if not any(term in lowered_issue for term in {"style", "format", "formatting", "naming", "name"}):
+        return False
+    semantic_terms = (
+        "assumption",
+        "commgroup",
+        "conclusion",
+        "domain",
+        "index",
+        "model",
+        "quantifier",
+        "stronger",
+        "weaker",
+    )
+    return not any(term in lowered_issue for term in semantic_terms)
 
 
 def _cached_llm_call(

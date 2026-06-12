@@ -480,6 +480,91 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
         self.assertTrue(result.report["critic"]["downgraded"])
         self.assertIsNone(result.report["primary_rejection_reason"])
         self.assertNotIn("wrong_domain", result.report["review_summary"]["fail_categories"])
+        self.assertIn("import_strategy", _issue_categories(result.report))
+        self.assertNotIn("import_strategy", result.report["review_summary"]["fail_categories"])
+        self.assertIn(
+            "import_strategy",
+            result.report["review_summary"]["warning_categories"],
+        )
+
+    def test_positive_odd_integers_does_not_require_positive_n(self) -> None:
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="positive-odd-integers",
+                original_problem=(
+                    "The sum of the first n positive odd integers is n squared."
+                ),
+                canonical_english=(
+                    "For every natural number n, the sum of the first n positive odd "
+                    "integers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "The sum of the first n positive odd integers is n squared.",
+                    "formal_choices": [
+                        "Use Finset.range n",
+                        "Positive modifies odd integers, not the count n",
+                    ],
+                },
+                lean_code=ODD_SUM_LEAN,
+                lean_check_result=passing_lean_result(),
+            )
+        )
+
+        self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertNotIn("missing_assumption", _issue_categories(result.report))
+        self.assertNotIn("extra_assumption", _issue_categories(result.report))
+        self.assertTrue(
+            any(
+                "positive modifier is attached to odd integers" in note.lower()
+                for note in result.report["semantic_diagnostics"]["notes"]
+            )
+        )
+
+    def test_positive_odd_integers_extra_positive_n_assumption_rejects(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem odd_sum_with_extra_positive_n (n : Nat) (hn : 0 < n) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="positive-odd-extra-assumption",
+                original_problem=(
+                    "The sum of the first n positive odd integers is n squared."
+                ),
+                canonical_english=(
+                    "For every natural number n, the sum of the first n positive odd "
+                    "integers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "The sum of the first n positive odd integers is n squared.",
+                    "formal_choices": [
+                        "Use Finset.range n",
+                        "Positive modifies odd integers, not the count n",
+                    ],
+                },
+                lean_code=lean_code,
+                lean_check_result=passing_lean_result(lean_code),
+            )
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        self.assertEqual(
+            result.report["primary_rejection_reason"]["category"],
+            "extra_assumption",
+        )
+        self.assertIn("extra_assumption", _issue_categories(result.report))
 
     def test_contradictory_critic_issue_is_downgraded(self) -> None:
         provider = MockLLMProvider(

@@ -281,6 +281,33 @@ def _fixture_items() -> list[MathlibContextItem]:
             aliases=["Finset.sum", "sum", ".sum"],
         ),
         MathlibContextItem(
+            symbol="List",
+            canonical_name="List",
+            kind="type",
+            mathlib_area="data.list",
+            description="Finite ordered lists.",
+            semantic_tags=["list", "collection", "ordered_collection"],
+            aliases=["List"],
+        ),
+        MathlibContextItem(
+            symbol="Set",
+            canonical_name="Set",
+            kind="type",
+            mathlib_area="data.set",
+            description="Sets over a type.",
+            semantic_tags=["set", "collection", "membership"],
+            aliases=["Set"],
+        ),
+        MathlibContextItem(
+            symbol="∈",
+            canonical_name="Membership.mem",
+            kind="operator",
+            mathlib_area="core",
+            description="Membership relation notation.",
+            semantic_tags=["membership", "relation", "collection"],
+            aliases=["∈", "Membership.mem", "mem"],
+        ),
+        MathlibContextItem(
             symbol="Group",
             canonical_name="Group",
             kind="typeclass",
@@ -497,6 +524,8 @@ def _operator_occurrences(
             symbols.append(_operator("⁻¹", "⁻¹", "notation", source, original, base_offset, index))
         elif char == "1" and _is_literal_one(source, index):
             symbols.append(_operator(char, "1", "notation", source, original, base_offset, index))
+        elif char == "∈":
+            symbols.append(_operator(char, "∈", "operator", source, original, base_offset, index))
         elif char in {"<", ">", "≤", "≥"} and _is_order_operator(source, index):
             symbols.append(_operator(char, char, "operator", source, original, base_offset, index))
     return symbols
@@ -597,6 +626,8 @@ def _known_patterns() -> list[JsonDict]:
                 "Real",
                 "Rat",
                 "Prop",
+                "List",
+                "Set",
                 "Group",
                 "CommGroup",
                 "Monoid",

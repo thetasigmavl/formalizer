@@ -70,6 +70,16 @@ theorem odd_sum_off_by_one (n : Nat) :
   sorry
 """
 
+ODD_SUM_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem odd_sum (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
 
 class SemanticDiagnosticsTests(unittest.TestCase):
     def test_nat_int_mismatch_is_wrong_domain_warning(self) -> None:
@@ -201,6 +211,50 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         )
 
         self.assertIn("off_by_one", _diagnostic_categories(result.to_dict()))
+
+    def test_positive_odd_integer_modifier_does_not_require_positive_n(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "The sum of the first n positive odd integers is n squared.",
+                "formal_choices": [
+                    "Use Finset.range n",
+                    "Positive modifies odd integers, not the count n",
+                ],
+            },
+            ODD_SUM_LEAN,
+        )
+
+        report = result.to_dict()
+        self.assertIn(
+            "positive_odd_integers",
+            report["extracted_features"]["normalized_modifier_attachments"],
+        )
+        self.assertNotIn("missing_assumption", _diagnostic_categories(report))
+        self.assertTrue(
+            any(
+                "positive modifier is attached to odd integers" in note.lower()
+                for note in result.notes
+            )
+        )
+
+    def test_wrong_quantifier_has_stable_evidence(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "There exists a natural number n such that n = n.",
+                "formal_choices": ["Use existential quantifier for n"],
+            },
+            NAT_LEAN,
+        )
+
+        issue = _diagnostic_issue(result.to_dict(), "wrong_quantifier")
+        self.assertEqual(issue["evidence"]["expected"], "exists")
+        self.assertEqual(issue["evidence"]["actual"], "universal_binders")
 
     def test_finset_range_context_tags_ground_off_by_one_evidence(self) -> None:
         result = run_semantic_diagnostics(
@@ -337,7 +391,7 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         self.assertTrue(any("metadata only" in note for note in summary["notes"]))
         self.assertNotIn("MysteryType", str(result.diagnostic_issues))
 
-    def test_diagnostics_metadata_does_not_change_validation_verdict(self) -> None:
+    def test_blocking_diagnostics_reject_wrong_domain_even_when_critic_passes(self) -> None:
         provider = MockLLMProvider(
             responses={
                 "critic": {
@@ -374,10 +428,13 @@ class SemanticDiagnosticsTests(unittest.TestCase):
             )
         )
 
-        self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertEqual(result.verdict, "REJECTED")
         self.assertIn("semantic_diagnostics", result.report)
         self.assertIn("wrong_domain", _issue_categories(result.report))
-        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertEqual(
+            result.report["primary_rejection_reason"]["category"],
+            "wrong_domain",
+        )
 
 
 def _diagnostic_categories(report: dict[str, object]) -> set[str]:

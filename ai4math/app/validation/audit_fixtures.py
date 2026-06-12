@@ -357,9 +357,7 @@ def _case(
         case_id=case_id,
         domain=domain,
         issue_family=issue_family,
-        expected_semantic_label=(
-            "semantically_correct" if issue_family == "semantically_correct" else "semantic_mismatch"
-        ),
+        expected_semantic_label=_expected_semantic_label_for_issue_family(issue_family),
         original_problem=original_problem,
         canonical_english=canonical_english,
         normalized_intent=normalized_intent,
@@ -380,3 +378,11 @@ def _critic_fail(issue: str) -> JsonDict:
         "reasoning": issue,
         "confidence": 0.9,
     }
+
+
+def _expected_semantic_label_for_issue_family(issue_family: str) -> str:
+    if issue_family == "semantically_correct":
+        return "semantically_correct"
+    if issue_family == "ambiguous_original":
+        return "ambiguous_or_underspecified"
+    return "semantic_mismatch"

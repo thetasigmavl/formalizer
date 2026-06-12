@@ -29,6 +29,9 @@ ISSUE_CATEGORIES = DRIFT_CATEGORIES | {
     "hard_gate_failure",
     "critic_failure",
     "low_semantic_score",
+    "import_strategy",
+    "style_issue",
+    "provider_validation_error",
 }
 
 SEVERITIES = {"fail", "warning", "info"}
