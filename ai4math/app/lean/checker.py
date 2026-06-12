@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
 from pathlib import Path
 from typing import Callable, Protocol, Sequence
 
@@ -84,6 +85,7 @@ class LeanCheckResult:
     import_minimized: bool = False
     inferred_imports: tuple[str, ...] = ()
     import_inference_reason: str | None = None
+    cache_hit: bool = False
 
     @property
     def classification(self) -> str:
@@ -377,6 +379,9 @@ class LeanChecker:
             LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED_ENV,
             default=True,
         )
+        self._result_cache: dict[str, LeanCheckResult] = {}
+        self._result_cache_order: list[str] = []
+        self._result_cache_max_entries = 128
 
         if isinstance(self.backend, SubprocessLeanCheckerBackend):
             self.project_dir = self.backend.project_dir
@@ -395,8 +400,24 @@ class LeanChecker:
                 elapsed_seconds=time.monotonic() - start,
             )
 
+        cache_key = _lean_result_cache_key(
+            sanitized.code,
+            backend_name=self.backend_name,
+            import_strategy=self.import_strategy,
+            fast_path_enabled=self.fast_path_enabled,
+            fast_path_fallback_enabled=self.fast_path_fallback_enabled,
+        )
+        cached_result = self._result_cache.get(cache_key)
+        if cached_result is not None:
+            return replace(
+                cached_result,
+                elapsed_seconds=time.monotonic() - start,
+                cache_hit=True,
+            )
+
         fast_path_skip_reason: str | None = None
         fast_path_original_imports: tuple[str, ...] = ()
+        result: LeanCheckResult
         if self.fast_path_enabled:
             plan = plan_init_fast_path(
                 sanitized.code,
@@ -405,8 +426,9 @@ class LeanChecker:
             )
             fast_path_original_imports = plan.original_modules
             if plan.safe and isinstance(self.backend, SubprocessLeanCheckerBackend):
-                fast_result = self._check_init_fast_path(sanitized, start, plan)
-                return fast_result
+                result = self._check_init_fast_path(sanitized, start, plan)
+                self._remember_result(cache_key, result)
+                return result
             if plan.safe:
                 fast_path_skip_reason = (
                     "direct Init fast path requires subprocess backend"
@@ -417,13 +439,15 @@ class LeanChecker:
             fast_path_skip_reason = "direct Init fast path disabled"
 
         result = self._check_without_fast_path(sanitized.code, start)
-        return replace(
+        result = replace(
             result,
             fast_path_attempted=False,
             fast_path_used=False,
             fast_path_fallback_reason=fast_path_skip_reason,
             original_imports=fast_path_original_imports or result.original_imports,
         )
+        self._remember_result(cache_key, result)
+        return result
 
     def _check_init_fast_path(
         self,
@@ -581,6 +605,23 @@ class LeanChecker:
                     inferred_imports=tuple(plan.modules) if plan.inferred else (),
                     import_inference_reason=plan.reason if plan.inferred else None,
                 )
+            if not _generated_import_failure_allows_mathlib_fallback(
+                generated_result.status
+            ):
+                return replace(
+                    generated_result,
+                    elapsed_seconds=time.monotonic() - start,
+                    import_strategy=self.import_strategy,
+                    import_attempts=tuple(attempts),
+                    import_fallback_used=False,
+                    checker_backend=self.backend_name,
+                    checker_command_kind=generated_result.checker_command_kind,
+                    checked_imports=tuple(plan.modules),
+                    original_imports=tuple(plan.original_modules or plan.modules),
+                    import_minimized=plan.import_minimized,
+                    inferred_imports=tuple(plan.modules) if plan.inferred else (),
+                    import_inference_reason=plan.reason if plan.inferred else None,
+                )
         else:
             attempts.append(
                 {
@@ -622,6 +663,16 @@ class LeanChecker:
 
     def close(self) -> None:
         self.backend.close()
+
+    def _remember_result(self, cache_key: str, result: LeanCheckResult) -> None:
+        if cache_key in self._result_cache:
+            self._result_cache[cache_key] = replace(result, cache_hit=False)
+            return
+        self._result_cache[cache_key] = replace(result, cache_hit=False)
+        self._result_cache_order.append(cache_key)
+        while len(self._result_cache_order) > self._result_cache_max_entries:
+            old_key = self._result_cache_order.pop(0)
+            self._result_cache.pop(old_key, None)
 
 
 def check_lean_candidate(
@@ -891,12 +942,42 @@ def _fallback_attempts_after_fast_path(
     )
 
 
+def _generated_import_failure_allows_mathlib_fallback(
+    status: LeanCheckStatus,
+) -> bool:
+    return status in {
+        LeanCheckStatus.IMPORT_ERROR,
+        LeanCheckStatus.UNKNOWN_IDENTIFIER,
+        LeanCheckStatus.SYNTAX_ERROR,
+    }
+
+
 def _original_imports_from_result(result: LeanCheckResult) -> tuple[str, ...]:
     if result.original_imports:
         return result.original_imports
     if result.checked_imports:
         return result.checked_imports
     return ()
+
+
+def _lean_result_cache_key(
+    sanitized_code: str,
+    *,
+    backend_name: str,
+    import_strategy: str,
+    fast_path_enabled: bool,
+    fast_path_fallback_enabled: bool,
+) -> str:
+    payload = {
+        "backend_name": backend_name,
+        "import_strategy": import_strategy,
+        "fast_path_enabled": fast_path_enabled,
+        "fast_path_fallback_enabled": fast_path_fallback_enabled,
+        "sanitized_code": sanitized_code,
+    }
+    return sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
 
 
 def _command_kind_for_backend(backend_name: str, command: Sequence[str]) -> str:

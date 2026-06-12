@@ -514,6 +514,7 @@ class SqlAlchemyFormalizationRepository:
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self.session_factory = session_factory
+        self._queue_claim_lock = Lock()
 
     def create_task(self, task: Mapping[str, Any]) -> None:
         with self.session_factory() as session:
@@ -856,42 +857,43 @@ class SqlAlchemyFormalizationRepository:
     ) -> JsonDict | None:
         resolved_now = _normalize_datetime(now)
         lease_expires_at = resolved_now + timedelta(seconds=lease_seconds)
-        with self.session_factory() as session:
-            statement = (
-                select(FormalizeQueueJobModel)
-                .where(
-                    or_(
-                        FormalizeQueueJobModel.state == "QUEUED",
-                        and_(
-                            FormalizeQueueJobModel.state == "RUNNING",
-                            FormalizeQueueJobModel.lease_expires_at.is_not(None),
-                            FormalizeQueueJobModel.lease_expires_at <= resolved_now,
-                        ),
+        with self._queue_claim_lock:
+            with self.session_factory() as session:
+                statement = (
+                    select(FormalizeQueueJobModel)
+                    .where(
+                        or_(
+                            FormalizeQueueJobModel.state == "QUEUED",
+                            and_(
+                                FormalizeQueueJobModel.state == "RUNNING",
+                                FormalizeQueueJobModel.lease_expires_at.is_not(None),
+                                FormalizeQueueJobModel.lease_expires_at <= resolved_now,
+                            ),
+                        )
                     )
+                    .order_by(FormalizeQueueJobModel.created_at)
+                    .limit(1)
                 )
-                .order_by(FormalizeQueueJobModel.created_at)
-                .limit(1)
-            )
-            bind = session.get_bind()
-            if bind is not None and bind.dialect.name == "postgresql":
-                statement = statement.with_for_update(skip_locked=True)
-            job = session.scalar(statement)
-            if job is None:
-                session.rollback()
-                return None
+                bind = session.get_bind()
+                if bind is not None and bind.dialect.name == "postgresql":
+                    statement = statement.with_for_update(skip_locked=True)
+                job = session.scalar(statement)
+                if job is None:
+                    session.rollback()
+                    return None
 
-            task = _require_task_model(session, job.task_id)
-            job.state = "RUNNING"
-            job.attempt_count = int(job.attempt_count or 0) + 1
-            job.locked_by = worker_id
-            job.lease_expires_at = lease_expires_at
-            job.started_at = job.started_at or resolved_now
-            job.finished_at = None
-            job.updated_at = resolved_now
-            task.status = "RUNNING"
-            task.updated_at = resolved_now
-            session.commit()
-            return _queue_job_model_to_record(job)
+                task = _require_task_model(session, job.task_id)
+                job.state = "RUNNING"
+                job.attempt_count = int(job.attempt_count or 0) + 1
+                job.locked_by = worker_id
+                job.lease_expires_at = lease_expires_at
+                job.started_at = job.started_at or resolved_now
+                job.finished_at = None
+                job.updated_at = resolved_now
+                task.status = "RUNNING"
+                task.updated_at = resolved_now
+                session.commit()
+                return _queue_job_model_to_record(job)
 
     def complete_formalize_queue_job(self, task_id: str) -> JsonDict | None:
         with self.session_factory() as session:

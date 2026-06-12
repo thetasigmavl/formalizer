@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Sequence
 
 from app.lean.sanitizer import strip_comments_and_strings
@@ -355,6 +356,7 @@ def plan_init_fast_path(
     )
 
 
+@lru_cache(maxsize=256)
 def infer_narrow_imports(sanitized_code: str) -> ImportInferencePlan:
     """Infer a conservative narrow import block for a full-Mathlib candidate.
 
@@ -405,6 +407,15 @@ def infer_narrow_imports(sanitized_code: str) -> ImportInferencePlan:
     if _has_token(scrubbed, "List") or re.search(r"\+\+|::|\[\]", scrubbed):
         _add_module(modules, "Mathlib.Data.List.Basic")
         features.append("List")
+        if re.search(r"\bList\s*\.\s*range\b|\brange\b", scrubbed):
+            _add_module(modules, "Mathlib.Data.List.Range")
+            features.append("List.range")
+        if re.search(r"\bList\s*\.\s*sum\b|\.\s*sum\b", scrubbed):
+            _add_module(modules, "Mathlib.Data.List.Basic")
+            features.append("List.sum")
+        if _has_nat_surface(scrubbed):
+            _add_module(modules, "Mathlib.Data.Nat.Basic")
+            features.append("Nat")
 
     if _has_token(scrubbed, "Set"):
         _add_module(modules, "Mathlib.Data.Set.Basic")
@@ -431,6 +442,24 @@ def infer_narrow_imports(sanitized_code: str) -> ImportInferencePlan:
     if re.search(r"\b(?:Semigroup|Monoid|Group|CommGroup)\b", scrubbed):
         _add_module(modules, "Mathlib.Algebra.Group.Basic")
         features.append("algebraic structure")
+
+    if re.search(
+        r"\b(?:Semiring|CommSemiring|Ring|CommRing|Field|DivisionRing)\b",
+        scrubbed,
+    ):
+        _add_module(modules, "Mathlib.Algebra.Ring.Basic")
+        features.append("ring structure")
+
+    if re.search(
+        r"\b(?:Preorder|PartialOrder|LinearOrder|LT|LE)\b|<=|>=|(?<![=-])<(?![=>])|(?<![=-])>(?!=)|[≤≥]",
+        scrubbed,
+    ):
+        _add_module(modules, "Mathlib.Order.Basic")
+        features.append("order")
+
+    if _has_token(scrubbed, "BigOperators"):
+        _add_module(modules, "Mathlib.Algebra.BigOperators.Ring.Finset")
+        features.append("BigOperators")
 
     if not modules:
         return ImportInferencePlan(
@@ -645,6 +674,7 @@ def _unsupported_inference_command_reason(source: str) -> str | None:
 def _unknown_inference_identifier_reason(source: str, features: Sequence[str]) -> str | None:
     user_identifiers = _init_safe_user_identifiers(source)
     allowed_qualifiers = {
+        "BigOperators",
         "Finset",
         "Function",
         "Int",
@@ -657,15 +687,26 @@ def _unknown_inference_identifier_reason(source: str, features: Sequence[str]) -
     allowed_capitalized = {
         *_INIT_SAFE_ALLOWED_CAPITALIZED,
         "CommGroup",
+        "CommRing",
+        "CommSemiring",
+        "DivisionRing",
         "Finset",
+        "Field",
         "Function",
         "Group",
         "Injective",
+        "LE",
+        "LT",
+        "LinearOrder",
         "List",
         "Monoid",
+        "PartialOrder",
+        "Preorder",
         "Rat",
         "Real",
+        "Ring",
         "Semigroup",
+        "Semiring",
         "Set",
         "Surjective",
     }

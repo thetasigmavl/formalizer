@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, MutableMapping, Sequence
 
 from app.llm.client import LLMClient
 from app.validation.assumption_check import AssumptionCheckResult, check_hidden_assumptions
@@ -96,7 +96,12 @@ class SemanticValidator:
     def __init__(self, llm_client: LLMClient) -> None:
         self.llm_client = llm_client
 
-    def validate(self, request: SemanticValidationInput) -> SemanticValidationResult:
+    def validate(
+        self,
+        request: SemanticValidationInput,
+        *,
+        llm_cache: MutableMapping[str, Any] | None = None,
+    ) -> SemanticValidationResult:
         hard_gates = evaluate_hard_gates(
             lean_code=request.lean_code,
             lean_check_result=request.lean_check_result,
@@ -113,6 +118,7 @@ class SemanticValidator:
                 llm_client=self.llm_client,
                 lean_code=request.lean_code,
                 canonical_english=request.canonical_english,
+                llm_cache=llm_cache,
             )
             critic = run_critic(
                 llm_client=self.llm_client,
@@ -121,6 +127,7 @@ class SemanticValidator:
                 normalized_intent=request.normalized_intent,
                 lean_code=request.lean_code,
                 backtranslation=roundtrip.backtranslation,
+                llm_cache=llm_cache,
             )
 
         mathlib_context = build_fixture_mathlib_context(request.lean_code)

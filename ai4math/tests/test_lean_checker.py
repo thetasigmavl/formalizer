@@ -605,6 +605,82 @@ theorem generated_import_success : True := by
         self.assertTrue(result.import_attempts[0]["inferred"])
         self.assertTrue(result.import_attempts[0]["import_minimized"])
 
+    def test_mathlib_common_symbols_infer_narrow_imports_without_full_mathlib(self) -> None:
+        cases = {
+            "real_order": (
+                """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem real_order_common_symbols (x : Real) : x <= x := by
+  sorry
+""",
+                ("Mathlib.Data.Real.Basic", "Mathlib.Order.Basic"),
+            ),
+            "list_range_sum": (
+                """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem list_range_common_symbols (n : Nat) : (List.range n).sum = (List.range n).sum := by
+  sorry
+""",
+                (
+                    "Mathlib.Data.List.Basic",
+                    "Mathlib.Data.List.Range",
+                    "Mathlib.Data.Nat.Basic",
+                ),
+            ),
+            "ring_structure": (
+                """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem ring_common_symbols {R : Type} [Ring R] (x : R) : x = x := by
+  sorry
+""",
+                ("Mathlib.Algebra.Ring.Basic",),
+            ),
+        }
+        for case_id, (lean_code, expected_imports) in cases.items():
+            with self.subTest(case_id=case_id):
+                result, runner = self.check_with_fake_runner(
+                    lean_code,
+                    import_strategy="generated_with_mathlib_fallback",
+                    fast_path_enabled=False,
+                )
+                self.assertTrue(result.passed)
+                self.assertFalse(result.import_fallback_used)
+                self.assertEqual(len(runner.calls), 1)
+                self.assertFalse(runner.candidates[0].startswith("import Mathlib\n"))
+                for module in expected_imports:
+                    self.assertIn(f"import {module}", runner.candidates[0])
+                    self.assertIn(module, result.checked_imports)
+                self.assertTrue(result.import_minimized)
+
+    def test_lean_checker_reuses_identical_candidate_result_cache(self) -> None:
+        runner = FakeLeanRunner()
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            checker = LeanChecker(
+                project_dir=project_dir,
+                runner=runner,
+                import_strategy="generated_with_mathlib_fallback",
+                fast_path_enabled=False,
+            )
+            first = checker.check(ODD_SUM_THEOREM)
+            second = checker.check(ODD_SUM_THEOREM)
+
+        self.assertTrue(first.passed)
+        self.assertTrue(second.passed)
+        self.assertFalse(first.cache_hit)
+        self.assertTrue(second.cache_hit)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(second.checked_imports, first.checked_imports)
+
     def test_mathlib_inferred_import_failure_keeps_mathlib_fallback(self) -> None:
         result, runner = self.check_with_fake_runner(
             """\
@@ -723,7 +799,7 @@ theorem generated_import_fail_then_fallback : True := by
             LeanCheckStatus.PASS_WITH_SORRY.value,
         )
 
-    def test_generated_import_timeout_passes_only_if_mathlib_fallback_passes(self) -> None:
+    def test_generated_import_timeout_fails_closed_without_mathlib_fallback(self) -> None:
         result, runner = self.check_with_fake_runner(
             """\
 import Std
@@ -736,17 +812,13 @@ theorem generated_timeout_then_fallback : True := by
             import_strategy="generated_with_mathlib_fallback",
         )
 
-        self.assertTrue(result.passed)
-        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
-        self.assertTrue(result.import_fallback_used)
-        self.assertEqual(len(runner.calls), 2)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.TIMEOUT)
+        self.assertFalse(result.import_fallback_used)
+        self.assertEqual(len(runner.calls), 1)
         self.assertEqual(
             result.import_attempts[0]["status"],
             LeanCheckStatus.TIMEOUT.value,
-        )
-        self.assertEqual(
-            result.import_attempts[1]["status"],
-            LeanCheckStatus.PASS_WITH_SORRY.value,
         )
 
     def test_generated_import_strategy_returns_fallback_failure(self) -> None:
@@ -1100,7 +1172,7 @@ theorem timeout_test : True := by
         self.assertEqual(result.stderr, "partial stderr")
         self.assertEqual(result.message, "Lean check timed out")
 
-    def test_generated_import_timeout_remains_failed_after_fallback(self) -> None:
+    def test_generated_import_timeout_remains_failed_without_fallback(self) -> None:
         result, runner = self.check_with_fake_runner(
             """\
 import Std
@@ -1113,9 +1185,10 @@ theorem timeout_test : True := by
             import_strategy="generated_with_mathlib_fallback",
         )
 
-        self.assertEqual(len(runner.calls), 2)
+        self.assertEqual(len(runner.calls), 1)
         self.assertFalse(result.passed)
         self.assertEqual(result.status, LeanCheckStatus.TIMEOUT)
+        self.assertFalse(result.import_fallback_used)
         self.assertEqual(
             result.import_attempts[-1]["status"],
             LeanCheckStatus.TIMEOUT.value,

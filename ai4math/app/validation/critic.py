@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any, Mapping
+from hashlib import sha256
+from typing import Any, Callable, Mapping, MutableMapping
 
 from app.llm.client import LLMClient
-from app.llm.schemas import CriticRequest, LLMCallRecord
+from app.llm.schemas import CriticRequest, LLMCallRecord, to_jsonable
 from app.validation.assumption_check import DRIFT_CATEGORIES
 
 
@@ -40,15 +42,20 @@ def run_critic(
     normalized_intent: Mapping[str, Any],
     lean_code: str,
     backtranslation: str | None,
+    llm_cache: MutableMapping[str, Any] | None = None,
 ) -> CriticValidationResult:
-    result = llm_client.critique(
-        CriticRequest(
-            original_problem=original_problem,
-            canonical_english=canonical_english,
-            normalized_intent=normalized_intent,
-            lean_code=lean_code,
-            backtranslation=backtranslation,
-        )
+    request = CriticRequest(
+        original_problem=original_problem,
+        canonical_english=canonical_english,
+        normalized_intent=normalized_intent,
+        lean_code=lean_code,
+        backtranslation=backtranslation,
+    )
+    result, cache_hit = _cached_llm_call(
+        llm_cache,
+        "critic",
+        request,
+        lambda: llm_client.critique(request),
     )
     response = result.data
     detected_drifts = _drifts_from_issues(response.issues)
@@ -59,7 +66,7 @@ def run_critic(
         score=response.score,
         confidence=response.confidence,
         reasoning=response.reasoning,
-        llm_call=_record_to_dict(result.record),
+        llm_call=_record_to_dict(result.record, cache_hit=cache_hit),
     )
 
 
@@ -138,5 +145,52 @@ def _is_import_only_issue(lowered_issue: str) -> bool:
     return any(term in lowered_issue for term in import_strategy_terms)
 
 
-def _record_to_dict(record: LLMCallRecord) -> JsonDict:
-    return record.to_dict()
+def _cached_llm_call(
+    cache: MutableMapping[str, Any] | None,
+    prompt_name: str,
+    request: Any,
+    producer: Callable[[], Any],
+) -> tuple[Any, bool]:
+    if cache is None:
+        return producer(), False
+    cache_key = _llm_cache_key(prompt_name, request)
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached, True
+    result = producer()
+    cache[cache_key] = result
+    return result, False
+
+
+def _llm_cache_key(prompt_name: str, request: Any) -> str:
+    encoded = json.dumps(
+        {"prompt_name": prompt_name, "request": to_jsonable(request)},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    return "llm:" + sha256(encoded).hexdigest()
+
+
+def _record_to_dict(record: LLMCallRecord, *, cache_hit: bool = False) -> JsonDict:
+    return {
+        "provider": record.provider,
+        "model": record.model,
+        "prompt_name": record.prompt_name,
+        "prompt_version": record.prompt_version,
+        "prompt_hash": record.prompt_hash,
+        "temperature": record.temperature,
+        "max_tokens": record.max_tokens,
+        "attempt_count": 0 if cache_hit else record.attempt_count,
+        "provider_attempt_count": record.attempt_count,
+        "retry_count": 0 if cache_hit else record.retry_count,
+        "retry_after_seconds": [
+            event.get("retry_after_seconds")
+            for event in record.retry_events
+            if isinstance(event.get("retry_after_seconds"), (int, float))
+        ],
+        "duration_ms": 0.0 if cache_hit else record.duration_ms,
+        "provider_duration_ms": record.duration_ms,
+        "cache_hit": cache_hit,
+    }

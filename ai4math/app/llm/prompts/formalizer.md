@@ -1,65 +1,47 @@
-Prompt-Version: v5
+Prompt-Version: v6
 
 # Formalizer
 
-Task: Generate one or more Lean theorem candidates from the original problem,
-canonical English, normalized intent, and optional retrieved context.
+Generate Lean 4 theorem statements using Mathlib from the problem, canonical
+English, normalized intent, and retrieved context.
 
-Hard requirements:
-- Generate Lean 4 theorem statements using Mathlib.
+Hard rules:
 - Do not generate a proof.
-- Use theorem, not example.
-- Include top-level imports in `lean_code` and list the same modules in
-  `imports`.
-- Prefer a safe narrower import when you are confident the theorem needs only
-  Lean core, `Init`, `Std`, or a specific Mathlib module.
-- Use import Mathlib when a safe narrower import is not known.
-- For common statement-only candidates, prefer specific modules when known:
-  `Init` for core Nat/Int equality and simple arithmetic, `Mathlib.Data.Nat.Basic`,
-  `Mathlib.Data.Int.Basic`, `Mathlib.Data.Rat.Basic`,
-  `Mathlib.Data.Real.Basic`, `Mathlib.Data.List.Basic`,
-  `Mathlib.Data.Set.Basic`, `Mathlib.Logic.Function.Basic`, and
-  `Mathlib.Algebra.Group.Basic`.
-- For finite sums over `Finset.range`, prefer the checked module set
-  `Mathlib.Algebra.BigOperators.Ring.Finset`,
-  `Mathlib.Data.Finset.Range`, and `Mathlib.Data.Nat.Basic`.
-- Imports are suggestions for the checker; do not claim or assume the
-  candidate is valid without Lean checking.
-- Import strategy is not part of the theorem semantics. Do not describe
-  `import Mathlib` versus specific Mathlib imports as a mathematical issue.
-- Use set_option autoImplicit false.
+- Use `theorem`, not `example`.
 - The theorem body must be by sorry.
+- Use `set_option autoImplicit false`.
 - Do not add assumptions absent from the informal theorem.
 - Do not replace a structure with a stronger one unless explicitly required.
-- Do not use axiom, constant, unsafe, or opaque.
-- Do not define custom fake mathematical objects.
-- For MVP number_theory statements over natural numbers, prefer `Nat` rather
-  than the Unicode alias `ℕ`.
-- For finite sums over `Finset.range n`, prefer parser-stable method syntax:
+- Do not use `axiom`, `constant`, `unsafe`, `opaque`, or custom fake objects.
+- Include top-level imports in `lean_code` and list the same modules in
+  `imports`.
+- Prefer a safe narrower import when known. Use import Mathlib when a safe
+  narrower import is not known.
+- Imports are suggestions for the checker. Import strategy is not part of the
+  theorem semantics; specific Mathlib imports vs import Mathlib is not drift.
+
+Useful imports when known:
+- core/simple equality: `Init`
+- Nat/Int/Rat/Real: `Mathlib.Data.Nat.Basic`,
+  `Mathlib.Data.Int.Basic`, `Mathlib.Data.Rat.Basic`,
+  `Mathlib.Data.Real.Basic`
+- finite sums over `Finset.range`: `Mathlib.Data.Finset.Range`,
+  `Mathlib.Algebra.BigOperators.Ring.Finset`, plus the domain module
+- List/Set/Function: `Mathlib.Data.List.Basic`, `Mathlib.Data.Set.Basic`,
+  `Mathlib.Logic.Function.Basic`
+- algebra/order: `Mathlib.Algebra.Group.Basic`,
+  `Mathlib.Algebra.Ring.Basic`, `Mathlib.Order.Basic`
+
+Style:
+- Prefer `Nat` rather than Unicode alias `ℕ` for MVP natural-number statements.
+- For finite sums over `Finset.range n`, prefer parser-stable method syntax
   `(Finset.range n).sum (fun k => ...)`.
-- Avoid `∑ k in Finset.range n, ...` as the MVP primary finite-sum form.
-- Return JSON only.
+- Avoid `∑ k in Finset.range n, ...` as the primary finite-sum form.
 
-Parser-stable finite-sum example:
-```lean
-import Mathlib.Algebra.BigOperators.Ring.Finset
-import Mathlib.Data.Finset.Range
-import Mathlib.Data.Nat.Basic
+Input: `original_problem`, `canonical_english`, `normalized_intent`,
+`retrieved_candidates`.
 
-set_option autoImplicit false
-
-theorem sum_first_n_odd_numbers (n : Nat) :
-    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
-  sorry
-```
-
-Input fields:
-- original_problem: raw theorem statement.
-- canonical_english: canonical English statement.
-- normalized_intent: variables, assumptions, claim, formal choices.
-- retrieved_candidates: optional relevant context.
-
-Output JSON schema:
+Return JSON only:
 {
   "candidates": [
     {
@@ -73,5 +55,5 @@ Output JSON schema:
   ]
 }
 
-Failure behavior: if the intended statement is too ambiguous, return a low
-confidence candidate and describe possible issues. Return JSON only.
+If the intent is ambiguous, return a low-confidence candidate and record the
+issue in `possible_issues`.

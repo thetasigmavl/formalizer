@@ -900,6 +900,76 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertNotIn("semantic_mismatch", str(candidate.validation_report))
         self.assertEqual(task.errors[-1]["error_type"], "provider_validation_error")
 
+    def test_same_task_validation_reuses_duplicate_candidate_cache(self) -> None:
+        provider = MockLLMProvider()
+        pipeline = FormalizationPipeline(
+            store=InMemoryFormalizationRepository(),
+            llm_client=LLMClient(provider),
+            lean_checker=lambda lean_code: passing_lean_result(lean_code),
+        )
+        task = pipeline.create_task(
+            FormalizationInput(
+                problem="The sum of the first n odd numbers is n squared.",
+                domain_hint="number_theory",
+                max_candidates=2,
+            ),
+            status=TaskStatus.LEAN_CHECKED,
+        )
+        task.canonical_english = (
+            "For every natural number n, the sum of the first n odd numbers is n squared."
+        )
+        task.normalized_intent = {
+            "domain": "number_theory",
+            "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+            "assumptions": [],
+            "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+            "formal_choices": ["Use Finset.range n"],
+        }
+        first = CandidateResult(
+            candidate_id="candidate-cache-1",
+            theorem_name="sum_first_n_positive_odd_numbers_a",
+            lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+            imports=[
+                "Mathlib.Algebra.BigOperators.Ring.Finset",
+                "Mathlib.Data.Finset.Range",
+                "Mathlib.Data.Nat.Basic",
+            ],
+            formalization_notes=[],
+            possible_issues=[],
+            confidence=0.8,
+            lean_check_result=passing_lean_result(ODD_SUM_NARROW_IMPORTS_LEAN),
+        )
+        second = CandidateResult(
+            candidate_id="candidate-cache-2",
+            theorem_name="sum_first_n_positive_odd_numbers_b",
+            lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+            imports=list(first.imports),
+            formalization_notes=[],
+            possible_issues=[],
+            confidence=0.8,
+            lean_check_result=passing_lean_result(ODD_SUM_NARROW_IMPORTS_LEAN),
+        )
+        task.candidates = [first, second]
+        for candidate in task.candidates:
+            pipeline.store.save_lean_candidate(task.task_id, candidate.to_dict())
+
+        metadata = pipeline.validate_candidates(
+            task,
+            persist=False,
+            run_cache={"llm": {}, "validation": {}, "lean": {}},
+        )
+
+        self.assertEqual(metadata["attempt_count"], 1)
+        self.assertEqual(metadata["cache_hit_count"], 1)
+        self.assertEqual(
+            [call.prompt_name for call in provider.calls],
+            ["backtranslator", "critic"],
+        )
+        self.assertFalse(first.validation_runs[-1].get("cache_hit", False))
+        self.assertTrue(second.validation_runs[-1]["cache_hit"])
+        self.assertTrue(second.validation_report["roundtrip"]["llm_call"]["cache_hit"])
+        self.assertNotIn("raw_response", str(second.validation_report))
+
     def test_not_run_checks_do_not_reduce_scoring_denominator(self) -> None:
         result = score_validation(
             hard_gates_passed=True,

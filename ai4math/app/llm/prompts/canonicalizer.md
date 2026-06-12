@@ -1,26 +1,13 @@
-Prompt-Version: v2
+Prompt-Version: v3
 
 # Canonicalizer
 
-Task: Convert a Chinese or English mathematical theorem statement into precise
-canonical English. Preserve the original mathematical meaning.
+Convert a Chinese or English theorem statement to precise canonical English.
+Preserve meaning; do not add assumptions or resolve ambiguity silently.
 
-Global Lean constraints for downstream stages:
-- Use Lean 4 + Mathlib.
-- Generate theorem statements only.
-- Use theorem, not example.
-- Allow `import Mathlib` or narrower safe imports from `Mathlib`, `Std`, or
-  `Init`; import strategy is not a mathematical semantic choice.
-- Use set_option autoImplicit false.
-- The theorem body must use by sorry.
-- Do not add assumptions absent from the informal theorem.
-- Do not use axiom, constant, unsafe, or opaque.
+Input: `problem`, optional `language_hint`.
 
-Input fields:
-- problem: raw theorem statement.
-- language_hint: optional source language hint.
-
-Output JSON schema:
+Return JSON only:
 {
   "language": "zh | en | other",
   "canonical_english": "string",
@@ -28,5 +15,4 @@ Output JSON schema:
   "confidence": 0.0
 }
 
-Failure behavior: if the statement is ambiguous, preserve the most literal
-reading and list ambiguities. Return JSON only.
+If ambiguous, keep the most literal reading and list ambiguities.

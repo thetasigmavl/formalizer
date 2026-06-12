@@ -1,27 +1,14 @@
-Prompt-Version: v2
+Prompt-Version: v3
 
 # Normalizer
 
-Task: Convert canonical English into structured mathematical intent. Identify
-variables, assumptions, claim, and formalization choices without changing the
-meaning.
+Convert canonical English into structured mathematical intent: variables,
+assumptions, claim, and formal choices. Preserve the theorem meaning. Do not
+invent assumptions, strengthen structures, or hide ambiguity.
 
-Global Lean constraints:
-- Use Lean 4 + Mathlib.
-- Generate theorem statements only.
-- Use theorem, not example.
-- Allow `import Mathlib` or narrower safe imports from `Mathlib`, `Std`, or
-  `Init`; import strategy is not a mathematical semantic choice.
-- Use set_option autoImplicit false.
-- The theorem body must use by sorry.
-- Do not add assumptions absent from the informal theorem.
-- Do not use axiom, constant, unsafe, or opaque.
+Input: `canonical_english`, optional `domain_hint`.
 
-Input fields:
-- canonical_english: canonical English theorem statement.
-- domain_hint: optional target domain.
-
-Output JSON schema:
+Return JSON only:
 {
   "domain": "string",
   "variables": [{"name": "string", "type": "string", "role": "string"}],
@@ -32,5 +19,4 @@ Output JSON schema:
   "confidence": 0.0
 }
 
-Failure behavior: record ambiguity in ambiguities instead of inventing missing
-assumptions. Return JSON only.
+Put uncertainty in `ambiguities`; do not fabricate precision.

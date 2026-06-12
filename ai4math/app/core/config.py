@@ -21,6 +21,7 @@ SUPPORTED_LEAN_CHECKER_BACKENDS = {"subprocess", "worker"}
 SUPPORTED_RATE_LIMIT_BACKENDS = {"memory", "redis"}
 SUPPORTED_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 MAX_LLM_BAD_RESPONSE_RETRIES = 2
+MAX_LLM_PROVIDER_RETRIES = 2
 
 
 class ConfigurationError(RuntimeError):
@@ -38,6 +39,8 @@ class AppSettings:
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 60.0
     llm_bad_response_retries: int = 1
+    llm_provider_retries: int = 1
+    llm_retry_backoff_seconds: float = 0.1
     lean_project_dir: str | None = None
     lean_timeout_seconds: float = 30.0
     lean_checker_backend: str = "subprocess"
@@ -112,6 +115,19 @@ class AppSettings:
             raise ConfigurationError(
                 "AI4MATH_LLM_BAD_RESPONSE_RETRIES must be at most "
                 f"{MAX_LLM_BAD_RESPONSE_RETRIES}"
+            )
+        if self.llm_provider_retries < 0:
+            raise ConfigurationError(
+                "AI4MATH_LLM_PROVIDER_RETRIES must be at least 0"
+            )
+        if self.llm_provider_retries > MAX_LLM_PROVIDER_RETRIES:
+            raise ConfigurationError(
+                "AI4MATH_LLM_PROVIDER_RETRIES must be at most "
+                f"{MAX_LLM_PROVIDER_RETRIES}"
+            )
+        if self.llm_retry_backoff_seconds < 0:
+            raise ConfigurationError(
+                "AI4MATH_LLM_RETRY_BACKOFF_SECONDS must be at least 0"
             )
         if self.require_api_key and not normalized_keys:
             raise ConfigurationError(
@@ -231,6 +247,23 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
             "AI4MATH_LLM_BAD_RESPONSE_RETRIES must be at most "
             f"{MAX_LLM_BAD_RESPONSE_RETRIES}"
         )
+    llm_provider_retries = _int_env(
+        env_map,
+        "AI4MATH_LLM_PROVIDER_RETRIES",
+        default=1,
+        minimum=0,
+    )
+    if llm_provider_retries > MAX_LLM_PROVIDER_RETRIES:
+        raise ConfigurationError(
+            "AI4MATH_LLM_PROVIDER_RETRIES must be at most "
+            f"{MAX_LLM_PROVIDER_RETRIES}"
+        )
+    llm_retry_backoff_seconds = _float_env(
+        env_map,
+        "AI4MATH_LLM_RETRY_BACKOFF_SECONDS",
+        default=0.1,
+        minimum=0.0,
+    )
     lean_timeout_seconds = _float_env(
         env_map,
         "AI4MATH_LEAN_TIMEOUT_SECONDS",
@@ -407,6 +440,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         llm_temperature=llm_temperature,
         llm_timeout_seconds=llm_timeout_seconds,
         llm_bad_response_retries=llm_bad_response_retries,
+        llm_provider_retries=llm_provider_retries,
+        llm_retry_backoff_seconds=llm_retry_backoff_seconds,
         lean_project_dir=lean_project_dir,
         lean_timeout_seconds=lean_timeout_seconds,
         lean_checker_backend=lean_checker_backend,

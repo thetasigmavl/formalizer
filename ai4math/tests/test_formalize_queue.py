@@ -262,6 +262,72 @@ class DurableFormalizeQueueTests(unittest.TestCase):
 
             await queue.shutdown()
 
+    def test_submit_returns_quickly_with_running_and_queued_jobs(self) -> None:
+        asyncio.run(self._test_submit_returns_quickly_with_running_and_queued_jobs())
+
+    async def _test_submit_returns_quickly_with_running_and_queued_jobs(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+
+        class SlowPipeline(FormalizationPipeline):
+            def run_existing_task(self, task):  # type: ignore[no-untyped-def]
+                started.set()
+                release.wait(timeout=5)
+                task.set_status(TaskStatus.HUMAN_REVIEW)
+                self.persist_task(task)
+                return task
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, session_factory = self.make_repository(tmp_dir)
+            pipeline = SlowPipeline(
+                repository=repository,
+                llm_client=LLMClient(MockLLMProvider()),
+                lean_checker=passing_lean_checker,
+            )
+            queue = self.make_queue(
+                pipeline,
+                config=FormalizeQueueConfig(
+                    max_concurrent=2,
+                    queue_max_size=2,
+                    lease_seconds=30,
+                    poll_seconds=0.01,
+                ),
+            )
+
+            first = await queue.submit(
+                FormalizationInput(problem="The sum of odd numbers is n squared.")
+            )
+            for _index in range(200):
+                if started.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            self.assertTrue(started.is_set())
+
+            second = await queue.submit(
+                FormalizationInput(problem="For every natural number n, n = n.")
+            )
+            started_at = asyncio.get_running_loop().time()
+            third = await queue.submit(
+                FormalizationInput(problem="For every integer z, z = z.")
+            )
+            elapsed = asyncio.get_running_loop().time() - started_at
+
+            self.assertLess(elapsed, 0.5)
+            summary = repository.summarize_formalize_queue_jobs()
+            self.assertGreaterEqual(summary["running_count"], 1)
+            self.assertGreaterEqual(summary["queued_count"], 1)
+            self.assertTrue(first["task_id"])
+            self.assertTrue(second["task_id"])
+            self.assertTrue(third["task_id"])
+
+            release.set()
+            await queue.wait_until_idle()
+            with session_factory() as session:
+                jobs = session.query(FormalizeQueueJobModel).all()
+                self.assertTrue(all(job.state == "SUCCEEDED" for job in jobs))
+
+            await queue.shutdown()
+
     def test_worker_exception_marks_task_rejected_and_queue_job_failed(self) -> None:
         asyncio.run(self._test_worker_exception_marks_task_rejected_and_queue_job_failed())
 

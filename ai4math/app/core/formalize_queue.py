@@ -74,6 +74,7 @@ class FormalizeQueueService:
         self.pipeline = pipeline
         self.config = config or FormalizeQueueConfig()
         self._lock = asyncio.Lock()
+        self._submit_lock = asyncio.Lock()
         self._running_jobs = 0
         self._worker_tasks: set[asyncio.Task[None]] = set()
         self._worker_sequence = 0
@@ -97,22 +98,22 @@ class FormalizeQueueService:
         return self.config.max_concurrent + self.config.queue_max_size
 
     async def start(self) -> None:
+        open_jobs = self.pipeline.store.count_open_formalize_queue_jobs()
         async with self._lock:
             self._persistent_workers = True
             self._ensure_workers_locked()
-            if self.pipeline.store.count_open_formalize_queue_jobs() > 0:
+            if open_jobs > 0:
                 self._idle.clear()
                 self._wake_event.set()
 
     async def submit(self, request: FormalizationInput) -> dict[str, Any]:
-        async with self._lock:
-            if (
-                self.pipeline.store.count_open_formalize_queue_jobs()
-                >= self.open_job_capacity
-            ):
+        async with self._submit_lock:
+            open_jobs = self.pipeline.store.count_open_formalize_queue_jobs()
+            if open_jobs >= self.open_job_capacity:
                 raise FormalizeQueueFullError("Formalization queue is full")
             task = self.pipeline.create_task(request, status=TaskStatus.PENDING)
             self.pipeline.store.enqueue_formalize_task(task.task_id)
+        async with self._lock:
             self._idle.clear()
             self._ensure_workers_locked()
             self._wake_event.set()
@@ -120,8 +121,8 @@ class FormalizeQueueService:
 
     async def wait_until_idle(self) -> None:
         while True:
+            open_jobs = self.pipeline.store.count_open_formalize_queue_jobs()
             async with self._lock:
-                open_jobs = self.pipeline.store.count_open_formalize_queue_jobs()
                 if open_jobs == 0 and self._running_jobs == 0:
                     self._idle.set()
                     return
@@ -192,7 +193,8 @@ class FormalizeQueueService:
                     if self._stopping:
                         return
 
-                job = self.pipeline.store.claim_next_formalize_queue_job(
+                job = await self._run_lifecycle_in_executor(
+                    self.pipeline.store.claim_next_formalize_queue_job,
                     worker_id,
                     self.config.lease_seconds,
                 )
@@ -416,19 +418,20 @@ class FormalizeQueueService:
             pass
 
     async def _mark_idle_if_drained(self) -> None:
+        open_jobs = self.pipeline.store.count_open_formalize_queue_jobs()
         async with self._lock:
-            open_jobs = self.pipeline.store.count_open_formalize_queue_jobs()
             if open_jobs == 0 and self._running_jobs == 0:
                 self._idle.set()
             else:
                 self._idle.clear()
 
     async def _should_exit_when_idle(self) -> bool:
+        open_jobs = self.pipeline.store.count_open_formalize_queue_jobs()
         async with self._lock:
             if self._persistent_workers:
                 return False
             return (
-                self.pipeline.store.count_open_formalize_queue_jobs() == 0
+                open_jobs == 0
                 and self._running_jobs == 0
             )
 

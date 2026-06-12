@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import time
 import uuid
+import copy
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import datetime
+from hashlib import sha256
 from threading import Lock
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from app.core.config import AppSettings, load_settings
 from app.core.llm_factory import create_llm_client
@@ -18,10 +20,15 @@ from app.db.repositories import (
     InMemoryFormalizationRepository,
     create_default_repository,
 )
-from app.lean.checker import LeanCheckResult, LeanChecker, check_lean_candidate
+from app.lean.checker import LeanCheckResult, LeanChecker
 from app.lean.imports import apply_suggested_imports
 from app.lean.parser import LeanCheckStatus
-from app.llm.client import LLMClient, LLMProviderCallError, LLMResponseError
+from app.llm.client import (
+    LLMCallResult,
+    LLMClient,
+    LLMProviderCallError,
+    LLMResponseError,
+)
 from app.llm.errors import ProviderErrorInfo
 from app.llm.schemas import (
     CanonicalizerRequest,
@@ -29,6 +36,7 @@ from app.llm.schemas import (
     LLMCallRecord,
     LeanCandidateDraft,
     NormalizerRequest,
+    to_jsonable,
 )
 from app.retrieval import RetrievalRequest, RetrievalService, RetrievalServiceSettings
 from app.validation import SemanticValidationInput, SemanticValidator
@@ -482,8 +490,8 @@ class TimingTrace:
         self._open_stage: TimingStage | None = None
         self._stages: list[JsonDict] = []
 
-    def stage(self, name: str) -> "TimingStage":
-        return TimingStage(self, name)
+    def stage(self, name: str, metadata: Mapping[str, Any] | None = None) -> "TimingStage":
+        return TimingStage(self, name, metadata=metadata)
 
     def finish(self) -> None:
         if self._open_stage is not None:
@@ -500,19 +508,34 @@ class TimingTrace:
             "stages": [dict(stage) for stage in self._stages],
         }
 
-    def _append_stage(self, name: str, started_at: float, ended_at: float) -> None:
-        self._stages.append(
-            {
-                "name": name,
-                "duration_ms": _duration_ms(started_at, ended_at),
-            }
-        )
+    def _append_stage(
+        self,
+        name: str,
+        started_at: float,
+        ended_at: float,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        stage = {
+            "name": name,
+            "duration_ms": _duration_ms(started_at, ended_at),
+        }
+        safe_metadata = _safe_timing_metadata(metadata)
+        if safe_metadata:
+            stage.update(safe_metadata)
+        self._stages.append(stage)
 
 
 class TimingStage(AbstractContextManager["TimingStage"]):
-    def __init__(self, trace: TimingTrace, name: str) -> None:
+    def __init__(
+        self,
+        trace: TimingTrace,
+        name: str,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
         self._trace = trace
         self._name = name
+        self.metadata: JsonDict = dict(metadata or {})
         self._started_at: float | None = None
         self._stopped = False
 
@@ -529,7 +552,12 @@ class TimingStage(AbstractContextManager["TimingStage"]):
         if self._started_at is None:
             raise RuntimeError("Timing stage was stopped before it started")
         ended_at = self._trace._clock()
-        self._trace._append_stage(self._name, self._started_at, ended_at)
+        self._trace._append_stage(
+            self._name,
+            self._started_at,
+            ended_at,
+            metadata=self.metadata,
+        )
         self._stopped = True
         if self._trace._open_stage is self:
             self._trace._open_stage = None
@@ -775,45 +803,25 @@ class FormalizationPipeline:
             lean_timeout_seconds = resolved_settings.lean_timeout_seconds
             lean_project_dir = resolved_settings.lean_project_dir
             lean_checker_backend = resolved_settings.lean_checker_backend
-            if lean_checker_backend == "worker":
-                checker = LeanChecker(
-                    project_dir=lean_project_dir,
-                    timeout_seconds=lean_timeout_seconds,
-                    backend_name=lean_checker_backend,
-                    worker_command=resolved_settings.lean_worker_command,
-                    worker_startup_timeout_seconds=(
-                        resolved_settings.lean_worker_startup_timeout_seconds
-                    ),
-                    worker_max_checks=resolved_settings.lean_worker_max_checks,
-                    import_strategy=resolved_settings.lean_import_strategy,
-                    fast_path_enabled=(
-                        resolved_settings.lean_checker_fast_path_enabled
-                    ),
-                    fast_path_fallback_enabled=(
-                        resolved_settings.lean_checker_fast_path_fallback_enabled
-                    ),
-                )
-                self.lean_checker = checker.check
-                self._close_callbacks.append(checker.close)
-            else:
-                self.lean_checker = lambda lean_code: check_lean_candidate(
-                    lean_code,
-                    project_dir=lean_project_dir,
-                    timeout_seconds=lean_timeout_seconds,
-                    backend_name=lean_checker_backend,
-                    worker_command=resolved_settings.lean_worker_command,
-                    worker_startup_timeout_seconds=(
-                        resolved_settings.lean_worker_startup_timeout_seconds
-                    ),
-                    worker_max_checks=resolved_settings.lean_worker_max_checks,
-                    import_strategy=resolved_settings.lean_import_strategy,
-                    fast_path_enabled=(
-                        resolved_settings.lean_checker_fast_path_enabled
-                    ),
-                    fast_path_fallback_enabled=(
-                        resolved_settings.lean_checker_fast_path_fallback_enabled
-                    ),
-                )
+            checker = LeanChecker(
+                project_dir=lean_project_dir,
+                timeout_seconds=lean_timeout_seconds,
+                backend_name=lean_checker_backend,
+                worker_command=resolved_settings.lean_worker_command,
+                worker_startup_timeout_seconds=(
+                    resolved_settings.lean_worker_startup_timeout_seconds
+                ),
+                worker_max_checks=resolved_settings.lean_worker_max_checks,
+                import_strategy=resolved_settings.lean_import_strategy,
+                fast_path_enabled=(
+                    resolved_settings.lean_checker_fast_path_enabled
+                ),
+                fast_path_fallback_enabled=(
+                    resolved_settings.lean_checker_fast_path_fallback_enabled
+                ),
+            )
+            self.lean_checker = checker.check
+            self._close_callbacks.append(checker.close)
         else:
             self.lean_checker = lean_checker
         self.settings = resolved_settings or AppSettings()
@@ -865,15 +873,27 @@ class FormalizationPipeline:
         )
         timing = TimingTrace()
         task.timings = timing.snapshot()
+        run_cache: JsonDict = {
+            "llm": {},
+            "lean": {},
+            "validation": {},
+        }
+        current_llm_stage: str | None = None
 
         try:
-            with timing.stage("canonicalize"):
-                canonicalized = self.llm_client.canonicalize(
-                    CanonicalizerRequest(
-                        problem=request.problem,
-                        language_hint=request.language_hint,
-                    )
+            current_llm_stage = "canonicalize"
+            with timing.stage("canonicalize") as stage:
+                canonicalizer_request = CanonicalizerRequest(
+                    problem=request.problem,
+                    language_hint=request.language_hint,
                 )
+                canonicalized, cache_hit = self._cached_llm_call(
+                    run_cache,
+                    "canonicalizer",
+                    lambda: self.llm_client.canonicalize(canonicalizer_request),
+                    canonicalizer_request,
+                )
+                stage.metadata.update(_llm_stage_metadata(canonicalized.record, cache_hit))
             task.canonical_english = canonicalized.data.canonical_english
             task.llm_calls.append(_record_to_dict(canonicalized.record))
             task.set_status(TaskStatus.CANONICALIZED)
@@ -881,13 +901,19 @@ class FormalizationPipeline:
             self._persist_task(task)
             _log_pipeline_stage(task, "canonicalize", task.timings)
 
-            with timing.stage("normalize"):
-                normalized = self.llm_client.normalize(
-                    NormalizerRequest(
-                        canonical_english=task.canonical_english,
-                        domain_hint=request.domain_hint,
-                    )
+            current_llm_stage = "normalize"
+            with timing.stage("normalize") as stage:
+                normalizer_request = NormalizerRequest(
+                    canonical_english=task.canonical_english,
+                    domain_hint=request.domain_hint,
                 )
+                normalized, cache_hit = self._cached_llm_call(
+                    run_cache,
+                    "normalizer",
+                    lambda: self.llm_client.normalize(normalizer_request),
+                    normalizer_request,
+                )
+                stage.metadata.update(_llm_stage_metadata(normalized.record, cache_hit))
             task.normalized_intent = normalized.data.to_dict()
             task.llm_calls.append(_record_to_dict(normalized.record))
             task.set_status(TaskStatus.NORMALIZED)
@@ -902,17 +928,23 @@ class FormalizationPipeline:
             self._persist_task(task)
             _log_pipeline_stage(task, "retrieval", task.timings)
 
-            with timing.stage("formalize"):
-                formalized = self.llm_client.formalize(
-                    FormalizerRequest(
-                        original_problem=request.problem,
-                        canonical_english=task.canonical_english,
-                        normalized_intent=normalized.data,
-                        retrieved_candidates=_compress_retrieved_candidates(
-                            task.retrieved_candidates
-                        ),
+            current_llm_stage = "formalize"
+            with timing.stage("formalize") as stage:
+                formalizer_request = FormalizerRequest(
+                    original_problem=request.problem,
+                    canonical_english=task.canonical_english,
+                    normalized_intent=normalized.data,
+                    retrieved_candidates=_compress_retrieved_candidates(
+                        task.retrieved_candidates
                     ),
                 )
+                formalized, cache_hit = self._cached_llm_call(
+                    run_cache,
+                    "formalizer",
+                    lambda: self.llm_client.formalize(formalizer_request),
+                    formalizer_request,
+                )
+                stage.metadata.update(_llm_stage_metadata(formalized.record, cache_hit))
             task.llm_calls.append(_record_to_dict(formalized.record))
             formalizer_provenance = _candidate_provenance(formalized.record)
             task.candidates = [
@@ -932,6 +964,7 @@ class FormalizationPipeline:
             task.timings = timing.snapshot()
             self._persist_task(task)
             _log_pipeline_stage(task, "formalize", task.timings)
+            current_llm_stage = None
         except LLMProviderCallError as exc:
             error_info = getattr(exc, "error_info", None)
             provider_error_info = (
@@ -955,6 +988,11 @@ class FormalizationPipeline:
             task.set_status(TaskStatus.REJECTED)
             timing.finish()
             task.timings = timing.snapshot()
+            _annotate_timing_stage(
+                task.timings,
+                current_llm_stage,
+                _provider_error_stage_metadata(provider_error_info),
+            )
             task.add_missing_timing_stages()
             self._persist_task(task)
             _log_pipeline_error(
@@ -996,6 +1034,11 @@ class FormalizationPipeline:
             task.set_status(TaskStatus.REJECTED)
             timing.finish()
             task.timings = timing.snapshot()
+            _annotate_timing_stage(
+                task.timings,
+                current_llm_stage,
+                _provider_error_stage_metadata(provider_error_info),
+            )
             task.add_missing_timing_stages()
             self._persist_task(task)
             _log_pipeline_error(
@@ -1015,8 +1058,14 @@ class FormalizationPipeline:
             )
             return task
 
-        with timing.stage("lean_check"):
-            self.check_lean_candidates(task, persist=False)
+        with timing.stage("lean_check") as stage:
+            stage.metadata.update(
+                self.check_lean_candidates(
+                    task,
+                    persist=False,
+                    run_cache=run_cache,
+                )
+            )
         task.timings = timing.snapshot()
         self._persist_task(task)
         _log_pipeline_stage(
@@ -1026,8 +1075,14 @@ class FormalizationPipeline:
             status="failed" if _any_lean_failed(task.candidates) else task.status.value,
         )
 
-        with timing.stage("validation"):
-            self.validate_candidates(task, persist=False)
+        with timing.stage("validation") as stage:
+            stage.metadata.update(
+                self.validate_candidates(
+                    task,
+                    persist=False,
+                    run_cache=run_cache,
+                )
+            )
         task.timings = timing.snapshot()
         self._persist_task(task)
         _log_pipeline_stage(task, "validation", task.timings)
@@ -1126,11 +1181,30 @@ class FormalizationPipeline:
         if persist:
             self._persist_task(task)
 
-    def check_lean_candidates(self, task: FormalizationTask, *, persist: bool = True) -> None:
+    def check_lean_candidates(
+        self,
+        task: FormalizationTask,
+        *,
+        persist: bool = True,
+        run_cache: JsonDict | None = None,
+    ) -> JsonDict:
+        cache: JsonDict = (
+            run_cache.setdefault("lean", {}) if run_cache is not None else {}
+        )
+        attempt_count = 0
+        cache_hit_count = 0
         for candidate in task.candidates:
             try:
-                result = self.lean_checker(candidate.lean_code)
-                candidate.lean_check_result = _lean_result_to_dict(result)
+                cache_key = _content_cache_key("lean", candidate.lean_code)
+                cached_result = cache.get(cache_key)
+                if isinstance(cached_result, Mapping):
+                    cache_hit_count += 1
+                    candidate.lean_check_result = dict(cached_result)
+                else:
+                    attempt_count += 1
+                    result = self.lean_checker(candidate.lean_code)
+                    candidate.lean_check_result = _lean_result_to_dict(result)
+                    cache[cache_key] = dict(candidate.lean_check_result)
             except Exception as exc:
                 candidate.lean_check_result = _exception_lean_result(exc)
                 _log_pipeline_error(
@@ -1162,25 +1236,63 @@ class FormalizationPipeline:
         task.set_status(TaskStatus.LEAN_CHECKED)
         if persist:
             self._persist_task(task)
+        return {
+            "attempt_count": attempt_count,
+            "cache_hit_count": cache_hit_count,
+            "candidate_count": len(task.candidates),
+            "failed_count": sum(
+                1 for candidate in task.candidates if not candidate.passed_lean
+            ),
+        }
 
-    def validate_candidates(self, task: FormalizationTask, *, persist: bool = True) -> None:
+    def validate_candidates(
+        self,
+        task: FormalizationTask,
+        *,
+        persist: bool = True,
+        run_cache: JsonDict | None = None,
+    ) -> JsonDict:
+        cache: JsonDict = (
+            run_cache.setdefault("validation", {}) if run_cache is not None else {}
+        )
+        llm_cache: JsonDict | None = (
+            run_cache.setdefault("llm", {}) if run_cache is not None else None
+        )
+        attempt_count = 0
+        cache_hit_count = 0
+        provider_error_count = 0
         for candidate in task.candidates:
             try:
-                validation = self.validator.validate(
-                    SemanticValidationInput(
-                        candidate_id=candidate.candidate_id,
-                        original_problem=task.original_problem,
-                        canonical_english=task.canonical_english or "",
-                        normalized_intent=task.normalized_intent or {},
-                        lean_code=candidate.lean_code,
-                        lean_check_result=candidate.lean_check_result,
-                        candidate_possible_issues=candidate.possible_issues,
-                    )
+                validation_input = SemanticValidationInput(
+                    candidate_id=candidate.candidate_id,
+                    original_problem=task.original_problem,
+                    canonical_english=task.canonical_english or "",
+                    normalized_intent=task.normalized_intent or {},
+                    lean_code=candidate.lean_code,
+                    lean_check_result=candidate.lean_check_result,
+                    candidate_possible_issues=candidate.possible_issues,
                 )
-                validation_run = validation.to_validation_run()
+                cache_key = _validation_cache_key(validation_input)
+                cached_validation = cache.get(cache_key)
+                if isinstance(cached_validation, Mapping):
+                    cache_hit_count += 1
+                    validation_run = _validation_run_for_candidate(
+                        cached_validation,
+                        candidate.candidate_id,
+                    )
+                else:
+                    attempt_count += 1
+                    validation = self.validator.validate(
+                        validation_input,
+                        llm_cache=llm_cache,
+                    )
+                    validation_run = validation.to_validation_run()
+                    cache[cache_key] = _validation_run_for_cache(validation_run)
             except Exception as exc:
                 validation_run = _exception_validation_run(candidate, exc)
                 validation_error_info = _validation_provider_error_info(exc)
+                if validation_error_info is not None:
+                    provider_error_count += 1
                 validation_error_type = (
                     "provider_validation_error"
                     if validation_error_info is not None
@@ -1191,15 +1303,15 @@ class FormalizationPipeline:
                     message=(
                         "Semantic validation provider failed"
                         if validation_error_info is not None
-                        else "Semantic validation failed unexpectedly"
+                    else "Semantic validation failed unexpectedly"
                     ),
                     details={
                         "candidate_id": candidate.candidate_id,
-                        "error": str(exc),
+                        "error_class": type(exc).__name__,
                         **(
                             {"provider_error": validation_error_info.to_dict()}
                             if validation_error_info is not None
-                            else {}
+                            else {"error": str(exc)}
                         ),
                     },
                     retryable=(
@@ -1236,6 +1348,12 @@ class FormalizationPipeline:
         task.set_status(TaskStatus.VALIDATED)
         if persist:
             self._persist_task(task)
+        return {
+            "attempt_count": attempt_count,
+            "cache_hit_count": cache_hit_count,
+            "candidate_count": len(task.candidates),
+            "provider_error_count": provider_error_count,
+        }
 
     def rank_candidates(self, task: FormalizationTask, *, persist: bool = True) -> None:
         reviewable = [
@@ -1307,6 +1425,22 @@ class FormalizationPipeline:
                 "timings": task.timings,
             },
         )
+
+    def _cached_llm_call(
+        self,
+        run_cache: JsonDict,
+        prompt_name: str,
+        call: Callable[[], LLMCallResult[Any]],
+        request: Any,
+    ) -> tuple[LLMCallResult[Any], bool]:
+        cache = run_cache.setdefault("llm", {})
+        cache_key = _llm_cache_key(prompt_name, request)
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached, True
+        result = call()
+        cache[cache_key] = result
+        return result, False
 
 
 def _log_pipeline_stage(
@@ -1382,7 +1516,7 @@ def _retrieval_service_settings(settings: AppSettings | None = None) -> Retrieva
 
 
 def _record_to_dict(record: LLMCallRecord) -> JsonDict:
-    return record.to_dict()
+    return _safe_llm_record(record)
 
 
 def _duration_ms(started_at: float, ended_at: float) -> float:
@@ -1411,6 +1545,12 @@ def _coerce_timings(value: Any) -> JsonDict:
             "name": name,
             "duration_ms": round(max(0.0, duration or 0.0), 3),
         }
+        extra_metadata = {
+            key: value
+            for key, value in stage.items()
+            if key not in {"name", "duration_ms", "skipped"}
+        }
+        stage_record.update(_safe_timing_metadata(extra_metadata))
         if stage.get("skipped") is True:
             stage_record["skipped"] = True
         stages.append(stage_record)
@@ -1446,6 +1586,262 @@ def _compress_retrieved_candidates(candidates: list[Mapping[str, Any]]) -> list[
     return compressed
 
 
+def _llm_cache_key(prompt_name: str, request: Any) -> str:
+    return _json_cache_key(
+        "llm",
+        {
+            "prompt_name": prompt_name,
+            "request": to_jsonable(request),
+        },
+    )
+
+
+def _validation_cache_key(request: SemanticValidationInput) -> str:
+    return _json_cache_key(
+        "validation",
+        {
+            "original_problem": request.original_problem,
+            "canonical_english": request.canonical_english,
+            "normalized_intent": to_jsonable(request.normalized_intent),
+            "lean_code": request.lean_code,
+            "lean_check_result": dict(request.lean_check_result or {}),
+            "candidate_possible_issues": list(request.candidate_possible_issues),
+        },
+    )
+
+
+def _content_cache_key(namespace: str, content: str) -> str:
+    return _json_cache_key(namespace, {"content": content})
+
+
+def _json_cache_key(namespace: str, payload: Mapping[str, Any]) -> str:
+    encoded = json_dumps_for_hash(payload).encode("utf-8")
+    return f"{namespace}:{sha256(encoded).hexdigest()}"
+
+
+def json_dumps_for_hash(value: Any) -> str:
+    import json
+
+    return json.dumps(
+        to_jsonable(value),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+
+
+def _validation_run_for_cache(validation_run: Mapping[str, Any]) -> JsonDict:
+    cached = dict(validation_run)
+    cached.pop("candidate_id", None)
+    cached.pop("validation_run_id", None)
+    cached["cache_hit"] = False
+    return cached
+
+
+def _validation_run_for_candidate(
+    cached_validation: Mapping[str, Any],
+    candidate_id: str,
+) -> JsonDict:
+    validation_run = copy.deepcopy(dict(cached_validation))
+    validation_run["candidate_id"] = candidate_id
+    validation_run["cache_hit"] = True
+    report = validation_run.get("report")
+    if isinstance(report, dict):
+        for section_name in ("roundtrip", "critic"):
+            section = report.get(section_name)
+            if not isinstance(section, dict):
+                continue
+            llm_call = section.get("llm_call")
+            if not isinstance(llm_call, dict):
+                continue
+            llm_call["cache_hit"] = True
+            llm_call["attempt_count"] = 0
+            llm_call["retry_count"] = 0
+            llm_call["duration_ms"] = 0.0
+    return validation_run
+
+
+def _safe_llm_record(
+    record: LLMCallRecord,
+    *,
+    cache_hit: bool = False,
+) -> JsonDict:
+    return {
+        "provider": record.provider,
+        "model": record.model,
+        "prompt_name": record.prompt_name,
+        "prompt_version": record.prompt_version,
+        "prompt_hash": record.prompt_hash,
+        "temperature": record.temperature,
+        "max_tokens": record.max_tokens,
+        "attempt_count": 0 if cache_hit else record.attempt_count,
+        "provider_attempt_count": record.attempt_count,
+        "retry_count": 0 if cache_hit else record.retry_count,
+        "provider_retry_count": _provider_retry_count(record.retry_events),
+        "bad_response_retry_count": _bad_response_retry_count(record.retry_events),
+        "retry_after_seconds": _retry_after_seconds(record.retry_events),
+        "retry_events": [_safe_retry_event(event) for event in record.retry_events],
+        "duration_ms": 0.0 if cache_hit else record.duration_ms,
+        "provider_duration_ms": record.duration_ms,
+        "cache_hit": cache_hit,
+    }
+
+
+def _llm_stage_metadata(record: LLMCallRecord, cache_hit: bool) -> JsonDict:
+    safe_record = _safe_llm_record(record, cache_hit=cache_hit)
+    return {
+        "provider": safe_record["provider"],
+        "model": safe_record["model"],
+        "prompt_name": safe_record["prompt_name"],
+        "prompt_version": safe_record["prompt_version"],
+        "prompt_hash": safe_record["prompt_hash"],
+        "attempt_count": safe_record["attempt_count"],
+        "retry_count": safe_record["retry_count"],
+        "provider_retry_count": safe_record["provider_retry_count"],
+        "bad_response_retry_count": safe_record["bad_response_retry_count"],
+        "retry_after_seconds": safe_record["retry_after_seconds"],
+        "cache_hit": cache_hit,
+    }
+
+
+def _provider_error_stage_metadata(error_info: ProviderErrorInfo | None) -> JsonDict:
+    if error_info is None:
+        return {
+            "provider_error": True,
+            "error_type": "provider_unknown_error",
+            "attempt_count": None,
+            "retry_count": None,
+        }
+    details = dict(error_info.details)
+    return {
+        "provider_error": True,
+        "error_type": error_info.error_type,
+        "retryable": error_info.retryable,
+        "provider_status_code": error_info.status_code,
+        "attempt_count": details.get("llm_attempt_count"),
+        "retry_count": (
+            int(details.get("llm_bad_response_retry_count") or 0)
+            + int(details.get("llm_provider_retry_count") or 0)
+        ),
+        "provider_retry_count": details.get("llm_provider_retry_count"),
+        "bad_response_retry_count": details.get("llm_bad_response_retry_count"),
+        "retry_after_seconds": _retry_after_seconds(
+            details.get("llm_retry_events") or []
+        ),
+    }
+
+
+def _annotate_timing_stage(
+    timings: JsonDict,
+    stage_name: str | None,
+    metadata: Mapping[str, Any],
+) -> None:
+    if not stage_name:
+        return
+    stages = timings.get("stages")
+    if not isinstance(stages, list):
+        return
+    for stage in reversed(stages):
+        if isinstance(stage, dict) and stage.get("name") == stage_name:
+            stage.update(_safe_timing_metadata(metadata))
+            return
+
+
+def _safe_retry_event(event: Mapping[str, Any]) -> JsonDict:
+    return {
+        "attempt": event.get("attempt"),
+        "error_type": event.get("error_type"),
+        "retry_after_seconds": event.get("retry_after_seconds"),
+        "duration_ms": event.get("duration_ms"),
+    }
+
+
+def _provider_retry_count(events: Sequence[Mapping[str, Any]]) -> int:
+    return sum(
+        1
+        for event in events
+        if event.get("error_type") != "provider_bad_response"
+    )
+
+
+def _bad_response_retry_count(events: Sequence[Mapping[str, Any]]) -> int:
+    return sum(
+        1
+        for event in events
+        if event.get("error_type") == "provider_bad_response"
+    )
+
+
+def _retry_after_seconds(events: Sequence[Mapping[str, Any]]) -> list[float]:
+    values: list[float] = []
+    for event in events:
+        value = event.get("retry_after_seconds")
+        if isinstance(value, (int, float)):
+            values.append(round(float(value), 3))
+    return values
+
+
+def _safe_timing_metadata(metadata: Mapping[str, Any] | None) -> JsonDict:
+    if not isinstance(metadata, Mapping):
+        return {}
+    safe: JsonDict = {}
+    for key, value in metadata.items():
+        key_text = str(key)
+        if _metadata_key_is_sensitive(key_text):
+            continue
+        coerced = _coerce_safe_metadata_value(value)
+        if coerced is not None:
+            safe[key_text] = coerced
+    return safe
+
+
+def _coerce_safe_metadata_value(value: Any) -> Any:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return round(float(value), 3) if isinstance(value, float) else value
+    if isinstance(value, str):
+        if len(value) > 160:
+            return None
+        return value
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        result: list[Any] = []
+        for item in list(value)[:8]:
+            coerced = _coerce_safe_metadata_value(item)
+            if coerced is not None:
+                result.append(coerced)
+        return result
+    return None
+
+
+def _metadata_key_is_sensitive(key: str) -> bool:
+    lowered = key.lower()
+    if lowered in {
+        "prompt_name",
+        "prompt_version",
+        "prompt_hash",
+        "provider",
+        "model",
+    }:
+        return False
+    if lowered in {"prompt", "prompt_text", "problem", "original_problem"}:
+        return True
+    return any(
+        token in lowered
+        for token in (
+            "api_key",
+            "authorization",
+            "cookie",
+            "lean_code",
+            "parsed_response",
+            "raw",
+            "secret",
+            "token",
+        )
+    )
+
+
 def _candidate_provenance(record: LLMCallRecord) -> JsonDict:
     return {
         "generated_by": record.provider,
@@ -1470,6 +1866,8 @@ def _provider_failure_message(error_info: ProviderErrorInfo | None) -> str:
         return "LLM provider network request failed"
     if error_info.error_type == "provider_bad_response":
         return "LLM provider returned an invalid response"
+    if error_info.error_type == "provider_retryable_status_error":
+        return "LLM provider returned a retryable upstream error"
     return "LLM provider request failed"
 
 
@@ -1508,7 +1906,12 @@ def _exception_validation_run(candidate: CandidateResult, exc: Exception) -> Jso
         "report": {
             "phase": "semantic_validation",
             "error_type": error_type,
-            "error": str(exc),
+            "error": (
+                "Semantic validation provider failed"
+                if validation_error_info is not None
+                else str(exc)
+            ),
+            "error_class": type(exc).__name__,
             "lean_check_result": dict(candidate.lean_check_result or {}),
             **(
                 {"provider_error": provider_details}
@@ -1582,6 +1985,7 @@ def _exception_lean_result(exc: Exception) -> JsonDict:
         "import_minimized": False,
         "inferred_imports": [],
         "import_inference_reason": None,
+        "cache_hit": False,
     }
 
 

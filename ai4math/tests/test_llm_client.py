@@ -5,7 +5,11 @@ import unittest
 from unittest.mock import patch
 
 from app.llm.client import LLMClient, LLMProviderCallError, MalformedLLMResponseError
-from app.llm.errors import PROVIDER_BAD_RESPONSE, PROVIDER_UNKNOWN_ERROR
+from app.llm.errors import (
+    PROVIDER_BAD_RESPONSE,
+    PROVIDER_RETRYABLE_STATUS_ERROR,
+    PROVIDER_UNKNOWN_ERROR,
+)
 from app.llm.mock_provider import MockLLMProvider
 from app.llm.prompts import load_prompt
 from app.llm.schemas import (
@@ -93,37 +97,62 @@ class LLMClientTests(unittest.TestCase):
 
     def test_formalizer_prompt_guides_parser_stable_finset_sum_syntax(self) -> None:
         prompt = load_prompt("formalizer")
+        normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v5")
+        self.assertEqual(prompt.version, "v6")
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
-        self.assertIn("prefer `Nat`", prompt.text)
+        self.assertIn("Prefer `Nat`", prompt.text)
         self.assertIn("Unicode alias `ℕ`", prompt.text)
         self.assertIn("Prefer a safe narrower import", prompt.text)
-        self.assertIn("Use import Mathlib when a safe narrower import is not known", prompt.text)
+        self.assertIn("Use import Mathlib when a safe", prompt.text)
         self.assertIn("Mathlib.Algebra.BigOperators.Ring.Finset", prompt.text)
         self.assertIn("Mathlib.Data.Finset.Range", prompt.text)
         self.assertIn("Mathlib.Data.Nat.Basic", prompt.text)
+        self.assertIn("Mathlib.Algebra.Ring.Basic", prompt.text)
+        self.assertIn("Mathlib.Order.Basic", prompt.text)
         self.assertIn("Imports are suggestions for the checker", prompt.text)
-        self.assertIn("Import strategy is not part of the theorem semantics", prompt.text)
+        self.assertIn(
+            "Import strategy is not part of the theorem semantics",
+            normalized_text,
+        )
         self.assertIn("Do not generate a proof", prompt.text)
         self.assertIn("The theorem body must be by sorry", prompt.text)
-        self.assertIn("theorem sum_first_n_odd_numbers (n : Nat)", prompt.text)
-        self.assertIn(
-            "(Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by",
-            prompt.text,
-        )
+        self.assertIn('"lean_code"', prompt.text)
+        self.assertNotIn("theorem sum_first_n_odd_numbers (n : Nat)", prompt.text)
 
     def test_semantic_prompts_do_not_require_exact_import_mathlib(self) -> None:
         critic_prompt = load_prompt("critic")
         backtranslator_prompt = load_prompt("backtranslator")
 
-        self.assertEqual(critic_prompt.version, "v2")
-        self.assertEqual(backtranslator_prompt.version, "v2")
+        self.assertEqual(critic_prompt.version, "v3")
+        self.assertEqual(backtranslator_prompt.version, "v3")
         self.assertNotIn("It must use import Mathlib", critic_prompt.text)
         self.assertNotIn("It should use import Mathlib", backtranslator_prompt.text)
-        self.assertIn("import strategy is not a semantic difference", critic_prompt.text)
-        self.assertIn("imports are metadata", backtranslator_prompt.text)
+        self.assertIn(
+            "import strategy is not a semantic difference",
+            " ".join(critic_prompt.text.split()),
+        )
+        self.assertIn(
+            "imports vs import Mathlib are metadata",
+            " ".join(backtranslator_prompt.text.split()),
+        )
+
+    def test_compacted_prompts_keep_required_schema_and_safety_constraints(self) -> None:
+        canonicalizer = load_prompt("canonicalizer")
+        normalizer = load_prompt("normalizer")
+        repair = load_prompt("repair")
+
+        self.assertEqual(canonicalizer.version, "v3")
+        self.assertEqual(normalizer.version, "v3")
+        self.assertEqual(repair.version, "v3")
+        for prompt in (canonicalizer, normalizer):
+            self.assertIn("Return JSON only", prompt.text)
+            self.assertIn('"confidence"', prompt.text)
+            self.assertIn("do not", prompt.text.lower())
+        self.assertIn("The theorem body must be by sorry", repair.text)
+        self.assertIn("Do not add assumptions", repair.text)
+        self.assertIn('"candidates"', repair.text)
 
     def test_formalizer_candidate_imports_are_backward_compatible(self) -> None:
         lean_code = (
@@ -261,13 +290,58 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(info.details["llm_bad_response_retries_configured"], 1)
         self.assertEqual(info.details["llm_attempt_count"], 2)
 
+    def test_retryable_provider_error_retries_once_and_stops(self) -> None:
+        class BadGatewayError(Exception):
+            status_code = 502
+            code = "bad_gateway"
+            body = {"error": {"message": "Bad gateway: origin error", "code": code}}
+
+        class FailingProvider:
+            provider_name = "openai"
+            model_name = "test-model"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def complete(
+                self,
+                *,
+                prompt_name: str,
+                prompt: str,
+                temperature: float,
+                max_tokens: int,
+            ) -> str:
+                self.calls += 1
+                raise BadGatewayError("Bad gateway: origin error")
+
+        provider = FailingProvider()
+        client = LLMClient(
+            provider,
+            bad_response_retries=0,
+            provider_retries=1,
+            retry_backoff_seconds=0.0,
+        )
+
+        with self.assertRaises(LLMProviderCallError) as context:
+            client.canonicalize(CanonicalizerRequest(problem="n = n."))
+
+        self.assertEqual(provider.calls, 2)
+        info = context.exception.error_info
+        self.assertEqual(info.error_type, PROVIDER_RETRYABLE_STATUS_ERROR)
+        self.assertTrue(info.retryable)
+        self.assertEqual(info.status_code, 502)
+        self.assertEqual(info.details["llm_provider_retry_count"], 1)
+        self.assertEqual(info.details["llm_provider_retries_configured"], 1)
+        self.assertEqual(info.details["llm_bad_response_retry_count"], 0)
+        self.assertEqual(info.details["llm_attempt_count"], 2)
+
     def test_prompt_hash_and_version_are_recorded(self) -> None:
         provider = MockLLMProvider()
         client = LLMClient(provider)
 
         result = client.canonicalize(CanonicalizerRequest(problem="A theorem."))
 
-        self.assertEqual(result.record.prompt_version, "v2")
+        self.assertEqual(result.record.prompt_version, "v3")
         self.assertEqual(len(result.record.prompt_hash), 64)
         self.assertEqual(result.record.parsed_response["language"], "zh")
         self.assertTrue(result.record.raw_response.startswith("{"))

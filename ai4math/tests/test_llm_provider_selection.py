@@ -267,47 +267,55 @@ class LLMProviderSelectionTests(unittest.TestCase):
     def test_default_pipeline_passes_configured_lean_settings_to_checker(self) -> None:
         calls: list[dict[str, object]] = []
 
-        def fake_check_lean_candidate(
-            lean_code: str,
-            *,
-            project_dir: str | None,
-            timeout_seconds: float,
-            backend_name: str,
-            worker_command: str | None,
-            worker_startup_timeout_seconds: float,
-            worker_max_checks: int,
-            import_strategy: str,
-            fast_path_enabled: bool,
-            fast_path_fallback_enabled: bool,
-        ) -> dict[str, object]:
-            calls.append(
-                {
-                    "project_dir": project_dir,
-                    "timeout_seconds": timeout_seconds,
-                    "backend_name": backend_name,
-                    "worker_command": worker_command,
-                    "worker_startup_timeout_seconds": worker_startup_timeout_seconds,
-                    "worker_max_checks": worker_max_checks,
-                    "import_strategy": import_strategy,
-                    "fast_path_enabled": fast_path_enabled,
-                    "fast_path_fallback_enabled": fast_path_fallback_enabled,
+        class FakeConfiguredLeanChecker:
+            def __init__(
+                self,
+                *,
+                project_dir: str | None,
+                timeout_seconds: float,
+                backend_name: str,
+                worker_command: str | None,
+                worker_startup_timeout_seconds: float,
+                worker_max_checks: int,
+                import_strategy: str,
+                fast_path_enabled: bool,
+                fast_path_fallback_enabled: bool,
+            ) -> None:
+                self.project_dir = project_dir
+                self.timeout_seconds = timeout_seconds
+                calls.append(
+                    {
+                        "project_dir": project_dir,
+                        "timeout_seconds": timeout_seconds,
+                        "backend_name": backend_name,
+                        "worker_command": worker_command,
+                        "worker_startup_timeout_seconds": worker_startup_timeout_seconds,
+                        "worker_max_checks": worker_max_checks,
+                        "import_strategy": import_strategy,
+                        "fast_path_enabled": fast_path_enabled,
+                        "fast_path_fallback_enabled": fast_path_fallback_enabled,
+                    }
+                )
+
+            def check(self, lean_code: str) -> dict[str, object]:
+                return {
+                    "status": LeanCheckStatus.PASS_WITH_SORRY.value,
+                    "classification": LeanCheckStatus.PASS_WITH_SORRY.value,
+                    "passed": True,
+                    "stdout": "",
+                    "stderr": "warning: declaration uses 'sorry'",
+                    "command": ("lake", "env", "lean", "Candidate.lean"),
+                    "timeout_seconds": self.timeout_seconds,
+                    "returncode": 0,
+                    "elapsed_seconds": 0.01,
+                    "project_dir": self.project_dir,
+                    "candidate_path": "Candidate.lean",
+                    "sanitized_code": lean_code,
+                    "message": LeanCheckStatus.PASS_WITH_SORRY.value,
                 }
-            )
-            return {
-                "status": LeanCheckStatus.PASS_WITH_SORRY.value,
-                "classification": LeanCheckStatus.PASS_WITH_SORRY.value,
-                "passed": True,
-                "stdout": "",
-                "stderr": "warning: declaration uses 'sorry'",
-                "command": ("lake", "env", "lean", "Candidate.lean"),
-                "timeout_seconds": timeout_seconds,
-                "returncode": 0,
-                "elapsed_seconds": 0.01,
-                "project_dir": project_dir,
-                "candidate_path": "Candidate.lean",
-                "sanitized_code": lean_code,
-                "message": LeanCheckStatus.PASS_WITH_SORRY.value,
-            }
+
+            def close(self) -> None:
+                pass
 
         with tempfile.TemporaryDirectory() as project_dir:
             write_minimal_lake_project(project_dir)
@@ -326,8 +334,8 @@ class LLMProviderSelectionTests(unittest.TestCase):
                 clear=True,
             ):
                 with patch(
-                    "app.core.pipeline.check_lean_candidate",
-                    side_effect=fake_check_lean_candidate,
+                    "app.core.pipeline.LeanChecker",
+                    side_effect=FakeConfiguredLeanChecker,
                 ):
                     pipeline = create_default_pipeline()
                     pipeline.run(

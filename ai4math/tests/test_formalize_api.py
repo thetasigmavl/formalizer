@@ -569,6 +569,136 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(error["details"]["llm_attempt_count"], 2)
         self.assertFalse(error["retryable"])
 
+    def test_task_llm_and_timing_metadata_are_compact_and_sanitized(self) -> None:
+        asyncio.run(self._test_task_llm_and_timing_metadata_are_compact_and_sanitized())
+
+    async def _test_task_llm_and_timing_metadata_are_compact_and_sanitized(self) -> None:
+        secret_problem = "Do not leak sk-test-secret: the sum of odd numbers is n squared."
+        provider = MockLLMProvider()
+        client, _provider = build_test_client(provider=provider)
+
+        async with client:
+            response = await client.post(
+                "/formalize",
+                json={"problem": secret_problem, "max_candidates": 1},
+            )
+            payload = await wait_for_terminal_task(
+                client,
+                response.json()["task_id"],
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertGreaterEqual(len(payload["llm_calls"]), 3)
+        serialized_llm_calls = str(payload["llm_calls"])
+        serialized_timings = str(payload["timings"])
+        for forbidden in (
+            "raw_response",
+            "parsed_response",
+            "Return JSON",
+            "sk-test-secret",
+            secret_problem,
+            "natural_language",
+        ):
+            self.assertNotIn(forbidden, serialized_llm_calls)
+            self.assertNotIn(forbidden, serialized_timings)
+        for call in payload["llm_calls"]:
+            self.assertIn("provider", call)
+            self.assertIn("model", call)
+            self.assertIn("prompt_name", call)
+            self.assertIn("attempt_count", call)
+            self.assertIn("retry_count", call)
+            self.assertNotIn("raw_response", call)
+            self.assertNotIn("parsed_response", call)
+        stage_by_name = {
+            stage["name"]: stage
+            for stage in payload["timings"]["stages"]
+        }
+        self.assertEqual(stage_by_name["canonicalize"]["prompt_name"], "canonicalizer")
+        self.assertEqual(stage_by_name["formalize"]["prompt_name"], "formalizer")
+        self.assertIn("attempt_count", stage_by_name["lean_check"])
+        self.assertIn("cache_hit_count", stage_by_name["validation"])
+
+    def test_duplicate_candidates_reuse_lean_and_validation_cache(self) -> None:
+        asyncio.run(self._test_duplicate_candidates_reuse_lean_and_validation_cache())
+
+    async def _test_duplicate_candidates_reuse_lean_and_validation_cache(self) -> None:
+        lean_code = (
+            "import Mathlib\n\n"
+            "set_option autoImplicit false\n\n"
+            "theorem duplicate_sum_first_n_odd_numbers (n : Nat) :\n"
+            "    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by\n"
+            "  sorry"
+        )
+        provider = MockLLMProvider(
+            responses={
+                "formalizer": {
+                    "candidates": [
+                        {
+                            "theorem_name": "duplicate_sum_first_n_odd_numbers_a",
+                            "lean_code": lean_code,
+                            "imports": ["Mathlib"],
+                            "formalization_notes": [],
+                            "possible_issues": [],
+                            "confidence": 0.8,
+                        },
+                        {
+                            "theorem_name": "duplicate_sum_first_n_odd_numbers_b",
+                            "lean_code": lean_code,
+                            "imports": ["Mathlib"],
+                            "formalization_notes": [],
+                            "possible_issues": [],
+                            "confidence": 0.8,
+                        },
+                    ]
+                }
+            }
+        )
+        lean_call_count = 0
+
+        def counting_lean_checker(code: str) -> LeanCheckResult:
+            nonlocal lean_call_count
+            lean_call_count += 1
+            return passing_lean_checker(code)
+
+        client, _provider = build_test_client(
+            provider=provider,
+            lean_checker=counting_lean_checker,
+        )
+
+        async with client:
+            response = await client.post(
+                "/formalize",
+                json={
+                    "problem": "The sum of the first n odd numbers is n squared.",
+                    "max_candidates": 2,
+                },
+            )
+            payload = await wait_for_terminal_task(
+                client,
+                response.json()["task_id"],
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(lean_call_count, 1)
+        stage_by_name = {
+            stage["name"]: stage
+            for stage in payload["timings"]["stages"]
+        }
+        self.assertEqual(stage_by_name["lean_check"]["attempt_count"], 1)
+        self.assertEqual(stage_by_name["lean_check"]["cache_hit_count"], 1)
+        self.assertEqual(stage_by_name["validation"]["attempt_count"], 1)
+        self.assertEqual(stage_by_name["validation"]["cache_hit_count"], 1)
+        self.assertEqual(
+            [call.prompt_name for call in provider.calls],
+            [
+                "canonicalizer",
+                "normalizer",
+                "formalizer",
+                "backtranslator",
+                "critic",
+            ],
+        )
+
     def test_max_candidates_above_hard_cap_returns_422(self) -> None:
         asyncio.run(self._test_max_candidates_above_hard_cap_returns_422())
 

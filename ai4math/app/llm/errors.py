@@ -14,6 +14,7 @@ PROVIDER_TIMEOUT = "provider_timeout"
 PROVIDER_NETWORK_ERROR = "provider_network_error"
 PROVIDER_BAD_RESPONSE = "provider_bad_response"
 PROVIDER_UNKNOWN_ERROR = "provider_unknown_error"
+PROVIDER_RETRYABLE_STATUS_ERROR = "provider_retryable_status_error"
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,8 @@ def classify_provider_error(
         error_type = PROVIDER_QUOTA_EXCEEDED
     elif _is_rate_limit_error(status_code, normalized):
         error_type = PROVIDER_RATE_LIMITED
+    elif _is_retryable_status_error(status_code, normalized):
+        error_type = PROVIDER_RETRYABLE_STATUS_ERROR
     else:
         error_type = default_type
 
@@ -98,6 +101,7 @@ def classify_provider_error(
             PROVIDER_RATE_LIMITED,
             PROVIDER_TIMEOUT,
             PROVIDER_NETWORK_ERROR,
+            PROVIDER_RETRYABLE_STATUS_ERROR,
         },
     )
 
@@ -257,6 +261,22 @@ def _is_rate_limit_error(status_code: int | None, normalized: str) -> bool:
             "rate limit",
             "rate-limit",
             "too many requests",
+        )
+    )
+
+
+def _is_retryable_status_error(status_code: int | None, normalized: str) -> bool:
+    if status_code in {500, 502, 503, 504}:
+        return True
+    return any(
+        token in normalized
+        for token in (
+            "bad gateway",
+            "origin error",
+            "upstream error",
+            "service unavailable",
+            "gateway timeout",
+            "internal server error",
         )
     )
 

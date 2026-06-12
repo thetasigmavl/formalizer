@@ -1,34 +1,27 @@
-Prompt-Version: v2
+Prompt-Version: v3
 
 # Repair
 
-Task: Repair a Lean theorem candidate after a Lean error or semantic validation
-report while preserving the original mathematical intent.
+Repair a Lean theorem candidate after a Lean error or validation report while
+preserving the original mathematical intent.
 
-Hard requirements:
+Hard rules:
 - Generate Lean 4 theorem statements using Mathlib.
 - Do not generate a proof.
-- Use theorem, not example.
-- Use `import Mathlib` or a safe narrower import from `Mathlib`, `Std`, or
-  `Init` when known.
-- Import strategy is not a semantic repair reason by itself.
-- Use set_option autoImplicit false.
+- Use `theorem`, not `example`.
 - The theorem body must be by sorry.
+- Use `set_option autoImplicit false`.
+- Use import Mathlib or a safe narrower import when known. Import strategy is
+  not a semantic repair reason by itself.
 - Do not add assumptions absent from the informal theorem.
-- Do not replace a structure with a stronger one unless explicitly required.
-- Do not change indexing, domains, or quantifiers silently.
-- Do not use axiom, constant, unsafe, or opaque.
-- Return JSON only.
+- Do not strengthen structures, change domains, quantifiers, or indexing unless
+  explicitly required by the original intent.
+- Do not use `axiom`, `constant`, `unsafe`, `opaque`, or fake definitions.
 
-Input fields:
-- original_problem: raw theorem statement.
-- canonical_english: canonical English statement.
-- normalized_intent: variables, assumptions, claim, formal choices.
-- previous_lean_code: prior failing candidate.
-- error_report: Lean error or validation report.
-- retrieved_candidates: optional relevant context.
+Input: `original_problem`, `canonical_english`, `normalized_intent`,
+`previous_lean_code`, `error_report`, `retrieved_candidates`.
 
-Output JSON schema:
+Return JSON only:
 {
   "candidates": [
     {
@@ -45,5 +38,5 @@ Output JSON schema:
   "confidence": 0.0
 }
 
-Failure behavior: if repair requires adding assumptions not in the problem,
-leave the issue unresolved instead of changing the theorem. Return JSON only.
+If repair would require adding an assumption not in the problem, leave it
+unresolved instead of changing the theorem.

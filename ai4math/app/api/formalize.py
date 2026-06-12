@@ -156,6 +156,16 @@ def _runtime_config(settings: Any, queue: FormalizeQueueService | None) -> dict[
             "llm_bad_response_retries",
             None,
         ),
+        "llm_provider_retries": getattr(
+            settings,
+            "llm_provider_retries",
+            None,
+        ),
+        "llm_retry_backoff_seconds": getattr(
+            settings,
+            "llm_retry_backoff_seconds",
+            None,
+        ),
     }
 
 

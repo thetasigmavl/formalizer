@@ -10,10 +10,13 @@ from typing import Any, Generic, Protocol, Sequence, TypeVar
 
 from app.llm.errors import (
     PROVIDER_BAD_RESPONSE,
+    PROVIDER_NETWORK_ERROR,
+    PROVIDER_RATE_LIMITED,
+    PROVIDER_RETRYABLE_STATUS_ERROR,
+    PROVIDER_TIMEOUT,
     ProviderErrorInfo,
     classify_provider_error,
     provider_error_info_from_exception,
-    sanitize_provider_message,
 )
 from app.llm.prompts import PromptStore, render_prompt
 from app.llm.schemas import (
@@ -36,6 +39,14 @@ from app.llm.schemas import (
 
 
 ResponseT = TypeVar("ResponseT")
+_PROVIDER_RETRY_ERROR_TYPES = frozenset(
+    {
+        PROVIDER_NETWORK_ERROR,
+        PROVIDER_RATE_LIMITED,
+        PROVIDER_RETRYABLE_STATUS_ERROR,
+        PROVIDER_TIMEOUT,
+    }
+)
 
 
 class LLMProvider(Protocol):
@@ -104,14 +115,22 @@ class LLMClient:
         default_temperature: float = 0.0,
         default_max_tokens: int = 2048,
         bad_response_retries: int = 1,
+        provider_retries: int = 1,
+        retry_backoff_seconds: float = 0.1,
     ) -> None:
         if bad_response_retries < 0:
             raise ValueError("bad_response_retries must be at least 0")
+        if provider_retries < 0:
+            raise ValueError("provider_retries must be at least 0")
+        if retry_backoff_seconds < 0:
+            raise ValueError("retry_backoff_seconds must be at least 0")
         self.provider = provider
         self.prompt_store = prompt_store or PromptStore()
         self.default_temperature = default_temperature
         self.default_max_tokens = default_max_tokens
         self.bad_response_retries = bad_response_retries
+        self.provider_retries = provider_retries
+        self.retry_backoff_seconds = retry_backoff_seconds
 
     def canonicalize(
         self,
@@ -220,7 +239,7 @@ class LLMClient:
         retry_events: list[dict[str, Any]] = []
         total_started_at = time.monotonic()
         prompt_for_attempt = prompt
-        max_attempts = self.bad_response_retries + 1
+        max_attempts = self.bad_response_retries + self.provider_retries + 1
 
         for attempt_index in range(max_attempts):
             attempt_number = attempt_index + 1
@@ -241,19 +260,28 @@ class LLMClient:
                         exception=exc,
                     )
                 )
-                if self._should_retry_bad_response(error_info, attempt_index):
+                retry_after_seconds = self._retry_after_seconds(
+                    retry_events,
+                    error_info,
+                )
+                if self._should_retry_error(error_info, retry_events):
                     retry_events.append(
                         _retry_event(
                             attempt_number=attempt_number,
                             error_info=error_info,
                             duration_ms=attempt_duration_ms,
+                            retry_after_seconds=retry_after_seconds,
                         )
                     )
-                    prompt_for_attempt = _retry_prompt(
-                        prompt,
-                        prompt_name=prompt_name,
-                        reason=error_info.message,
-                    )
+                    self._sleep_before_retry(retry_after_seconds)
+                    if error_info.error_type == PROVIDER_BAD_RESPONSE:
+                        prompt_for_attempt = _retry_prompt(
+                            prompt,
+                            prompt_name=prompt_name,
+                            reason=error_info.message,
+                        )
+                    else:
+                        prompt_for_attempt = prompt
                     continue
                 augmented_info = _with_retry_metadata(
                     error_info,
@@ -261,6 +289,7 @@ class LLMClient:
                     attempt_count=attempt_number,
                     duration_ms=_elapsed_ms(total_started_at),
                     retries_configured=self.bad_response_retries,
+                    provider_retries_configured=self.provider_retries,
                 )
                 raise LLMProviderCallError(
                     "Provider request failed for "
@@ -280,14 +309,20 @@ class LLMClient:
                     message="Provider response could not be parsed",
                     retryable=False,
                 )
-                if self._should_retry_bad_response(error_info, attempt_index):
+                retry_after_seconds = self._retry_after_seconds(
+                    retry_events,
+                    error_info,
+                )
+                if self._should_retry_error(error_info, retry_events):
                     retry_events.append(
                         _retry_event(
                             attempt_number=attempt_number,
                             error_info=error_info,
                             duration_ms=attempt_duration_ms,
+                            retry_after_seconds=retry_after_seconds,
                         )
                     )
+                    self._sleep_before_retry(retry_after_seconds)
                     prompt_for_attempt = _retry_prompt(
                         prompt,
                         prompt_name=prompt_name,
@@ -300,6 +335,7 @@ class LLMClient:
                     attempt_count=attempt_number,
                     duration_ms=_elapsed_ms(total_started_at),
                     retries_configured=self.bad_response_retries,
+                    provider_retries_configured=self.provider_retries,
                 )
             except SchemaValidationError as exc:
                 attempt_duration_ms = _elapsed_ms(attempt_started_at)
@@ -312,14 +348,20 @@ class LLMClient:
                     f"Schema validation failed for prompt {prompt_name!r}: {exc}",
                     error_info=error_info,
                 )
-                if self._should_retry_bad_response(error_info, attempt_index):
+                retry_after_seconds = self._retry_after_seconds(
+                    retry_events,
+                    error_info,
+                )
+                if self._should_retry_error(error_info, retry_events):
                     retry_events.append(
                         _retry_event(
                             attempt_number=attempt_number,
                             error_info=error_info,
                             duration_ms=attempt_duration_ms,
+                            retry_after_seconds=retry_after_seconds,
                         )
                     )
+                    self._sleep_before_retry(retry_after_seconds)
                     prompt_for_attempt = _retry_prompt(
                         prompt,
                         prompt_name=prompt_name,
@@ -332,6 +374,7 @@ class LLMClient:
                     attempt_count=attempt_number,
                     duration_ms=_elapsed_ms(total_started_at),
                     retries_configured=self.bad_response_retries,
+                    provider_retries_configured=self.provider_retries,
                 )
 
             record = LLMCallRecord(
@@ -358,12 +401,10 @@ class LLMClient:
         try:
             parsed = json.loads(raw_response)
         except JSONDecodeError as exc:
-            snippet = sanitize_provider_message(raw_response[:160].replace("\n", "\\n"))
             raise MalformedLLMResponseError(
                 "Malformed JSON from "
                 f"provider {self._provider_name!r}, model {self._model_name!r}, "
-                f"prompt {prompt_name!r}: {exc.msg} at line {exc.lineno} column {exc.colno}. "
-                f"Raw response begins with: {snippet!r}",
+                f"prompt {prompt_name!r}: {exc.msg} at line {exc.lineno} column {exc.colno}.",
                 error_info=ProviderErrorInfo(
                     error_type=PROVIDER_BAD_RESPONSE,
                     message="Provider response was not valid JSON",
@@ -384,14 +425,47 @@ class LLMClient:
             )
         return parsed
 
-    def _should_retry_bad_response(
+    def _should_retry_error(
         self,
         error_info: ProviderErrorInfo,
-        attempt_index: int,
+        retry_events: Sequence[dict[str, Any]],
     ) -> bool:
-        return (
-            error_info.error_type == PROVIDER_BAD_RESPONSE
-            and attempt_index < self.bad_response_retries
+        if error_info.error_type == PROVIDER_BAD_RESPONSE:
+            return self._bad_response_retry_count(retry_events) < self.bad_response_retries
+        if error_info.error_type in _PROVIDER_RETRY_ERROR_TYPES:
+            return self._provider_retry_count(retry_events) < self.provider_retries
+        return False
+
+    def _retry_after_seconds(
+        self,
+        retry_events: Sequence[dict[str, Any]],
+        error_info: ProviderErrorInfo,
+    ) -> float:
+        retry_count = (
+            self._bad_response_retry_count(retry_events)
+            if error_info.error_type == PROVIDER_BAD_RESPONSE
+            else self._provider_retry_count(retry_events)
+        )
+        return round(self.retry_backoff_seconds * (2**retry_count), 3)
+
+    def _sleep_before_retry(self, retry_after_seconds: float) -> None:
+        if retry_after_seconds > 0:
+            time.sleep(retry_after_seconds)
+
+    @staticmethod
+    def _bad_response_retry_count(retry_events: Sequence[dict[str, Any]]) -> int:
+        return sum(
+            1
+            for event in retry_events
+            if event.get("error_type") == PROVIDER_BAD_RESPONSE
+        )
+
+    @staticmethod
+    def _provider_retry_count(retry_events: Sequence[dict[str, Any]]) -> int:
+        return sum(
+            1
+            for event in retry_events
+            if event.get("error_type") != PROVIDER_BAD_RESPONSE
         )
 
     @property
@@ -419,12 +493,14 @@ def _retry_event(
     attempt_number: int,
     error_info: ProviderErrorInfo,
     duration_ms: float,
+    retry_after_seconds: float,
 ) -> dict[str, Any]:
     return {
         "attempt": attempt_number,
         "error_type": error_info.error_type,
         "reason": error_info.message,
         "duration_ms": duration_ms,
+        "retry_after_seconds": retry_after_seconds,
     }
 
 
@@ -445,13 +521,24 @@ def _with_retry_metadata(
     attempt_count: int,
     duration_ms: float,
     retries_configured: int,
+    provider_retries_configured: int,
 ) -> ProviderErrorInfo:
     details = dict(error_info.details)
     details.update(
         {
             "llm_attempt_count": attempt_count,
-            "llm_bad_response_retry_count": len(retry_events),
+            "llm_bad_response_retry_count": sum(
+                1
+                for event in retry_events
+                if event.get("error_type") == PROVIDER_BAD_RESPONSE
+            ),
             "llm_bad_response_retries_configured": retries_configured,
+            "llm_provider_retry_count": sum(
+                1
+                for event in retry_events
+                if event.get("error_type") != PROVIDER_BAD_RESPONSE
+            ),
+            "llm_provider_retries_configured": provider_retries_configured,
             "llm_retry_events": [dict(event) for event in retry_events],
             "llm_total_duration_ms": duration_ms,
         }
@@ -473,6 +560,7 @@ def _raise_response_error_with_retry_metadata(
     attempt_count: int,
     duration_ms: float,
     retries_configured: int,
+    provider_retries_configured: int,
 ) -> None:
     error_info = exc.error_info or ProviderErrorInfo(
         error_type=PROVIDER_BAD_RESPONSE,
@@ -485,6 +573,7 @@ def _raise_response_error_with_retry_metadata(
         attempt_count=attempt_count,
         duration_ms=duration_ms,
         retries_configured=retries_configured,
+        provider_retries_configured=provider_retries_configured,
     )
     raise exc.__class__(str(exc), error_info=augmented_info) from exc.__cause__
 
