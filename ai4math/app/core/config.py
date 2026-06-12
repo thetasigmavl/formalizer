@@ -20,6 +20,7 @@ SUPPORTED_LLM_PROVIDERS = {"mock", "openai"}
 SUPPORTED_LEAN_CHECKER_BACKENDS = {"subprocess", "worker"}
 SUPPORTED_RATE_LIMIT_BACKENDS = {"memory", "redis"}
 SUPPORTED_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+MAX_LLM_BAD_RESPONSE_RETRIES = 2
 
 
 class ConfigurationError(RuntimeError):
@@ -36,6 +37,7 @@ class AppSettings:
     openai_project_id: str | None = None
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 60.0
+    llm_bad_response_retries: int = 1
     lean_project_dir: str | None = None
     lean_timeout_seconds: float = 30.0
     lean_checker_backend: str = "subprocess"
@@ -60,7 +62,7 @@ class AppSettings:
     redis_url: str | None = None
     rate_limit_key_prefix: str = "ai4math:rate-limit"
     async_formalize_enabled: bool = True
-    formalize_max_concurrent: int = 1
+    formalize_max_concurrent: int = 2
     formalize_queue_max_size: int = 2
     formalize_queue_lease_seconds: float = 1200.0
     formalize_queue_lease_heartbeat_seconds: float | None = None
@@ -101,6 +103,15 @@ class AppSettings:
         if self.lean_worker_max_checks < 1:
             raise ConfigurationError(
                 "AI4MATH_LEAN_WORKER_MAX_CHECKS must be at least 1"
+            )
+        if self.llm_bad_response_retries < 0:
+            raise ConfigurationError(
+                "AI4MATH_LLM_BAD_RESPONSE_RETRIES must be at least 0"
+            )
+        if self.llm_bad_response_retries > MAX_LLM_BAD_RESPONSE_RETRIES:
+            raise ConfigurationError(
+                "AI4MATH_LLM_BAD_RESPONSE_RETRIES must be at most "
+                f"{MAX_LLM_BAD_RESPONSE_RETRIES}"
             )
         if self.require_api_key and not normalized_keys:
             raise ConfigurationError(
@@ -209,6 +220,17 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         default=60.0,
         minimum=0.001,
     )
+    llm_bad_response_retries = _int_env(
+        env_map,
+        "AI4MATH_LLM_BAD_RESPONSE_RETRIES",
+        default=1,
+        minimum=0,
+    )
+    if llm_bad_response_retries > MAX_LLM_BAD_RESPONSE_RETRIES:
+        raise ConfigurationError(
+            "AI4MATH_LLM_BAD_RESPONSE_RETRIES must be at most "
+            f"{MAX_LLM_BAD_RESPONSE_RETRIES}"
+        )
     lean_timeout_seconds = _float_env(
         env_map,
         "AI4MATH_LEAN_TIMEOUT_SECONDS",
@@ -337,7 +359,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
     formalize_max_concurrent = _int_env(
         env_map,
         "AI4MATH_FORMALIZE_MAX_CONCURRENT",
-        default=1,
+        default=2,
         minimum=1,
     )
     formalize_queue_max_size = _int_env(
@@ -384,6 +406,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         openai_project_id=openai_project_id,
         llm_temperature=llm_temperature,
         llm_timeout_seconds=llm_timeout_seconds,
+        llm_bad_response_retries=llm_bad_response_retries,
         lean_project_dir=lean_project_dir,
         lean_timeout_seconds=lean_timeout_seconds,
         lean_checker_backend=lean_checker_backend,

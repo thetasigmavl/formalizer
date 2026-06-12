@@ -135,7 +135,7 @@ flowchart LR
 The queue layer does not generate proofs, skip Lean checking, treat `TIMEOUT`
 or `SYNTAX_ERROR` as passes, or write trusted examples. Human review
 acceptance remains the only trusted write path. The public deployment default
-uses `AI4MATH_FORMALIZE_MAX_CONCURRENT=1` and
+uses `AI4MATH_FORMALIZE_MAX_CONCURRENT=2` and
 `AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2`. Queue overflow returns `503` before any
 LLM or Lean work starts.
 

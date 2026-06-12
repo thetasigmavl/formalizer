@@ -127,7 +127,8 @@ class FormalizeQueueService:
                     return
                 self._idle.clear()
                 self._ensure_workers_locked()
-                self._wake_event.set()
+                if open_jobs > self._running_jobs:
+                    self._wake_event.set()
             try:
                 await asyncio.wait_for(
                     self._idle.wait(),
@@ -421,7 +422,6 @@ class FormalizeQueueService:
                 self._idle.set()
             else:
                 self._idle.clear()
-                self._wake_event.set()
 
     async def _should_exit_when_idle(self) -> bool:
         async with self._lock:

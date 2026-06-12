@@ -31,7 +31,9 @@ P2C.4 adds a separate experimental import strategy:
 `generated_with_mathlib_fallback`. This is not a warm worker. It first tries
 safe generated imports and accepts only `PASS_WITH_SORRY`; every other
 generated-import result falls back to the full `import Mathlib` checker path.
-The default remains `mathlib`.
+The current production recommendation is to use
+`generated_with_mathlib_fallback` by default, with
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` as the rollback override.
 
 P2C.7 has one partial VPS direct checker observation for simple Nat/Init cases:
 `init_true` and `nat_arithmetic` both returned `PASS_WITH_SORRY` without
@@ -51,10 +53,12 @@ to `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
 
 P2C.9 adds an offline decision gate over benchmark JSON reports. It does not
 run Lean, call live providers, call Loogle, call `/formalize`, judge semantic
-equivalence, or write trusted data. P2C.10 closes the runtime/import-strategy
-phase with the conservative production default unchanged:
-`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. The recommended next implementation
-phase is P3A Mathlib-grounded semantic validation.
+equivalence, or write trusted data. A later runtime optimization pass updated
+the production recommendation to
+`AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback` after
+operator benchmark evidence, including a complex `Finset` case around 25s
+versus about 526s with full `Mathlib`. The recommended next implementation
+phase remains P3A Mathlib-grounded semantic validation.
 
 P2D.1 adds an API-level in-process formalize queue so `POST /formalize`
 returns quickly and a background worker runs the existing pipeline. This
@@ -136,12 +140,13 @@ only when `AI4MATH_LEAN_WORKER_COMMAND` is configured. Unknown backend names
 or missing worker command fail closed at settings load or checker construction
 time; they do not fall back to an unimplemented or unsafe runtime.
 
-`AI4MATH_LEAN_IMPORT_STRATEGY` defaults to `mathlib`. Unknown values fail
-closed at settings load or checker construction time. Supported values are:
+`AI4MATH_LEAN_IMPORT_STRATEGY` defaults to
+`generated_with_mathlib_fallback`. Unknown values fail closed at settings load
+or checker construction time. Supported values are:
 
 ```text
-mathlib
 generated_with_mathlib_fallback
+mathlib
 ```
 
 The Init-safe direct checker fast path is controlled separately:
@@ -703,16 +708,18 @@ remains a later option if P2C.4 narrow imports do not reduce enough latency.
 
 ### P2C.4 Safe Narrow Imports With Mathlib Fallback
 
-Implemented as an opt-in import strategy, not a production-default change:
+Implemented as a safe import strategy with full Mathlib fallback:
 
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback
 ```
 
-Default and rollback:
+Current production recommendation and rollback:
 
 ```text
-AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback
+# rollback:
+# AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
 Rules:
@@ -834,8 +841,8 @@ mathlib:
 Conclusion: for an `Init`-level theorem statement that does not need Mathlib,
 `generated_with_mathlib_fallback` can reduce direct Lean checker latency from
 about 440 seconds to about 10 seconds while both strategies still return
-`PASS_WITH_SORRY` and no fallback is used. This is promising, but still
-experimental. It is a direct checker benchmark only, not a public `/formalize`
+`PASS_WITH_SORRY` and no fallback is used. It is a direct checker benchmark
+only, not a public `/formalize`
 latency result: real LLM-generated candidates may still include
 `import Mathlib`, and semantic validation plus human review remain separate
 pipeline stages.
@@ -861,16 +868,20 @@ decision: candidate_for_opt_in
 ```
 
 Conclusion: simple Nat/Init theorem statements can benefit dramatically from
-safe generated imports in the direct checker benchmark. This still does not
-prove live public `/formalize` acceleration, because the run did not include a
-live LLM, public `/formalize`, semantic validation timing, or review flow, and
-it did not complete `finset_odd_sum`, `generated_import_fallback_probe`, or
-other heavier cases.
+safe generated imports in the direct checker benchmark. Later operator
+benchmarking also measured a complex `Finset` generated-import path around
+25 seconds versus about 526 seconds with full `Mathlib`, supporting the
+current production recommendation to use generated imports with fallback. This
+still does not prove every live public `/formalize` request is fast, because
+the run did not include a live LLM, public `/formalize`, semantic validation
+timing, or review flow.
 
-The production default and rollback remain:
+The production recommendation and rollback are:
 
 ```text
-AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback
+# rollback:
+# AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 ```
 
 The helper must not be used as cron or routine uptime monitoring. It does not
@@ -920,9 +931,9 @@ AI4MATH_P2C5_LIST_CASES=1 \
 bash deploy/benchmark_lean_import_strategy.example.sh
 ```
 
-If the experimental strategy fails, times out, falls back frequently, or does
-not show a clear direct-checker latency benefit on realistic candidates, keep
-production on:
+If the generated-import strategy fails, times out, falls back frequently, or
+does not show a clear direct-checker latency benefit on realistic candidates,
+roll back with:
 
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
@@ -947,7 +958,8 @@ does not use full Mathlib fallback, no `TIMEOUT`, `SYNTAX_ERROR`, nonzero exit,
 the configured threshold on an eligible case group. Heavy/fallback/not-ready
 cases are not automatic opt-ins.
 
-If the decision report is not `limited_opt_in_candidate`, keep production on:
+If a future decision report is unfavorable for a new case family, keep that
+case family on the Mathlib rollback path:
 
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
@@ -962,7 +974,7 @@ evidence.
 ### P2C.6 Prompt/Candidate Import Support
 
 Implemented as safe wiring between candidate generation and the existing
-checker import strategy, not as a production-default change. The formalizer
+checker import strategy. The formalizer
 prompt now asks candidates to include top-level imports in `lean_code` and the
 same module names in the `imports` list. It prefers safe narrower imports only
 when known and otherwise uses `Mathlib`. The `imports` field is
@@ -972,13 +984,13 @@ The pipeline preserves candidate imports and overlays only safe suggested
 modules under `Mathlib`, `Std`, or `Init` onto the candidate top import block
 before the checker runs. Unsafe, missing, or invalid suggestions are ignored by
 that overlay. The checker still sanitizes every candidate, and production
-still defaults to:
+currently recommends:
 
 ```text
-AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
+AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback
 ```
 
-In the opt-in `generated_with_mathlib_fallback` mode, generated-import
+In `generated_with_mathlib_fallback` mode, generated-import
 `PASS_WITH_SORRY` may be returned as final. Generated-import `TIMEOUT`,
 `SYNTAX_ERROR`, import/type errors, nonzero exits, `OTHER_ERROR`, and worker
 crashes still do not pass by themselves; they trigger the full Mathlib

@@ -93,7 +93,8 @@ button:disabled {
 }
 
 .connection-panel.public-mode {
-  grid-template-columns: auto 38px minmax(220px, 1fr);
+  grid-template-columns: auto 38px;
+  justify-content: end;
 }
 
 .compact-field,
@@ -810,7 +811,7 @@ code {
   }
 
   .connection-panel.public-mode {
-    grid-template-columns: auto 38px 1fr;
+    grid-template-columns: auto 38px;
   }
 
   .workspace {

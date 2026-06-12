@@ -14,6 +14,7 @@ def create_llm_client(settings: AppSettings | None = None) -> LLMClient:
     return LLMClient(
         provider,
         default_temperature=resolved_settings.llm_temperature,
+        bad_response_retries=resolved_settings.llm_bad_response_retries,
     )
 
 

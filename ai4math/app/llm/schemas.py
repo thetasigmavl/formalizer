@@ -295,6 +295,10 @@ class LLMCallRecord:
     raw_response: str
     parsed_response: JsonDict
     provider_config: JsonDict = field(default_factory=dict)
+    attempt_count: int = 1
+    retry_count: int = 0
+    retry_events: list[JsonDict] = field(default_factory=list)
+    duration_ms: float | None = None
 
     def to_dict(self) -> JsonDict:
         return asdict(self)

@@ -155,18 +155,18 @@ Implementation constraints for P4B:
   multi-node queue coordination remain future work. P4C adds Redis only for
   request rate limiting.
 
-Recommended P4B configuration:
+Recommended P4B/P4F configuration:
 
 ```text
 AI4MATH_ASYNC_FORMALIZE_ENABLED=true
-AI4MATH_FORMALIZE_MAX_CONCURRENT=1
+AI4MATH_FORMALIZE_MAX_CONCURRENT=2
 AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2
 AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS=1200
 AI4MATH_FORMALIZE_QUEUE_POLL_SECONDS=1.0
 ```
 
-The public deployment default uses one background formalize task on the
-current small VPS. Setting `AI4MATH_ASYNC_FORMALIZE_ENABLED=false` is an
+The public deployment default uses two background formalize tasks on the
+current VPS. Setting `AI4MATH_ASYNC_FORMALIZE_ENABLED=false` is an
 operator rollback/local-test mode that restores the old synchronous POST route
 without changing direct `FormalizationPipeline.run(...)`.
 
@@ -308,8 +308,11 @@ The `imports` list is a backward-compatible optional candidate import
 suggestion, not trusted input. P2C.6 preserves it and may apply safe modules
 under `Mathlib`, `Std`, or `Init` to the top import block before Lean checking.
 The checker still sanitizes the candidate and owns import fallback behavior.
-Production default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; the
-experimental `generated_with_mathlib_fallback` strategy is opt-in.
+Production now recommends
+`AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback`: the checker
+tries safe generated imports first and accepts only `PASS_WITH_SORRY`, then
+falls back to full `Mathlib` on any generated-import failure. Operators can
+roll back with `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
 
 ### 5. Lean Check
 

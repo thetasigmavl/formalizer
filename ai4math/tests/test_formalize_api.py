@@ -218,6 +218,17 @@ class FormalizeApiTests(unittest.TestCase):
             payload["status"],
             {TaskStatus.PENDING.value, TaskStatus.RUNNING.value},
         )
+        self.assertIn(payload["queue_state"], {"QUEUED", "RUNNING"})
+        self.assertIn("queue_summary", payload)
+        self.assertIn("active_jobs", payload["queue_summary"])
+        self.assertEqual(payload["runtime_config"]["formalize_max_concurrent"], 2)
+        self.assertEqual(payload["runtime_config"]["formalize_queue_max_size"], 2)
+        self.assertEqual(
+            payload["runtime_config"]["lean_import_strategy"],
+            "generated_with_mathlib_fallback",
+        )
+        self.assertTrue(payload["runtime_config"]["lean_fast_path_enabled"])
+        self.assertEqual(payload["runtime_config"]["llm_bad_response_retries"], 1)
         self.assertIsNone(payload["best_candidate"])
         self.assertEqual(final_payload["task_id"], payload["task_id"])
         self.assertEqual(final_payload["status"], TaskStatus.HUMAN_REVIEW.value)
@@ -554,6 +565,8 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
         self.assertEqual(error["error_type"], PROVIDER_BAD_RESPONSE)
         self.assertEqual(error["details"]["provider_error_type"], PROVIDER_BAD_RESPONSE)
+        self.assertEqual(error["details"]["llm_bad_response_retry_count"], 1)
+        self.assertEqual(error["details"]["llm_attempt_count"], 2)
         self.assertFalse(error["retryable"])
 
     def test_max_candidates_above_hard_cap_returns_422(self) -> None:

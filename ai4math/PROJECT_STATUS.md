@@ -317,9 +317,9 @@
   `completed_runs`; checker exceptions and `KeyboardInterrupt` produce partial
   reports with completed runs plus a failed/aborted current run when possible.
   This remains direct checker only: no live provider, Loogle, public
-  `/formalize`, review endpoint, or trusted write path is called. The
-  production default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`;
-  `generated_with_mathlib_fallback` remains opt-in/experimental, and
+  `/formalize`, review endpoint, or trusted write path is called. At that
+  time the production default remained `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`;
+  the current default recommendation is documented in the Current section.
   `TIMEOUT`, `SYNTAX_ERROR`, nonzero exits, `OTHER_ERROR`, and worker crashes
   remain failures.
 - P2C.9 offline narrow-import decision gate is implemented without changing
@@ -541,17 +541,23 @@
   `AI4MATH_LEAN_WORKER_COMMAND`; it is a supervisor/protocol framework, not a
   proven warm Mathlib latency fix. P2C.3 did not implement a real warm worker
   and makes no Lean latency improvement claim.
-- Lean import strategy selection is also conservative:
-  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` is the default and rollback value.
-  `generated_with_mathlib_fallback` is still experimental. The first P2C.5 VPS
-  direct checker benchmark verified a large improvement only for the
-  `init_true` case, not for public `/formalize` latency. P2C.6 wires safe
-  import suggestions into generated candidates, and P2C.7 now has a partial
-  direct-checker result showing large speedups for `init_true` and
-  `nat_arithmetic`, but not yet for heavier `Finset` or fallback-probe cases.
-  P2C.9 adds an offline benchmark-report decision gate, but it also does not
-  enable the experimental strategy by default. Any opt-in remains an explicit
-  operator decision with rollback to `mathlib`.
+- Lean import strategy selection now recommends
+  `AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback` by default,
+  with `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` as the rollback value. The
+  generated strategy still runs real Lean, accepts only `PASS_WITH_SORRY`, and
+  falls back to full Mathlib on any generated-import failure. Operator
+  benchmark evidence includes a complex `Finset` generated-import example
+  around 25s versus about 526s with full `Mathlib`; this is still direct
+  checker evidence, not a claim that every live `/formalize` request is fast.
+- Public async queue defaults now use
+  `AI4MATH_FORMALIZE_MAX_CONCURRENT=2` and
+  `AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2`. Queue worker heartbeat, complete, and
+  fail paths remain owner-guarded so a stale worker cannot mark a reclaimed job
+  terminal.
+- LLM bad/malformed response handling now retries once by default through
+  `AI4MATH_LLM_BAD_RESPONSE_RETRIES=1`, records retry count/reason/timing
+  metadata, and still rejects persistent `provider_bad_response` failures
+  clearly. Network/quota/auth failures are not retried indefinitely.
 - API `/formalize` execution is now async by default through the P4B
   DB-backed queue. Direct `FormalizationPipeline.run(...)` remains
   synchronous for internal callers and tests that use the pipeline directly.
@@ -692,12 +698,10 @@
 
 ## Deferred
 
-- Limited production opt-in for `generated_with_mathlib_fallback`, if ever,
-  remains deferred until an operator runs representative direct-checker
-  benchmarks, analyzes the JSON reports with the P2C.9 offline decision gate,
-  explicitly approves the limited scope, verifies rollback, and accepts that
-  this is not public `/formalize` latency evidence or semantic correctness
-  proof. Default production stays `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+- Further domain-specific import-strategy tuning remains deferred. Any future
+  case-family change still needs direct-checker evidence, fallback analysis,
+  rollback readiness, and the unchanged rule that Lean checking plus semantic
+  validation and human review are required.
 - Native warm Lean worker/service work after P2C closeout if narrow
   imports are not enough: prove a real warm Lean/Mathlib runtime behind the
   existing worker/backend flag, with parity, isolation, timeout, memory-bound,

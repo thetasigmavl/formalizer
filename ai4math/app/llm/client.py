@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from json import JSONDecodeError
 from typing import Any, Generic, Protocol, Sequence, TypeVar
@@ -102,11 +103,15 @@ class LLMClient:
         prompt_store: PromptStore | None = None,
         default_temperature: float = 0.0,
         default_max_tokens: int = 2048,
+        bad_response_retries: int = 1,
     ) -> None:
+        if bad_response_retries < 0:
+            raise ValueError("bad_response_retries must be at least 0")
         self.provider = provider
         self.prompt_store = prompt_store or PromptStore()
         self.default_temperature = default_temperature
         self.default_max_tokens = default_max_tokens
+        self.bad_response_retries = bad_response_retries
 
     def canonicalize(
         self,
@@ -212,51 +217,142 @@ class LLMClient:
         prompt_template = self.prompt_store.load(prompt_name)
         request_data = to_jsonable(request)
         prompt = render_prompt(prompt_template, request_data)
-        try:
-            raw_response = self.provider.complete(
-                prompt_name=prompt_name,
-                prompt=prompt,
-                temperature=resolved_temperature,
-                max_tokens=resolved_max_tokens,
-            )
-        except Exception as exc:
-            error_info = provider_error_info_from_exception(exc) or classify_provider_error(
-                message=str(exc),
-                exception=exc,
-            )
-            raise LLMProviderCallError(
-                "Provider request failed for "
-                f"provider {self._provider_name!r}, model {self._model_name!r}, "
-                f"prompt {prompt_name!r}: {error_info.error_type}: {error_info.message}",
-                error_info=error_info,
-            ) from exc
-        parsed_response = self._parse_json(raw_response, prompt_name)
+        retry_events: list[dict[str, Any]] = []
+        total_started_at = time.monotonic()
+        prompt_for_attempt = prompt
+        max_attempts = self.bad_response_retries + 1
 
-        try:
-            response = response_schema.from_dict(parsed_response)  # type: ignore[attr-defined]
-        except SchemaValidationError as exc:
-            raise LLMResponseSchemaError(
-                f"Schema validation failed for prompt {prompt_name!r}: {exc}",
-                error_info=ProviderErrorInfo(
+        for attempt_index in range(max_attempts):
+            attempt_number = attempt_index + 1
+            attempt_started_at = time.monotonic()
+            try:
+                raw_response = self.provider.complete(
+                    prompt_name=prompt_name,
+                    prompt=prompt_for_attempt,
+                    temperature=resolved_temperature,
+                    max_tokens=resolved_max_tokens,
+                )
+            except Exception as exc:
+                attempt_duration_ms = _elapsed_ms(attempt_started_at)
+                error_info = (
+                    provider_error_info_from_exception(exc)
+                    or classify_provider_error(
+                        message=str(exc),
+                        exception=exc,
+                    )
+                )
+                if self._should_retry_bad_response(error_info, attempt_index):
+                    retry_events.append(
+                        _retry_event(
+                            attempt_number=attempt_number,
+                            error_info=error_info,
+                            duration_ms=attempt_duration_ms,
+                        )
+                    )
+                    prompt_for_attempt = _retry_prompt(
+                        prompt,
+                        prompt_name=prompt_name,
+                        reason=error_info.message,
+                    )
+                    continue
+                augmented_info = _with_retry_metadata(
+                    error_info,
+                    retry_events=retry_events,
+                    attempt_count=attempt_number,
+                    duration_ms=_elapsed_ms(total_started_at),
+                    retries_configured=self.bad_response_retries,
+                )
+                raise LLMProviderCallError(
+                    "Provider request failed for "
+                    f"provider {self._provider_name!r}, model {self._model_name!r}, "
+                    f"prompt {prompt_name!r}: "
+                    f"{augmented_info.error_type}: {augmented_info.message}",
+                    error_info=augmented_info,
+                ) from exc
+
+            try:
+                parsed_response = self._parse_json(raw_response, prompt_name)
+                response = response_schema.from_dict(parsed_response)  # type: ignore[attr-defined]
+            except LLMResponseError as exc:
+                attempt_duration_ms = _elapsed_ms(attempt_started_at)
+                error_info = exc.error_info or ProviderErrorInfo(
+                    error_type=PROVIDER_BAD_RESPONSE,
+                    message="Provider response could not be parsed",
+                    retryable=False,
+                )
+                if self._should_retry_bad_response(error_info, attempt_index):
+                    retry_events.append(
+                        _retry_event(
+                            attempt_number=attempt_number,
+                            error_info=error_info,
+                            duration_ms=attempt_duration_ms,
+                        )
+                    )
+                    prompt_for_attempt = _retry_prompt(
+                        prompt,
+                        prompt_name=prompt_name,
+                        reason=error_info.message,
+                    )
+                    continue
+                _raise_response_error_with_retry_metadata(
+                    exc,
+                    retry_events=retry_events,
+                    attempt_count=attempt_number,
+                    duration_ms=_elapsed_ms(total_started_at),
+                    retries_configured=self.bad_response_retries,
+                )
+            except SchemaValidationError as exc:
+                attempt_duration_ms = _elapsed_ms(attempt_started_at)
+                error_info = ProviderErrorInfo(
                     error_type=PROVIDER_BAD_RESPONSE,
                     message="Provider response JSON did not match the expected schema",
                     retryable=False,
-                ),
-            ) from exc
+                )
+                response_error = LLMResponseSchemaError(
+                    f"Schema validation failed for prompt {prompt_name!r}: {exc}",
+                    error_info=error_info,
+                )
+                if self._should_retry_bad_response(error_info, attempt_index):
+                    retry_events.append(
+                        _retry_event(
+                            attempt_number=attempt_number,
+                            error_info=error_info,
+                            duration_ms=attempt_duration_ms,
+                        )
+                    )
+                    prompt_for_attempt = _retry_prompt(
+                        prompt,
+                        prompt_name=prompt_name,
+                        reason=error_info.message,
+                    )
+                    continue
+                _raise_response_error_with_retry_metadata(
+                    response_error,
+                    retry_events=retry_events,
+                    attempt_count=attempt_number,
+                    duration_ms=_elapsed_ms(total_started_at),
+                    retries_configured=self.bad_response_retries,
+                )
 
-        record = LLMCallRecord(
-            provider=self._provider_name,
-            model=self._model_name,
-            prompt_name=prompt_name,
-            prompt_version=prompt_template.version,
-            prompt_hash=prompt_template.prompt_hash,
-            temperature=resolved_temperature,
-            max_tokens=resolved_max_tokens,
-            raw_response=raw_response,
-            parsed_response=parsed_response,
-            provider_config=self._provider_config,
-        )
-        return LLMCallResult(data=response, record=record)
+            record = LLMCallRecord(
+                provider=self._provider_name,
+                model=self._model_name,
+                prompt_name=prompt_name,
+                prompt_version=prompt_template.version,
+                prompt_hash=prompt_template.prompt_hash,
+                temperature=resolved_temperature,
+                max_tokens=resolved_max_tokens,
+                raw_response=raw_response,
+                parsed_response=parsed_response,
+                provider_config=self._provider_config,
+                attempt_count=attempt_number,
+                retry_count=len(retry_events),
+                retry_events=retry_events,
+                duration_ms=_elapsed_ms(total_started_at),
+            )
+            return LLMCallResult(data=response, record=record)
+
+        raise RuntimeError("LLM retry loop exhausted without returning or raising")
 
     def _parse_json(self, raw_response: str, prompt_name: str) -> dict[str, Any]:
         try:
@@ -288,6 +384,16 @@ class LLMClient:
             )
         return parsed
 
+    def _should_retry_bad_response(
+        self,
+        error_info: ProviderErrorInfo,
+        attempt_index: int,
+    ) -> bool:
+        return (
+            error_info.error_type == PROVIDER_BAD_RESPONSE
+            and attempt_index < self.bad_response_retries
+        )
+
     @property
     def _provider_name(self) -> str:
         return str(getattr(self.provider, "provider_name", self.provider.__class__.__name__))
@@ -302,6 +408,85 @@ class LLMClient:
         if not isinstance(value, dict):
             return {}
         return {str(key): item for key, item in value.items()}
+
+
+def _elapsed_ms(started_at: float) -> float:
+    return round(max(0.0, time.monotonic() - started_at) * 1000.0, 3)
+
+
+def _retry_event(
+    *,
+    attempt_number: int,
+    error_info: ProviderErrorInfo,
+    duration_ms: float,
+) -> dict[str, Any]:
+    return {
+        "attempt": attempt_number,
+        "error_type": error_info.error_type,
+        "reason": error_info.message,
+        "duration_ms": duration_ms,
+    }
+
+
+def _retry_prompt(original_prompt: str, *, prompt_name: str, reason: str) -> str:
+    return (
+        f"{original_prompt}\n\n"
+        "The previous response for this AI4Math "
+        f"{prompt_name} request was rejected because: {reason}. "
+        "Retry once by returning exactly one valid JSON object for the same schema. "
+        "Do not include Markdown fences, prose, comments, or extra text."
+    )
+
+
+def _with_retry_metadata(
+    error_info: ProviderErrorInfo,
+    *,
+    retry_events: Sequence[dict[str, Any]],
+    attempt_count: int,
+    duration_ms: float,
+    retries_configured: int,
+) -> ProviderErrorInfo:
+    details = dict(error_info.details)
+    details.update(
+        {
+            "llm_attempt_count": attempt_count,
+            "llm_bad_response_retry_count": len(retry_events),
+            "llm_bad_response_retries_configured": retries_configured,
+            "llm_retry_events": [dict(event) for event in retry_events],
+            "llm_total_duration_ms": duration_ms,
+        }
+    )
+    return ProviderErrorInfo(
+        error_type=error_info.error_type,
+        message=error_info.message,
+        status_code=error_info.status_code,
+        provider_code=error_info.provider_code,
+        retryable=error_info.retryable,
+        details=details,
+    )
+
+
+def _raise_response_error_with_retry_metadata(
+    exc: LLMResponseError,
+    *,
+    retry_events: Sequence[dict[str, Any]],
+    attempt_count: int,
+    duration_ms: float,
+    retries_configured: int,
+) -> None:
+    error_info = exc.error_info or ProviderErrorInfo(
+        error_type=PROVIDER_BAD_RESPONSE,
+        message="Provider response could not be parsed",
+        retryable=False,
+    )
+    augmented_info = _with_retry_metadata(
+        error_info,
+        retry_events=retry_events,
+        attempt_count=attempt_count,
+        duration_ms=duration_ms,
+        retries_configured=retries_configured,
+    )
+    raise exc.__class__(str(exc), error_info=augmented_info) from exc.__cause__
 
 
 __all__: Sequence[str] = (

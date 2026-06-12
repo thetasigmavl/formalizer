@@ -9,7 +9,11 @@ from pathlib import Path
 
 from app.core.config import AppSettings, ConfigurationError, load_settings
 from app.core.formalize_queue import FormalizeQueueConfig, FormalizeQueueService
-from app.core.formalize_queue_admin import recover_stale_queue_jobs, summarize_queue
+from app.core.formalize_queue_admin import (
+    recover_running_queue_job,
+    recover_stale_queue_jobs,
+    summarize_queue,
+)
 from app.core.pipeline import FormalizationInput, FormalizationPipeline
 from app.core.status import TaskStatus
 from app.db.models import FormalizeQueueJobModel
@@ -236,6 +240,19 @@ class FormalizeQueueP4FTests(unittest.TestCase):
             self.assertEqual(summary["summary"]["queued_count"], 1)
             self.assertEqual(summary["summary"]["running_count"], 2)
             self.assertEqual(summary["summary"]["stale_running_count"], 1)
+            self.assertEqual(summary["summary"]["queued"], 1)
+            self.assertEqual(summary["summary"]["running"], 2)
+            self.assertEqual(summary["summary"]["stale"], 1)
+            active_jobs = summary["summary"]["active_jobs"]
+            self.assertEqual(len(active_jobs), 3)
+            by_task_id = {job["task_id"]: job for job in active_jobs}
+            self.assertEqual(by_task_id[stale.task_id]["state"], "RUNNING")
+            self.assertTrue(by_task_id[stale.task_id]["stale"])
+            self.assertEqual(by_task_id[queued.task_id]["state"], "QUEUED")
+            self.assertEqual(by_task_id[queued.task_id]["queue_position"], 1)
+            self.assertIn("age_seconds", by_task_id[queued.task_id])
+            self.assertIn("lease_expires_at", by_task_id[stale.task_id])
+            self.assertIn("attempt_count", by_task_id[stale.task_id])
 
             dry_run = recover_stale_queue_jobs(
                 repository,
@@ -280,6 +297,66 @@ class FormalizeQueueP4FTests(unittest.TestCase):
                 self.assertEqual(fresh_job.state, "RUNNING")
                 self.assertEqual(fresh_job.locked_by, "fresh-worker")
                 self.assertEqual(queued_job.state, "QUEUED")
+
+    def test_recover_running_dry_run_and_apply_specific_job(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, session_factory = self.make_sql_repository(tmp_dir)
+            pipeline = self.make_pipeline(repository)
+            target = self.create_queued_task(pipeline, repository)
+            other = self.create_queued_task(pipeline, repository)
+            base = datetime(2026, 6, 12, 12, 0, tzinfo=timezone.utc)
+
+            repository.claim_next_formalize_queue_job(
+                "target-worker",
+                lease_seconds=30,
+                now=base,
+            )
+            repository.claim_next_formalize_queue_job(
+                "other-worker",
+                lease_seconds=30,
+                now=base,
+            )
+
+            dry_run = recover_running_queue_job(
+                repository,
+                task_id=target.task_id,
+                now=base + timedelta(seconds=1),
+                apply=False,
+            )
+            self.assertTrue(dry_run["dry_run"])
+            self.assertEqual(dry_run["recovery"]["requeued_count"], 0)
+            self.assertTrue(dry_run["recovery"]["was_running"])
+
+            with session_factory() as session:
+                target_job = session.get(FormalizeQueueJobModel, target.task_id)
+                self.assertIsNotNone(target_job)
+                assert target_job is not None
+                self.assertEqual(target_job.state, "RUNNING")
+                self.assertEqual(target_job.locked_by, "target-worker")
+
+            applied = recover_running_queue_job(
+                repository,
+                task_id=target.task_id,
+                now=base + timedelta(seconds=2),
+                apply=True,
+            )
+            self.assertFalse(applied["dry_run"])
+            self.assertEqual(applied["recovery"]["requeued_count"], 1)
+            self.assertEqual(applied["summary_after"]["queued_count"], 1)
+            self.assertEqual(applied["summary_after"]["running_count"], 1)
+
+            with session_factory() as session:
+                target_job = session.get(FormalizeQueueJobModel, target.task_id)
+                other_job = session.get(FormalizeQueueJobModel, other.task_id)
+                self.assertIsNotNone(target_job)
+                self.assertIsNotNone(other_job)
+                assert target_job is not None
+                assert other_job is not None
+                self.assertEqual(target_job.state, "QUEUED")
+                self.assertIsNone(target_job.locked_by)
+                self.assertIsNone(target_job.lease_expires_at)
+                self.assertEqual(other_job.state, "RUNNING")
+                self.assertEqual(other_job.locked_by, "other-worker")
 
     def make_pipeline(self, repository) -> FormalizationPipeline:  # type: ignore[no-untyped-def]
         return FormalizationPipeline(

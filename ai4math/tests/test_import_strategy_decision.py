@@ -24,6 +24,7 @@ from app.lean.import_strategy_decision import (
 from app.lean.imports import (
     DEFAULT_LEAN_IMPORT_STRATEGY,
     GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY,
+    MATHLIB_IMPORT_STRATEGY,
 )
 from app.lean.parser import LeanCheckStatus
 
@@ -35,9 +36,9 @@ class ImportStrategyDecisionTests(unittest.TestCase):
         report = benchmark_report(
             cases=[case("nat_arithmetic", CASE_GROUP_LIGHT), case("int_arithmetic", CASE_GROUP_REPRESENTATIVE)],
             runs=[
-                run("nat_arithmetic", DEFAULT_LEAN_IMPORT_STRATEGY, 100.0),
+                run("nat_arithmetic", MATHLIB_IMPORT_STRATEGY, 100.0),
                 run("nat_arithmetic", GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY, 10.0),
-                run("int_arithmetic", DEFAULT_LEAN_IMPORT_STRATEGY, 120.0),
+                run("int_arithmetic", MATHLIB_IMPORT_STRATEGY, 120.0),
                 run("int_arithmetic", GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY, 12.0),
             ],
         )
@@ -69,7 +70,7 @@ class ImportStrategyDecisionTests(unittest.TestCase):
         report = benchmark_report(
             cases=[case("nat_arithmetic", CASE_GROUP_LIGHT)],
             runs=[
-                run("nat_arithmetic", DEFAULT_LEAN_IMPORT_STRATEGY, 100.0),
+                run("nat_arithmetic", MATHLIB_IMPORT_STRATEGY, 100.0),
                 run("nat_arithmetic", GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY, 10.0),
             ],
         )
@@ -88,7 +89,7 @@ class ImportStrategyDecisionTests(unittest.TestCase):
         report = benchmark_report(
             cases=[case("nat_arithmetic", CASE_GROUP_LIGHT)],
             runs=[
-                run("nat_arithmetic", DEFAULT_LEAN_IMPORT_STRATEGY, 100.0),
+                run("nat_arithmetic", MATHLIB_IMPORT_STRATEGY, 100.0),
                 run("nat_arithmetic", GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY, 10.0),
             ],
         )
@@ -103,7 +104,7 @@ class ImportStrategyDecisionTests(unittest.TestCase):
         report = benchmark_report(
             cases=[case("finset_probe", CASE_GROUP_REPRESENTATIVE)],
             runs=[
-                run("finset_probe", DEFAULT_LEAN_IMPORT_STRATEGY, 120.0),
+                run("finset_probe", MATHLIB_IMPORT_STRATEGY, 120.0),
                 run(
                     "finset_probe",
                     GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY,
@@ -130,7 +131,7 @@ class ImportStrategyDecisionTests(unittest.TestCase):
         report = benchmark_report(
             cases=[case("timeout_case", CASE_GROUP_REPRESENTATIVE)],
             runs=[
-                run("timeout_case", DEFAULT_LEAN_IMPORT_STRATEGY, 120.0),
+                run("timeout_case", MATHLIB_IMPORT_STRATEGY, 120.0),
                 run(
                     "timeout_case",
                     GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY,
@@ -160,7 +161,7 @@ class ImportStrategyDecisionTests(unittest.TestCase):
             aborted=True,
             cases=[case("int_arithmetic", CASE_GROUP_REPRESENTATIVE)],
             runs=[
-                run("int_arithmetic", DEFAULT_LEAN_IMPORT_STRATEGY, 120.0),
+                run("int_arithmetic", MATHLIB_IMPORT_STRATEGY, 120.0),
                 run("int_arithmetic", GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY, 12.0),
             ],
         )
@@ -182,7 +183,7 @@ class ImportStrategyDecisionTests(unittest.TestCase):
         report = benchmark_report(
             cases=[case("finset_odd_sum", CASE_GROUP_HEAVY)],
             runs=[
-                run("finset_odd_sum", DEFAULT_LEAN_IMPORT_STRATEGY, 400.0),
+                run("finset_odd_sum", MATHLIB_IMPORT_STRATEGY, 400.0),
                 run("finset_odd_sum", GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY, 40.0),
             ],
         )
@@ -198,7 +199,7 @@ class ImportStrategyDecisionTests(unittest.TestCase):
         report = benchmark_report(
             cases=[case("int_arithmetic", CASE_GROUP_REPRESENTATIVE)],
             runs=[
-                run("int_arithmetic", DEFAULT_LEAN_IMPORT_STRATEGY, 20.0),
+                run("int_arithmetic", MATHLIB_IMPORT_STRATEGY, 20.0),
                 run("int_arithmetic", GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY, 12.0),
             ],
         )
@@ -216,7 +217,7 @@ class ImportStrategyDecisionTests(unittest.TestCase):
         report = benchmark_report(
             cases=[case("int_arithmetic", CASE_GROUP_REPRESENTATIVE)],
             runs=[
-                run("int_arithmetic", DEFAULT_LEAN_IMPORT_STRATEGY, 120.0),
+                run("int_arithmetic", MATHLIB_IMPORT_STRATEGY, 120.0),
                 run("int_arithmetic", GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY, 12.0),
             ],
         )
@@ -242,7 +243,7 @@ class ImportStrategyDecisionTests(unittest.TestCase):
         report = benchmark_report(
             cases=[case("finset_odd_sum", CASE_GROUP_HEAVY)],
             runs=[
-                run("finset_odd_sum", DEFAULT_LEAN_IMPORT_STRATEGY, 400.0),
+                run("finset_odd_sum", MATHLIB_IMPORT_STRATEGY, 400.0),
                 run("finset_odd_sum", GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY, 40.0),
             ],
         )

@@ -20,9 +20,9 @@ from app.lean.checker import (
     check_lean_candidate,
 )
 from app.lean.imports import (
-    DEFAULT_LEAN_IMPORT_STRATEGY,
     GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY,
     LEAN_IMPORT_STRATEGY_ENV,
+    MATHLIB_IMPORT_STRATEGY,
     normalize_import_strategy,
 )
 from app.lean.parser import LeanCheckStatus
@@ -33,7 +33,7 @@ CheckCallable = Callable[..., LeanCheckResult]
 ProgressCallable = Callable[[str, Mapping[str, Any]], None]
 DEFAULT_REPORT_PATH = Path("benchmarks/reports/p2c8-lean-import-strategy.json")
 DEFAULT_STRATEGIES = (
-    DEFAULT_LEAN_IMPORT_STRATEGY,
+    MATHLIB_IMPORT_STRATEGY,
     GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY,
 )
 CASE_GROUP_LIGHT = "light"
@@ -732,7 +732,7 @@ def compute_case_decisions(
     decisions: list[JsonDict] = []
     for case_id in sorted(by_case):
         generated = by_case[case_id].get(GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY)
-        mathlib = by_case[case_id].get(DEFAULT_LEAN_IMPORT_STRATEGY)
+        mathlib = by_case[case_id].get(MATHLIB_IMPORT_STRATEGY)
         classification, reason = classify_case_decision(generated, mathlib)
         decisions.append(
             {
@@ -1007,7 +1007,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=[],
         help=(
             f"Import strategy to run. May be repeated. Defaults to "
-            f"{DEFAULT_LEAN_IMPORT_STRATEGY} and "
+            f"{MATHLIB_IMPORT_STRATEGY} and "
             f"{GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY}. "
             f"Equivalent to ${LEAN_IMPORT_STRATEGY_ENV} values."
         ),

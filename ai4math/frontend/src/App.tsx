@@ -32,9 +32,12 @@ import {
   rejectCandidate
 } from "./api";
 
-const DEFAULT_API_BASE_URL =
-  import.meta.env.VITE_AI4MATH_API_BASE_URL || "http://127.0.0.1:8000";
 const PUBLIC_MODE = envFlag(import.meta.env.VITE_AI4MATH_PUBLIC_MODE);
+const DEFAULT_API_BASE_URL =
+  import.meta.env.VITE_AI4MATH_API_BASE_URL ||
+  (PUBLIC_MODE && typeof window !== "undefined"
+    ? window.location.origin
+    : "http://127.0.0.1:8000");
 
 const STORAGE_BASE_URL = "ai4math.api_base_url";
 const STORAGE_PRODUCT_KEY = "ai4math.product_api_key";
@@ -70,7 +73,8 @@ interface AppError {
 function App() {
   const [apiBaseUrl, setApiBaseUrl] = useStoredString(
     STORAGE_BASE_URL,
-    DEFAULT_API_BASE_URL
+    DEFAULT_API_BASE_URL,
+    { persist: !PUBLIC_MODE }
   );
   const [productApiKey, setProductApiKey] = useStoredString(STORAGE_PRODUCT_KEY, "", {
     persist: !PUBLIC_MODE
@@ -385,14 +389,16 @@ function App() {
           >
             <RefreshCw aria-hidden="true" />
           </button>
-          <label className="compact-field base-url-field">
-            <span>API base URL</span>
-            <input
-              value={apiBaseUrl}
-              onChange={(event) => setApiBaseUrl(event.target.value)}
-              placeholder="http://127.0.0.1:8000"
-            />
-          </label>
+          {!PUBLIC_MODE ? (
+            <label className="compact-field base-url-field">
+              <span>API base URL</span>
+              <input
+                value={apiBaseUrl}
+                onChange={(event) => setApiBaseUrl(event.target.value)}
+                placeholder="http://127.0.0.1:8000"
+              />
+            </label>
+          ) : null}
           {!PUBLIC_MODE ? (
             <label className="compact-field key-field">
               <span>Product API key</span>

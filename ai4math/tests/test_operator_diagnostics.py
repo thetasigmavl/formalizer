@@ -63,6 +63,12 @@ class OperatorDiagnosticsTests(unittest.TestCase):
             self.assertEqual(payload["checks"]["config"]["database_kind"], "sqlite")
             self.assertEqual(payload["checks"]["config"]["product_key_count"], 1)
             self.assertTrue(payload["checks"]["config"]["redis_configured"])
+            self.assertEqual(payload["checks"]["config"]["llm_bad_response_retries"], 1)
+            self.assertEqual(
+                payload["checks"]["config"]["lean_import_strategy"],
+                "generated_with_mathlib_fallback",
+            )
+            self.assertTrue(payload["checks"]["config"]["lean_fast_path_enabled"])
             self.assertNotIn(database_url, output)
             self.assertNotIn("sqlite:///", output)
             self.assertNotIn(FAKE_OPENAI_KEY, output)
@@ -173,6 +179,12 @@ class OperatorDiagnosticsTests(unittest.TestCase):
                 ],
                 1,
             )
+            active_jobs = warning_result.payload["checks"]["queue"]["summary"][
+                "active_jobs"
+            ]
+            self.assertEqual(active_jobs[0]["task_id"], task.task_id)
+            self.assertEqual(active_jobs[0]["state"], "RUNNING")
+            self.assertIn("age_seconds", active_jobs[0])
             self.assertTrue(warning_result.payload["warnings"])
 
             fail_result = run_operator_diagnostics(

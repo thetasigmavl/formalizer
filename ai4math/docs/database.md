@@ -164,9 +164,13 @@ worker's reclaimed job terminal.
 
 The internal queue admin helper uses repository methods only; it does not add
 runtime schema mutation or public API routes. It can summarize counts and
-identify stale `RUNNING` jobs. Stale recovery is dry-run unless explicitly
-applied, and applied recovery only changes expired `RUNNING` jobs back to
-`QUEUED` while clearing `locked_by` and `lease_expires_at`.
+identify active jobs with non-sensitive fields: `task_id`, `state`,
+`age_seconds`, `lease_expires_at`, and `attempt_count`. Stale recovery is
+dry-run unless explicitly applied, and applied recovery only changes expired
+`RUNNING` jobs back to `QUEUED` while clearing `locked_by` and
+`lease_expires_at`. Operators can also dry-run or apply recovery for one
+specified `RUNNING` job with `recover-running --task-id ...`; this is still an
+internal CLI helper, not a public route.
 
 Shutdown does not mark a `RUNNING` job terminal. If a process exits while work
 is in flight, a later worker may reclaim it after the lease expires.

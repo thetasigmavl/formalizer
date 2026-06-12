@@ -447,11 +447,45 @@ class InMemoryFormalizationRepository:
                     job["lease_expires_at"] = None
                     job["finished_at"] = None
                     job["updated_at"] = resolved_now
+                    task = self._tasks.get(str(job["task_id"]))
+                    if task is not None and task.get("status") == "RUNNING":
+                        task["status"] = "PENDING"
             return {
                 "dry_run": not apply,
                 "stale_running_count": len(stale_jobs),
                 "requeued_count": len(stale_jobs) if apply else 0,
                 "stale_task_ids": stale_task_ids,
+            }
+
+    def requeue_formalize_queue_job(
+        self,
+        task_id: str,
+        *,
+        now: datetime | None = None,
+        apply: bool = False,
+    ) -> JsonDict:
+        resolved_now = _normalize_datetime(now)
+        with self._lock:
+            job = self._formalize_queue_jobs.get(task_id)
+            previous_state = str(job.get("state")) if job is not None else None
+            matched = job is not None
+            was_running = bool(job is not None and job.get("state") == "RUNNING")
+            if apply and was_running:
+                job["state"] = "QUEUED"
+                job["locked_by"] = None
+                job["lease_expires_at"] = None
+                job["finished_at"] = None
+                job["updated_at"] = resolved_now
+                task = self._tasks.get(task_id)
+                if task is not None and task.get("status") == "RUNNING":
+                    task["status"] = "PENDING"
+            return {
+                "dry_run": not apply,
+                "task_id": task_id,
+                "matched": matched,
+                "previous_state": previous_state,
+                "was_running": was_running,
+                "requeued_count": 1 if apply and was_running else 0,
             }
 
     def _require_task(self, task_id: str) -> JsonDict:
@@ -1007,6 +1041,10 @@ class SqlAlchemyFormalizationRepository:
                     job.lease_expires_at = None
                     job.finished_at = None
                     job.updated_at = resolved_now
+                    task = session.get(FormalizationTaskModel, job.task_id)
+                    if task is not None and task.status == "RUNNING":
+                        task.status = "PENDING"
+                        task.updated_at = resolved_now
                 session.commit()
             else:
                 session.rollback()
@@ -1015,6 +1053,41 @@ class SqlAlchemyFormalizationRepository:
                 "stale_running_count": len(stale_jobs),
                 "requeued_count": len(stale_jobs) if apply else 0,
                 "stale_task_ids": stale_task_ids,
+            }
+
+    def requeue_formalize_queue_job(
+        self,
+        task_id: str,
+        *,
+        now: datetime | None = None,
+        apply: bool = False,
+    ) -> JsonDict:
+        resolved_now = _normalize_datetime(now)
+        with self.session_factory() as session:
+            job = session.get(FormalizeQueueJobModel, task_id)
+            previous_state = job.state if job is not None else None
+            matched = job is not None
+            was_running = bool(job is not None and job.state == "RUNNING")
+            if apply and was_running:
+                job.state = "QUEUED"
+                job.locked_by = None
+                job.lease_expires_at = None
+                job.finished_at = None
+                job.updated_at = resolved_now
+                task = session.get(FormalizationTaskModel, task_id)
+                if task is not None and task.status == "RUNNING":
+                    task.status = "PENDING"
+                    task.updated_at = resolved_now
+                session.commit()
+            else:
+                session.rollback()
+            return {
+                "dry_run": not apply,
+                "task_id": task_id,
+                "matched": matched,
+                "previous_state": previous_state,
+                "was_running": was_running,
+                "requeued_count": 1 if apply and was_running else 0,
             }
 
 
@@ -1366,6 +1439,7 @@ def _summarize_queue_job_records(
     jobs: Any,
     now: datetime,
 ) -> JsonDict:
+    job_records = list(jobs)
     counts = {
         "queued_count": 0,
         "running_count": 0,
@@ -1373,27 +1447,82 @@ def _summarize_queue_job_records(
         "succeeded_count": 0,
         "failed_count": 0,
     }
+    active_jobs: list[JsonDict] = []
     oldest_queued_age_seconds: float | None = None
-    for job in jobs:
+    queued_position = 0
+    for job in sorted(
+        job_records,
+        key=lambda item: _normalize_datetime(item.get("created_at")),
+    ):
         state = str(job.get("state") or "")
+        created_at = _normalize_datetime(job.get("created_at"))
+        age_seconds = round(max(0.0, (now - created_at).total_seconds()), 3)
         if state == "QUEUED":
             counts["queued_count"] += 1
-            created_at = _normalize_datetime(job.get("created_at"))
-            age = max(0.0, (now - created_at).total_seconds())
-            if oldest_queued_age_seconds is None or age > oldest_queued_age_seconds:
-                oldest_queued_age_seconds = age
+            queued_position += 1
+            if (
+                oldest_queued_age_seconds is None
+                or age_seconds > oldest_queued_age_seconds
+            ):
+                oldest_queued_age_seconds = age_seconds
+            active_jobs.append(
+                _queue_active_job_summary(
+                    job,
+                    state=state,
+                    age_seconds=age_seconds,
+                    queue_position=queued_position,
+                    stale=False,
+                )
+            )
         elif state == "RUNNING":
             counts["running_count"] += 1
-            if _is_stale_running_queue_job(job, now):
+            is_stale = _is_stale_running_queue_job(job, now)
+            if is_stale:
                 counts["stale_running_count"] += 1
+            active_jobs.append(
+                _queue_active_job_summary(
+                    job,
+                    state=state,
+                    age_seconds=age_seconds,
+                    queue_position=None,
+                    stale=is_stale,
+                )
+            )
         elif state == "SUCCEEDED":
             counts["succeeded_count"] += 1
         elif state == "FAILED":
             counts["failed_count"] += 1
     return {
         **counts,
+        "queued": counts["queued_count"],
+        "running": counts["running_count"],
+        "stale": counts["stale_running_count"],
+        "succeeded": counts["succeeded_count"],
+        "failed": counts["failed_count"],
+        "active_jobs": active_jobs,
         "oldest_queued_age_seconds": oldest_queued_age_seconds,
     }
+
+
+def _queue_active_job_summary(
+    job: Mapping[str, Any],
+    *,
+    state: str,
+    age_seconds: float,
+    queue_position: int | None,
+    stale: bool,
+) -> JsonDict:
+    summary = {
+        "task_id": str(job.get("task_id")),
+        "state": state,
+        "age_seconds": age_seconds,
+        "lease_expires_at": job.get("lease_expires_at"),
+        "attempt_count": int(job.get("attempt_count") or 0),
+        "stale": stale,
+    }
+    if queue_position is not None:
+        summary["queue_position"] = queue_position
+    return summary
 
 
 def _normalize_datetime(value: Any) -> datetime:

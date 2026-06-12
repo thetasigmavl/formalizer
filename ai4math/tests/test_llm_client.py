@@ -195,6 +195,56 @@ class LLMClientTests(unittest.TestCase):
 
         self.assertEqual(context.exception.error_info.error_type, PROVIDER_BAD_RESPONSE)
         self.assertFalse(context.exception.error_info.retryable)
+        self.assertEqual(
+            context.exception.error_info.details["llm_bad_response_retry_count"],
+            1,
+        )
+        self.assertEqual(context.exception.error_info.details["llm_attempt_count"], 2)
+
+    def test_bad_response_retries_once_and_then_succeeds(self) -> None:
+        responses = iter(
+            [
+                "not json",
+                {
+                    "language": "en",
+                    "canonical_english": "For every natural number n, n = n.",
+                    "ambiguities": [],
+                    "confidence": 0.99,
+                },
+            ]
+        )
+        provider = MockLLMProvider(
+            responses={
+                "canonicalizer": lambda _name, _prompt: next(responses),
+            }
+        )
+        client = LLMClient(provider, bad_response_retries=1)
+
+        result = client.canonicalize(CanonicalizerRequest(problem="n = n."))
+
+        self.assertEqual(result.data.language, "en")
+        self.assertEqual(len(provider.calls), 2)
+        self.assertEqual(result.record.attempt_count, 2)
+        self.assertEqual(result.record.retry_count, 1)
+        self.assertEqual(
+            result.record.retry_events[0]["error_type"],
+            PROVIDER_BAD_RESPONSE,
+        )
+        self.assertIn("previous response", provider.calls[1].prompt)
+
+    def test_bad_response_retry_exhaustion_keeps_clear_error_type(self) -> None:
+        provider = MockLLMProvider(responses={"canonicalizer": "not json"})
+        client = LLMClient(provider, bad_response_retries=1)
+
+        with self.assertRaises(MalformedLLMResponseError) as context:
+            client.canonicalize(CanonicalizerRequest(problem="n = n."))
+
+        info = context.exception.error_info
+        self.assertEqual(len(provider.calls), 2)
+        self.assertEqual(info.error_type, PROVIDER_BAD_RESPONSE)
+        self.assertEqual(info.details["llm_bad_response_retry_count"], 1)
+        self.assertEqual(info.details["llm_bad_response_retries_configured"], 1)
+        self.assertEqual(info.details["llm_attempt_count"], 2)
 
     def test_prompt_hash_and_version_are_recorded(self) -> None:
         provider = MockLLMProvider()

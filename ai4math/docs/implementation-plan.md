@@ -158,10 +158,12 @@ The recommended implementation is conservative:
    otherwise using `Mathlib`. The `imports` schema is backward-compatible as
    optional. The pipeline preserves candidate imports and applies only safe
    suggested modules under `Mathlib`, `Std`, or `Init` to the Lean code sent to
-   the checker. Suggestions remain untrusted; the checker still sanitizes and
-   the production default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. Do
-   not expand this phase into proof generation, automatic new definitions, or
-   broad multi-round repair loops.
+   the checker. Suggestions remain untrusted; the checker still sanitizes.
+   Current production recommendation uses
+   `AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback`, with
+   `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` available as an explicit rollback
+   override. Do not expand this phase into proof generation, automatic new
+   definitions, or broad multi-round repair loops.
 7. P2C.7 extend the operator direct checker benchmark with a more realistic
    theorem-statement corpus and a decision summary. Status: implemented, with
    a partial representative VPS direct-checker result recorded. The corpus
@@ -191,8 +193,9 @@ The recommended implementation is conservative:
    and writes partial reports on checker exceptions or `KeyboardInterrupt`
    when possible. Reports include `completed`, `aborted`, `error_count`,
    `started_at`, `finished_at`, `planned_runs`, and `completed_runs`.
-   Production default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`, and
-   `generated_with_mathlib_fallback` remains opt-in/experimental.
+   Current production recommendation is
+   `AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback`; `mathlib`
+   remains the explicit rollback strategy.
 9. P2C.9 use representative direct checker results to decide whether any
    low-risk domains or case shapes may opt in to narrow imports in production.
    Status: implemented as an offline decision gate in
@@ -206,9 +209,14 @@ The recommended implementation is conservative:
    switch. Do not treat direct checker results as public `/formalize` latency
    results.
 10. P2C.10 close out the Lean runtime/import-strategy phase and hand off to
-    P3A. Status: documented. Production default remains
-    `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; the experimental
-    `generated_with_mathlib_fallback` strategy remains opt-in only.
+    P3A. Status: documented. A later queue/runtime optimization pass changed
+    the product recommendation to
+    `AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback` after
+    representative direct-checker evidence showed large safe-import speedups,
+    including a complex `Finset` example around 25s versus about 526s with
+    full `Mathlib`. The strategy still accepts only real Lean
+    `PASS_WITH_SORRY` results and falls back to full `Mathlib` on any
+    generated-import failure.
 
 The preferred production target is a separate Lean checker service/container
 with a bounded queue and a long-lived warm Lean runtime inside it, if a local
@@ -243,11 +251,11 @@ AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
 P2C.9 now provides the offline decision gate for representative direct checker
 evidence. Only completed reports with stable `PASS_WITH_SORRY`, no generated
 fallback, no Lean failures, and a significant speedup on realistic candidates
-should justify an operator considering a limited opt-in. The benchmark must
-still not be confused with live public `/formalize` latency. The production
-default remains `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; do not list
-`generated_with_mathlib_fallback` as the production default. Native warm Lean
-worker, Lean LSP/REPL adapter, or separate checker service work remains
+should justify default changes. The benchmark must still not be confused with
+live public `/formalize` latency. Current production recommendation is
+`AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback`, with
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` as the rollback override. Native warm
+Lean worker, Lean LSP/REPL adapter, or separate checker service work remains
 available later if imports are not enough.
 
 After P2C closeout, the recommended next implementation phase is P3A:
@@ -329,7 +337,7 @@ Implemented smallest in-process async queue:
 
    ```text
    AI4MATH_ASYNC_FORMALIZE_ENABLED=true
-   AI4MATH_FORMALIZE_MAX_CONCURRENT=1
+   AI4MATH_FORMALIZE_MAX_CONCURRENT=2
    AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2
    ```
 

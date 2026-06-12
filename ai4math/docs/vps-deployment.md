@@ -79,16 +79,14 @@ seconds. P2C.5 has now verified a direct checker-only narrow-import result for
 `case=init_true`: `generated_with_mathlib_fallback` returned
 `PASS_WITH_SORRY` in `9.966s`, while `mathlib` returned `PASS_WITH_SORRY` in
 `440.143s`, with `fallback_runs=0`. This shows narrow imports are promising,
-but it is not a public `/formalize` latency result. Production should remain
-on `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. P2C.6 now connects
-prompt/candidate import suggestions to the existing safe checker path without
-changing that default. P2C.7 adds the closer-to-real direct checker corpus and
-decision report; P2C.8 hardens the helper with light/representative/heavy/all
-case groups, progress output, and partial reports before any
-production-default change. P2C.9 adds the offline decision gate over benchmark
-JSON reports; it is still not a production-default switch. Native warm Lean
-worker/server work remains later if narrow imports do not reduce direct
-checker latency enough.
+but it is not a public `/formalize` latency result. A later operator benchmark
+also measured a complex generated-import `Finset` example at about 25 seconds
+versus about 526 seconds with full `Mathlib`, so production now recommends
+`AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback`. This still
+runs Lean, accepts only `PASS_WITH_SORRY`, and falls back to full Mathlib on
+any generated-import failure. Roll back with
+`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`. Native warm Lean worker/server work
+remains later if imports are not enough.
 
 This does not expand scope. The system generates theorem statements with
 `by sorry`; it does not generate proofs. Lean `TIMEOUT`, `SYNTAX_ERROR`, and
@@ -117,7 +115,7 @@ Included:
   cron with 14-day local retention, non-mutating `/health` monitor cron,
   Docker `json-file` log limits, and Nginx logrotate dry-run/debug check
 - installed P1A host Nginx ingress abuse/cost guard for public `/formalize`
-- P4B database-backed async formalize queue v0 with max concurrency 1,
+- P4B database-backed async formalize queue v0 with max concurrency 2,
   bounded overflow rejection, queued-job recovery, and expired-lease reclaim
 - P4C optional Redis-backed request rate limiting in the application code,
   with memory backend still the default for the current VPS runbook
@@ -167,11 +165,14 @@ operator helper is available as:
 python -m app.core.formalize_queue_admin summary
 python -m app.core.formalize_queue_admin recover-stale
 python -m app.core.formalize_queue_admin recover-stale --apply
+python -m app.core.formalize_queue_admin recover-running --task-id <task-id>
+python -m app.core.formalize_queue_admin recover-running --task-id <task-id> --apply
 ```
 
-`recover-stale` is dry-run unless `--apply` is passed. This helper is not a
-public HTTP endpoint and does not implement Redis formalize queues,
-Celery/RQ-style workers, proof generation, repair loops, or trusted writes.
+`recover-stale` and `recover-running` are dry-run unless `--apply` is passed.
+This helper is not a public HTTP endpoint and does not implement Redis
+formalize queues, Celery/RQ-style workers, proof generation, repair loops, or
+trusted writes.
 
 P4G note: the repository now includes operator-only diagnostics:
 
@@ -360,6 +361,7 @@ AI4MATH_LLM_PROVIDER=openai
 OPENAI_API_KEY=replace-with-server-side-provider-key
 AI4MATH_OPENAI_BASE_URL=https://provider.example/v1
 AI4MATH_OPENAI_MODEL=gpt-5.5
+AI4MATH_LLM_BAD_RESPONSE_RETRIES=1
 
 AI4MATH_REQUIRE_API_KEY=false
 AI4MATH_API_KEYS=
@@ -368,7 +370,7 @@ AI4MATH_RATE_LIMIT_BACKEND=memory
 AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE=30
 AI4MATH_RATE_LIMIT_BURST=30
 AI4MATH_ASYNC_FORMALIZE_ENABLED=true
-AI4MATH_FORMALIZE_MAX_CONCURRENT=1
+AI4MATH_FORMALIZE_MAX_CONCURRENT=2
 AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2
 AI4MATH_FORMALIZE_QUEUE_LEASE_SECONDS=1200
 AI4MATH_FORMALIZE_QUEUE_POLL_SECONDS=1.0
@@ -380,6 +382,7 @@ AI4MATH_LOG_INCLUDE_INPUT_PREVIEW=false
 AI4MATH_DATABASE_URL=sqlite:////data/ai4math.db
 AI4MATH_LEAN_PROJECT_DIR=/lean-project
 AI4MATH_LEAN_TIMEOUT_SECONDS=600
+AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback
 AI4MATH_ENABLE_EXTERNAL_RETRIEVAL=false
 
 VITE_AI4MATH_PUBLIC_MODE=true
@@ -696,10 +699,10 @@ The first verified VPS result used
 This result is direct checker-only. It does not prove public `/formalize` is
 now fast, because real generated candidates may still contain `import Mathlib`.
 Only stable `PASS_WITH_SORRY`, low fallback frequency, and a significant
-direct-checker speedup on realistic cases should justify any later limited
-opt-in. If a benchmark times out, fails, falls back frequently, or does not
-show a clear direct-checker latency benefit while preserving failure
-semantics, keep production on:
+direct-checker speedup on realistic cases should justify a default change for
+that case family. If a benchmark times out, fails, falls back frequently, or
+does not show a clear direct-checker latency benefit while preserving failure
+semantics, use the rollback override:
 
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib
@@ -730,8 +733,11 @@ seconds to roughly 4-10 seconds in the direct checker benchmark under safe
 generated imports. It is not public `/formalize` end-to-end evidence.
 `finset_odd_sum`, `generated_import_fallback_probe`, and other heavier or
 closer-to-real cases did not complete in this result, so do not claim all
-common formalize requests speed up. Production default remains unchanged:
-`AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+common formalize requests speed up. Later operator benchmarking of a complex
+generated-import `Finset` example supported the current production
+recommendation:
+`AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback`, with
+`mathlib` as the rollback override.
 
 P2C.9 is now implemented as the offline decision gate over representative
 direct-checker benchmark JSON reports. It can identify limited opt-in
@@ -1108,8 +1114,9 @@ P4B async queue behavior:
   fail, and refresh calls prevent stale workers from marking jobs terminal
   after another worker has reclaimed them
 - internal queue inspection/recovery uses
-  `python -m app.core.formalize_queue_admin`; `recover-stale` is dry-run by
-  default and only mutates queue rows with `--apply`
+  `python -m app.core.formalize_queue_admin`; `recover-stale` and
+  `recover-running --task-id ...` are dry-run by default and only mutate queue
+  rows with `--apply`
 - operators should run Alembic migrations before PostgreSQL traffic; SQLite
   local/VPS MVP files still use the compatibility initialization path
 - Lean `TIMEOUT`, `SYNTAX_ERROR`, and other checker failures remain failed

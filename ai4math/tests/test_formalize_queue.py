@@ -197,6 +197,43 @@ class DurableFormalizeQueueTests(unittest.TestCase):
             )
             self.assertIsNone(second)
 
+    def test_concurrency_two_claims_distinct_queued_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, _session_factory = self.make_repository(tmp_dir)
+            pipeline = self.make_pipeline(repository)
+            task1 = self.create_queued_task(pipeline, repository)
+            task2 = self.create_queued_task(pipeline, repository)
+            now = datetime(2026, 6, 12, tzinfo=timezone.utc)
+
+            first = repository.claim_next_formalize_queue_job(
+                "worker-1",
+                lease_seconds=30,
+                now=now,
+            )
+            second = repository.claim_next_formalize_queue_job(
+                "worker-2",
+                lease_seconds=30,
+                now=now,
+            )
+            third = repository.claim_next_formalize_queue_job(
+                "worker-3",
+                lease_seconds=30,
+                now=now,
+            )
+
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(second)
+            self.assertIsNone(third)
+            assert first is not None
+            assert second is not None
+            self.assertEqual(
+                {first["task_id"], second["task_id"]},
+                {task1.task_id, task2.task_id},
+            )
+            self.assertEqual(first["state"], "RUNNING")
+            self.assertEqual(second["state"], "RUNNING")
+            self.assertNotEqual(first["locked_by"], second["locked_by"])
+
     def test_queue_full_uses_persisted_open_job_count(self) -> None:
         asyncio.run(self._test_queue_full_uses_persisted_open_job_count())
 

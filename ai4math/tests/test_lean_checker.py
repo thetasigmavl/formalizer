@@ -229,7 +229,7 @@ class LeanCheckerTests(unittest.TestCase):
         self.assertIsInstance(backend, SubprocessLeanCheckerBackend)
         self.assertEqual(backend.name, "subprocess")
 
-    def test_default_import_strategy_uses_mathlib(self) -> None:
+    def test_default_import_strategy_uses_generated_with_mathlib_fallback(self) -> None:
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
             write_minimal_lake_project(project_dir)
@@ -243,17 +243,47 @@ import Std
 
 set_option autoImplicit false
 
-theorem default_import_strategy_uses_mathlib : True := by
+theorem default_import_strategy_uses_generated_imports : True := by
   sorry
 """
             )
 
         self.assertTrue(result.passed)
-        self.assertEqual(result.import_strategy, "mathlib")
+        self.assertEqual(result.import_strategy, "generated_with_mathlib_fallback")
         self.assertFalse(result.import_fallback_used)
         self.assertEqual(len(result.import_attempts), 1)
-        self.assertEqual(result.import_attempts[0]["attempt"], "mathlib")
+        self.assertEqual(result.import_attempts[0]["attempt"], "generated")
         self.assertEqual(len(runner.calls), 1)
+        self.assertTrue(runner.candidates[0].startswith("import Std\n"))
+
+    def test_import_strategy_env_override_uses_mathlib(self) -> None:
+        runner = FakeLeanRunner()
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            with patch.dict(
+                "os.environ",
+                {"AI4MATH_LEAN_IMPORT_STRATEGY": "mathlib"},
+                clear=False,
+            ):
+                result = LeanChecker(
+                    project_dir=project_dir,
+                    runner=runner,
+                    fast_path_enabled=False,
+                ).check(
+                    """\
+import Std
+
+set_option autoImplicit false
+
+theorem env_override_import_strategy_uses_mathlib : True := by
+  sorry
+"""
+                )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(result.import_strategy, "mathlib")
+        self.assertFalse(result.import_fallback_used)
+        self.assertEqual(result.import_attempts[0]["attempt"], "mathlib")
         self.assertTrue(runner.candidates[0].startswith("import Mathlib\n"))
         self.assertNotIn("import Std", runner.candidates[0])
 
@@ -396,16 +426,16 @@ theorem fast_path_unknown_identifier_fallback : True := by
         self.assertEqual(runner.calls[0][0][0], "lean")
         self.assertEqual(runner.calls[1][0][:3], ("lake", "env", "lean"))
         self.assertTrue(runner.candidates[0].startswith("import Init\n"))
-        self.assertTrue(runner.candidates[1].startswith("import Mathlib\n"))
+        self.assertTrue(runner.candidates[1].startswith("import Std\n"))
         self.assertTrue(result.fast_path_attempted)
         self.assertFalse(result.fast_path_used)
         self.assertIn("UNKNOWN_IDENTIFIER", result.fast_path_fallback_reason or "")
         self.assertEqual(result.checker_command_kind, "lake_env_lean")
-        self.assertEqual(result.checked_imports, ("Mathlib",))
+        self.assertEqual(result.checked_imports, ("Std",))
         self.assertEqual(result.original_imports, ("Std",))
         self.assertEqual(
             [attempt["attempt"] for attempt in result.import_attempts],
-            ["init_fast_path", "mathlib"],
+            ["init_fast_path", "generated"],
         )
 
     def test_fast_path_unknown_identifier_does_not_fallback_for_explicit_init_only(self) -> None:

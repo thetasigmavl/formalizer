@@ -42,10 +42,13 @@ product API key:
 VITE_AI4MATH_PUBLIC_MODE=true npm run build
 ```
 
-Public mode hides the product API key field, does not read or write the stored
-product key value from browser `localStorage`, and does not send
-`X-AI4Math-API-Key`. The backend must use server-side provider credentials and
-should be configured with:
+Public mode hides API base URL, product API key, language, and domain controls.
+It uses the build-time API base URL when provided, otherwise the current site
+origin; it does not read or write stored API base URL or product key values from
+browser `localStorage`, and it does not send `X-AI4Math-API-Key`. Language and
+domain hints are omitted so the backend can auto-detect English/Chinese input
+and run with broad domain handling. The backend must use server-side provider
+credentials and should be configured with:
 
 ```text
 AI4MATH_REQUIRE_API_KEY=false
@@ -92,8 +95,8 @@ Generated `dist/` output and `node_modules/` are ignored by git.
 
 ## Container Static Server
 
-`frontend/Dockerfile` builds the workbench and serves `dist/` with nginx on
-port 80. It does not include provider or product keys. Public mode is selected
-at build time through the non-secret build arg
-`VITE_AI4MATH_PUBLIC_MODE=true`; controlled mode leaves it false and keeps the
-product API key input available.
+`frontend/Dockerfile` builds the frontend and serves `dist/` with nginx on port
+80. It does not include provider or product keys. Public mode is selected at
+build time through the non-secret build arg `VITE_AI4MATH_PUBLIC_MODE=true`;
+controlled mode sets it false and keeps the workbench connection controls
+available.

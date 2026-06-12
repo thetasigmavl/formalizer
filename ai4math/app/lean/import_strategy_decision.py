@@ -20,6 +20,7 @@ from app.lean.direct_benchmark import (
 from app.lean.imports import (
     DEFAULT_LEAN_IMPORT_STRATEGY,
     GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY,
+    MATHLIB_IMPORT_STRATEGY,
 )
 from app.lean.parser import LeanCheckStatus
 
@@ -150,7 +151,7 @@ def analyze_import_strategy_reports(
         "recommended_scope": (
             "limited to candidate_case_ids; this is not a production default switch"
             if ready
-            else "keep production on the default Mathlib import strategy"
+            else "keep production on the current configured import strategy"
         ),
         "candidate_case_ids": candidate_case_ids,
         "blocked_case_ids": blocked_case_ids,
@@ -324,7 +325,7 @@ def _evaluate_cases(
     evaluations: list[JsonDict] = []
     for case_id in sorted(by_case):
         generated = by_case[case_id].get(GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY)
-        mathlib = by_case[case_id].get(DEFAULT_LEAN_IMPORT_STRATEGY)
+        mathlib = by_case[case_id].get(MATHLIB_IMPORT_STRATEGY)
         case_group = case_groups.get(case_id, "unknown")
         reasons: list[str] = []
         eligible_for_analysis = case_group in config.allowed_case_groups

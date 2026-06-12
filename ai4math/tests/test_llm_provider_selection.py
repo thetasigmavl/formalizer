@@ -113,10 +113,11 @@ class LLMProviderSelectionTests(unittest.TestCase):
         self.assertIsNone(settings.lean_project_dir)
         self.assertEqual(settings.lean_timeout_seconds, 30.0)
         self.assertEqual(settings.lean_checker_backend, "subprocess")
-        self.assertEqual(settings.lean_import_strategy, "mathlib")
+        self.assertEqual(settings.lean_import_strategy, "generated_with_mathlib_fallback")
         self.assertIsNone(settings.lean_worker_command)
         self.assertEqual(settings.lean_worker_startup_timeout_seconds, 30.0)
         self.assertEqual(settings.lean_worker_max_checks, 100)
+        self.assertEqual(settings.llm_bad_response_retries, 1)
         self.assertEqual(settings.retrieval_timeout_seconds, 5.0)
         self.assertEqual(settings.external_retrieval_top_k, 5)
         self.assertEqual(settings.external_retrieval_max_top_k, 20)
@@ -216,10 +217,10 @@ class LLMProviderSelectionTests(unittest.TestCase):
 
     def test_lean_import_strategy_config_reads_environment(self) -> None:
         settings = load_settings(
-            {"AI4MATH_LEAN_IMPORT_STRATEGY": "generated_with_mathlib_fallback"}
+            {"AI4MATH_LEAN_IMPORT_STRATEGY": "mathlib"}
         )
 
-        self.assertEqual(settings.lean_import_strategy, "generated_with_mathlib_fallback")
+        self.assertEqual(settings.lean_import_strategy, "mathlib")
 
     def test_lean_import_strategy_config_rejects_unknown_value(self) -> None:
         with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LEAN_IMPORT_STRATEGY"):
@@ -229,8 +230,18 @@ class LLMProviderSelectionTests(unittest.TestCase):
         settings = load_settings({})
 
         self.assertTrue(settings.async_formalize_enabled)
-        self.assertEqual(settings.formalize_max_concurrent, 1)
+        self.assertEqual(settings.formalize_max_concurrent, 2)
         self.assertEqual(settings.formalize_queue_max_size, 2)
+
+    def test_llm_bad_response_retry_config_reads_environment(self) -> None:
+        settings = load_settings({"AI4MATH_LLM_BAD_RESPONSE_RETRIES": "0"})
+
+        self.assertEqual(settings.llm_bad_response_retries, 0)
+
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LLM_BAD_RESPONSE_RETRIES"):
+            load_settings({"AI4MATH_LLM_BAD_RESPONSE_RETRIES": "-1"})
+        with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LLM_BAD_RESPONSE_RETRIES"):
+            load_settings({"AI4MATH_LLM_BAD_RESPONSE_RETRIES": "3"})
 
     def test_async_formalize_queue_config_reads_environment(self) -> None:
         settings = load_settings(

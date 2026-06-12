@@ -25,7 +25,7 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_AI4MATH_API_BASE_URL: ${VITE_AI4MATH_API_BASE_URL:-}
-        VITE_AI4MATH_PUBLIC_MODE: ${VITE_AI4MATH_PUBLIC_MODE:-false}
+        VITE_AI4MATH_PUBLIC_MODE: ${VITE_AI4MATH_PUBLIC_MODE:-true}
     image: ai4math-frontend:local
     depends_on:
       - ai4math-api

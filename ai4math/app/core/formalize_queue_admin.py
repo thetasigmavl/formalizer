@@ -33,6 +33,14 @@ class QueueAdminRepository(Protocol):
         apply: bool = False,
     ) -> Mapping[str, Any]: ...
 
+    def requeue_formalize_queue_job(
+        self,
+        task_id: str,
+        *,
+        now: datetime | None = None,
+        apply: bool = False,
+    ) -> Mapping[str, Any]: ...
+
 
 def summarize_queue(
     repository: QueueAdminRepository,
@@ -80,6 +88,40 @@ def recover_stale_queue_jobs(
     }
 
 
+def recover_running_queue_job(
+    repository: QueueAdminRepository,
+    *,
+    task_id: str,
+    now: datetime | None = None,
+    apply: bool = False,
+) -> JsonDict:
+    """Find one RUNNING job by task id and optionally requeue it.
+
+    This operator-only helper is dry-run by default. Passing ``apply=True`` is
+    the only path that changes queue rows.
+    """
+
+    resolved_now = _resolve_now(now)
+    summary_before = dict(repository.summarize_formalize_queue_jobs(resolved_now))
+    recovery = dict(
+        repository.requeue_formalize_queue_job(
+            task_id,
+            now=resolved_now,
+            apply=apply,
+        )
+    )
+    summary_after = dict(repository.summarize_formalize_queue_jobs(resolved_now))
+    return {
+        "operation": "running_recovery",
+        "now": resolved_now,
+        "dry_run": not apply,
+        "task_id": task_id,
+        "summary_before": summary_before,
+        "recovery": recovery,
+        "summary_after": summary_after,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_arg_parser().parse_args(argv)
     settings = load_settings()
@@ -87,8 +129,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "summary":
         result = summarize_queue(repository)
-    else:
+    elif args.command == "recover-stale":
         result = recover_stale_queue_jobs(repository, apply=args.apply)
+    else:
+        result = recover_running_queue_job(
+            repository,
+            task_id=args.task_id,
+            apply=args.apply,
+        )
 
     print(json.dumps(result, default=_json_default, indent=2, sort_keys=True))
     return 0
@@ -120,6 +168,23 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--apply",
         action="store_true",
         help="Actually requeue stale jobs. Without this flag the command is dry-run.",
+    )
+    recover_running = subparsers.add_parser(
+        "recover-running",
+        help="Report or requeue one RUNNING job by task id.",
+    )
+    recover_running.add_argument(
+        "--task-id",
+        required=True,
+        help="Formalization task id whose RUNNING queue job should be inspected.",
+    )
+    recover_running.add_argument(
+        "--apply",
+        action="store_true",
+        help=(
+            "Actually requeue the RUNNING job. Without this flag the command is "
+            "dry-run."
+        ),
     )
     return parser
 

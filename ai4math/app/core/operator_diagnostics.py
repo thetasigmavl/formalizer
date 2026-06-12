@@ -152,9 +152,11 @@ def safe_config_summary(settings: AppSettings) -> JsonDict:
         "product_key_count": len(settings.product_api_keys),
         "external_retrieval_enabled": settings.enable_external_retrieval,
         "llm_provider": settings.llm_provider,
+        "llm_bad_response_retries": settings.llm_bad_response_retries,
         "lean_checker_backend": settings.lean_checker_backend,
         "lean_import_strategy": settings.lean_import_strategy,
         "lean_checker_fast_path_enabled": settings.lean_checker_fast_path_enabled,
+        "lean_fast_path_enabled": settings.lean_checker_fast_path_enabled,
         "lean_checker_fast_path_fallback_enabled": (
             settings.lean_checker_fast_path_fallback_enabled
         ),
@@ -464,6 +466,10 @@ def load_operator_settings(
     allowed_names = {
         "AI4MATH_LLM_PROVIDER",
         "AI4MATH_ENABLE_EXTERNAL_RETRIEVAL",
+        "AI4MATH_LLM_BAD_RESPONSE_RETRIES",
+        "AI4MATH_LEAN_IMPORT_STRATEGY",
+        "AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED",
+        "AI4MATH_LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED",
         "AI4MATH_RATE_LIMIT_ENABLED",
         "AI4MATH_RATE_LIMIT_BACKEND",
         "AI4MATH_RATE_LIMIT_REQUESTS_PER_MINUTE",

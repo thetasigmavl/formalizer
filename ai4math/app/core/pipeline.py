@@ -159,6 +159,14 @@ class FormalizationRepository(Protocol):
         apply: bool = False,
     ) -> Mapping[str, Any]: ...
 
+    def requeue_formalize_queue_job(
+        self,
+        task_id: str,
+        *,
+        now: datetime | None = None,
+        apply: bool = False,
+    ) -> Mapping[str, Any]: ...
+
 
 @dataclass(frozen=True)
 class FormalizationInput:
@@ -720,6 +728,19 @@ class InMemoryTaskStore:
         apply: bool = False,
     ) -> Mapping[str, Any]:
         return self.repository.requeue_stale_formalize_queue_jobs(
+            now=now,
+            apply=apply,
+        )
+
+    def requeue_formalize_queue_job(
+        self,
+        task_id: str,
+        *,
+        now: datetime | None = None,
+        apply: bool = False,
+    ) -> Mapping[str, Any]:
+        return self.repository.requeue_formalize_queue_job(
+            task_id,
             now=now,
             apply=apply,
         )
