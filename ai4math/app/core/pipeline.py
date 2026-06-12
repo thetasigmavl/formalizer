@@ -1180,19 +1180,44 @@ class FormalizationPipeline:
                 validation_run = validation.to_validation_run()
             except Exception as exc:
                 validation_run = _exception_validation_run(candidate, exc)
+                validation_error_info = _validation_provider_error_info(exc)
+                validation_error_type = (
+                    "provider_validation_error"
+                    if validation_error_info is not None
+                    else "validation_exception"
+                )
                 task.add_error(
                     stage="validation",
-                    message="Semantic validation failed unexpectedly",
+                    message=(
+                        "Semantic validation provider failed"
+                        if validation_error_info is not None
+                        else "Semantic validation failed unexpectedly"
+                    ),
                     details={
                         "candidate_id": candidate.candidate_id,
                         "error": str(exc),
+                        **(
+                            {"provider_error": validation_error_info.to_dict()}
+                            if validation_error_info is not None
+                            else {}
+                        ),
                     },
+                    retryable=(
+                        validation_error_info.retryable
+                        if validation_error_info is not None
+                        else False
+                    ),
+                    error_type=validation_error_type,
                 )
                 _log_pipeline_error(
                     task,
                     stage="validation",
-                    error_type="validation_exception",
-                    retryable=False,
+                    error_type=validation_error_type,
+                    retryable=(
+                        validation_error_info.retryable
+                        if validation_error_info is not None
+                        else False
+                    ),
                     details={
                         "candidate_id": candidate.candidate_id,
                         "error_class": type(exc).__name__,
@@ -1458,6 +1483,15 @@ def _provider_error_details(
 
 
 def _exception_validation_run(candidate: CandidateResult, exc: Exception) -> JsonDict:
+    validation_error_info = _validation_provider_error_info(exc)
+    error_type = (
+        "provider_validation_error"
+        if validation_error_info is not None
+        else "validation_exception"
+    )
+    provider_details = (
+        validation_error_info.to_dict() if validation_error_info is not None else None
+    )
     return {
         "lean_typecheck_passed": bool(
             candidate.lean_check_result and candidate.lean_check_result.get("passed")
@@ -1473,10 +1507,39 @@ def _exception_validation_run(candidate: CandidateResult, exc: Exception) -> Jso
         "verdict": "REJECTED",
         "report": {
             "phase": "semantic_validation",
+            "error_type": error_type,
             "error": str(exc),
             "lean_check_result": dict(candidate.lean_check_result or {}),
+            **(
+                {"provider_error": provider_details}
+                if provider_details is not None
+                else {}
+            ),
         },
     }
+
+
+def _validation_provider_error_info(exc: Exception) -> ProviderErrorInfo | None:
+    if isinstance(exc, (LLMProviderCallError, LLMResponseError)):
+        error_info = getattr(exc, "error_info", None)
+        if isinstance(error_info, ProviderErrorInfo):
+            return ProviderErrorInfo(
+                error_type="provider_validation_error",
+                message=error_info.message,
+                status_code=error_info.status_code,
+                provider_code=error_info.provider_code,
+                retryable=error_info.retryable,
+                details={
+                    "provider_error_type": error_info.error_type,
+                    **dict(error_info.details),
+                },
+            )
+        return ProviderErrorInfo(
+            error_type="provider_validation_error",
+            message=str(exc),
+            retryable=isinstance(exc, LLMProviderCallError),
+        )
+    return None
 
 
 def _lean_result_to_dict(result: LeanCheckResult | Mapping[str, Any]) -> JsonDict:

@@ -1,4 +1,4 @@
-Prompt-Version: v1
+Prompt-Version: v2
 
 # Repair
 
@@ -9,7 +9,9 @@ Hard requirements:
 - Generate Lean 4 theorem statements using Mathlib.
 - Do not generate a proof.
 - Use theorem, not example.
-- Use import Mathlib.
+- Use `import Mathlib` or a safe narrower import from `Mathlib`, `Std`, or
+  `Init` when known.
+- Import strategy is not a semantic repair reason by itself.
 - Use set_option autoImplicit false.
 - The theorem body must be by sorry.
 - Do not add assumptions absent from the informal theorem.

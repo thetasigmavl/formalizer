@@ -82,6 +82,8 @@ def _drifts_from_issues(issues: list[str]) -> list[JsonDict]:
 
 def _category_for_issue(issue: str) -> str | None:
     lowered = issue.lower()
+    if _is_import_only_issue(lowered):
+        return None
     if "extra assumption" in lowered or "additional assumption" in lowered:
         return "extra_assumption"
     if "missing assumption" in lowered:
@@ -103,6 +105,37 @@ def _category_for_issue(issue: str) -> str | None:
     if "conclusion" in lowered or "claim" in lowered:
         return "wrong_conclusion"
     return None
+
+
+def _is_import_only_issue(lowered_issue: str) -> bool:
+    if "import" not in lowered_issue and "mathlib" not in lowered_issue:
+        return False
+    semantic_terms = (
+        "assumption",
+        "commgroup",
+        "conclusion",
+        "domain",
+        "index",
+        "model",
+        "quantifier",
+        "statement",
+        "stronger",
+        "weaker",
+    )
+    if not any(term in lowered_issue for term in semantic_terms):
+        return True
+    import_strategy_terms = (
+        "exactly import mathlib",
+        "specific mathlib import",
+        "specific mathlib imports",
+        "narrow import",
+        "narrow imports",
+        "import strategy",
+        "full mathlib",
+        "instead of import mathlib",
+        "rather than import mathlib",
+    )
+    return any(term in lowered_issue for term in import_strategy_terms)
 
 
 def _record_to_dict(record: LLMCallRecord) -> JsonDict:

@@ -325,7 +325,6 @@ BLOCKING_SEMANTIC_CATEGORIES = {
     "weaker_statement",
     "wrong_object_model",
     "wrong_conclusion",
-    "ambiguous_original",
 }
 
 BLOCKING_REASON_KEYWORDS = {
@@ -427,6 +426,11 @@ def _critic_downgrade_evidence(
     )
     critic_categories = _drift_categories(critic.detected_drifts)
     diagnostic_categories = _diagnostic_categories(diagnostics)
+    contradiction = _critic_contradiction_guard_applies(
+        critic=critic,
+        critic_categories=critic_categories,
+        diagnostic_categories=diagnostic_categories,
+    )
     possible_issues = [str(issue) for issue in candidate_possible_issues]
     return {
         "hard_gates_passed": hard_gates.passed,
@@ -443,6 +447,16 @@ def _critic_downgrade_evidence(
         ),
         "roundtrip_differences": list(roundtrip.differences if roundtrip else []),
         "critic_detected_drift_categories": critic_categories,
+        "critic_detected_drift_categories_after_guard": (
+            [] if contradiction else critic_categories
+        ),
+        "critic_self_contradiction_guard": contradiction,
+        "critic_ambiguous_original_only": _critic_has_only_ambiguous_original_drifts(
+            critic
+        ),
+        "critic_reasons_import_strategy_only": _messages_are_import_strategy_only(
+            [*critic.reasons, critic.reasoning]
+        ),
         "critic_reasons_low_risk": _messages_are_low_risk(
             [*critic.reasons, critic.reasoning]
         ),
@@ -455,11 +469,37 @@ def _critic_downgrade_evidence(
 
 
 def _can_downgrade_critic_fail(evidence: Mapping[str, Any]) -> bool:
+    if evidence.get("critic_self_contradiction_guard"):
+        return bool(
+            evidence.get("hard_gates_passed")
+            and evidence.get("hidden_assumption_passed")
+            and not evidence.get("diagnostic_drift_categories")
+            and (
+                evidence.get("critic_reasons_import_strategy_only")
+                or (
+                    evidence.get("roundtrip_highly_consistent")
+                    and not evidence.get("roundtrip_differences")
+                )
+            )
+        )
+    if evidence.get("critic_ambiguous_original_only"):
+        return bool(
+            evidence.get("hard_gates_passed")
+            and evidence.get("hidden_assumption_passed")
+            and not evidence.get("diagnostic_drift_categories")
+        )
+    if evidence.get("critic_reasons_import_strategy_only"):
+        return bool(
+            evidence.get("hard_gates_passed")
+            and evidence.get("hidden_assumption_passed")
+            and not evidence.get("critic_detected_drift_categories_after_guard")
+            and not evidence.get("diagnostic_drift_categories")
+        )
     return bool(
         evidence.get("hard_gates_passed")
         and evidence.get("hidden_assumption_passed")
         and evidence.get("roundtrip_highly_consistent")
-        and not evidence.get("critic_detected_drift_categories")
+        and not evidence.get("critic_detected_drift_categories_after_guard")
         and not evidence.get("diagnostic_drift_categories")
         and not evidence.get("roundtrip_differences")
         and evidence.get("critic_reasons_low_risk")
@@ -563,6 +603,22 @@ def _possible_issues_are_low_risk(possible_issues: Sequence[str]) -> bool:
     return True
 
 
+def _messages_are_import_strategy_only(messages: Sequence[str]) -> bool:
+    meaningful = [str(message) for message in messages if str(message).strip()]
+    if not meaningful:
+        return False
+    return all(_looks_like_import_strategy_message(message) for message in meaningful)
+
+
+def _critic_has_only_ambiguous_original_drifts(critic: CriticValidationResult) -> bool:
+    categories = [
+        str(drift.get("category"))
+        for drift in critic.detected_drifts
+        if isinstance(drift.get("category"), str)
+    ]
+    return bool(categories) and set(categories).issubset({"ambiguous_original"})
+
+
 def _has_blocking_critic_drift(
     critic: CriticValidationResult | None,
     calibration: CriticCalibrationResult,
@@ -587,9 +643,95 @@ def _critic_report_with_calibration(
     report["original_score"] = calibration.original_score
     report["effective_score"] = calibration.effective_score
     if calibration.downgraded:
+        report["detected_drifts"] = _downgraded_critic_drifts(critic.detected_drifts)
         report["downgrade_reason"] = calibration.reason
         report["downgrade_evidence"] = dict(calibration.evidence)
     return report
+
+
+def _critic_has_positive_semantic_evidence(critic: CriticValidationResult) -> bool:
+    text = " ".join([*critic.reasons, critic.reasoning]).lower()
+    positive_patterns = (
+        "correctly represents",
+        "correctly formalizes",
+        "faithfully represents",
+        "matches the normalized intent",
+        "matches the original",
+        "does not change theorem meaning",
+        "does not change the theorem meaning",
+        "does not alter theorem meaning",
+        "no semantic difference",
+        "no semantic drift",
+        "theorem correctly represents",
+    )
+    return any(pattern in text for pattern in positive_patterns)
+
+
+def _critic_contradiction_guard_applies(
+    *,
+    critic: CriticValidationResult,
+    critic_categories: Sequence[str],
+    diagnostic_categories: Sequence[str],
+) -> bool:
+    if not _critic_has_positive_semantic_evidence(critic):
+        return False
+    if any(
+        category
+        in {
+            "extra_assumption",
+            "missing_assumption",
+            "wrong_quantifier",
+            "off_by_one",
+            "stronger_statement",
+            "weaker_statement",
+            "wrong_object_model",
+            "wrong_conclusion",
+        }
+        for category in critic_categories
+    ):
+        return False
+    if diagnostic_categories:
+        return False
+    return bool(
+        not critic_categories
+        or set(critic_categories).issubset({"wrong_domain"})
+        or all(
+            _looks_like_import_strategy_message(str(drift.get("message") or ""))
+            for drift in critic.detected_drifts
+        )
+    )
+
+
+def _downgraded_critic_drifts(drifts: Sequence[Mapping[str, Any]]) -> list[JsonDict]:
+    downgraded: list[JsonDict] = []
+    for drift in drifts:
+        item = dict(drift)
+        if item.get("category") in {"wrong_domain", "wrong_conclusion"}:
+            message = str(item.get("message") or item.get("category") or "")
+            if _looks_like_import_strategy_message(message):
+                item["category"] = "critic_failure"
+        item["severity"] = "warning"
+        item["downgraded"] = True
+        downgraded.append(item)
+    return downgraded
+
+
+def _looks_like_import_strategy_message(message: str) -> bool:
+    lowered = message.lower()
+    if "import" not in lowered and "mathlib" not in lowered:
+        return False
+    markers = (
+        "exactly import mathlib",
+        "specific mathlib import",
+        "specific mathlib imports",
+        "narrow import",
+        "narrow imports",
+        "import strategy",
+        "full mathlib",
+        "instead of import mathlib",
+        "rather than import mathlib",
+    )
+    return any(marker in lowered for marker in markers)
 
 
 def _review_summary_with_calibration(

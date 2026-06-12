@@ -94,7 +94,7 @@ class LLMClientTests(unittest.TestCase):
     def test_formalizer_prompt_guides_parser_stable_finset_sum_syntax(self) -> None:
         prompt = load_prompt("formalizer")
 
-        self.assertEqual(prompt.version, "v4")
+        self.assertEqual(prompt.version, "v5")
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
         self.assertIn("prefer `Nat`", prompt.text)
@@ -105,6 +105,7 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("Mathlib.Data.Finset.Range", prompt.text)
         self.assertIn("Mathlib.Data.Nat.Basic", prompt.text)
         self.assertIn("Imports are suggestions for the checker", prompt.text)
+        self.assertIn("Import strategy is not part of the theorem semantics", prompt.text)
         self.assertIn("Do not generate a proof", prompt.text)
         self.assertIn("The theorem body must be by sorry", prompt.text)
         self.assertIn("theorem sum_first_n_odd_numbers (n : Nat)", prompt.text)
@@ -112,6 +113,17 @@ class LLMClientTests(unittest.TestCase):
             "(Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by",
             prompt.text,
         )
+
+    def test_semantic_prompts_do_not_require_exact_import_mathlib(self) -> None:
+        critic_prompt = load_prompt("critic")
+        backtranslator_prompt = load_prompt("backtranslator")
+
+        self.assertEqual(critic_prompt.version, "v2")
+        self.assertEqual(backtranslator_prompt.version, "v2")
+        self.assertNotIn("It must use import Mathlib", critic_prompt.text)
+        self.assertNotIn("It should use import Mathlib", backtranslator_prompt.text)
+        self.assertIn("import strategy is not a semantic difference", critic_prompt.text)
+        self.assertIn("imports are metadata", backtranslator_prompt.text)
 
     def test_formalizer_candidate_imports_are_backward_compatible(self) -> None:
         lean_code = (
@@ -255,7 +267,7 @@ class LLMClientTests(unittest.TestCase):
 
         result = client.canonicalize(CanonicalizerRequest(problem="A theorem."))
 
-        self.assertEqual(result.record.prompt_version, "v1")
+        self.assertEqual(result.record.prompt_version, "v2")
         self.assertEqual(len(result.record.prompt_hash), 64)
         self.assertEqual(result.record.parsed_response["language"], "zh")
         self.assertTrue(result.record.raw_response.startswith("{"))

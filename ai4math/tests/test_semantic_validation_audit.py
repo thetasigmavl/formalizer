@@ -20,6 +20,18 @@ theorem number_theory_sum_first_n_odd_numbers (n : Nat) :
   sorry
 """
 
+ODD_SUM_NARROW_IMPORTS_LEAN = """\
+import Mathlib.Algebra.BigOperators.Ring.Finset
+import Mathlib.Data.Finset.Range
+import Mathlib.Data.Nat.Basic
+
+set_option autoImplicit false
+
+theorem sum_first_n_positive_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
 EXTRA_ASSUMPTION_LEAN = """\
 import Mathlib
 
@@ -81,6 +93,48 @@ class SemanticValidationAuditTests(unittest.TestCase):
                     normalized_intent=ODD_SUM_INTENT,
                     lean_code=ODD_SUM_LEAN,
                     expected_verdict="HIGH_CONFIDENCE",
+                ),
+                SemanticAuditCase(
+                    case_id="narrow_imports_simple_pass",
+                    original_problem="The sum of the first n odd numbers is n squared.",
+                    canonical_english=(
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+                    expected_verdict="HIGH_CONFIDENCE",
+                ),
+                SemanticAuditCase(
+                    case_id="import_only_false_reject",
+                    original_problem="The sum of the first n odd numbers is n squared.",
+                    canonical_english=(
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent=ODD_SUM_INTENT,
+                    lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+                    expected_verdict="HUMAN_REVIEW",
+                    critic_response={
+                        "label": "FAIL",
+                        "score": 0.1,
+                        "issues": [
+                            "wrong domain: uses specific Mathlib imports instead of exactly import Mathlib"
+                        ],
+                        "reasoning": (
+                            "The theorem correctly represents the original statement; "
+                            "specific Mathlib imports do not change theorem meaning."
+                        ),
+                        "confidence": 0.9,
+                    },
+                    backtranslator_response={
+                        "natural_language": (
+                            "For every natural number n, the sum of the first n odd numbers is n squared."
+                        ),
+                        "variables": ["n : Nat"],
+                        "assumptions": [],
+                        "claim": "The first n odd numbers sum to n squared.",
+                        "ambiguities": [],
+                        "confidence": 0.95,
+                    },
                 ),
                 SemanticAuditCase(
                     case_id="nat_eq_self_false_critic",
@@ -228,15 +282,27 @@ class SemanticValidationAuditTests(unittest.TestCase):
             ]
         )
 
-        self.assertEqual(summary["total_cases"], 9)
+        self.assertEqual(summary["total_cases"], 11)
         self.assertEqual(summary["failed_cases"], 0)
-        self.assertEqual(summary["passed_cases"], 9)
+        self.assertEqual(summary["passed_cases"], 11)
         self.assertIn("category_counts", summary)
         self.assertIn("verdict_counts", summary)
         self.assertEqual(summary["expected_category_match_rate"], 1.0)
         self.assertEqual(summary["failed_case_ids"], [])
         by_id = {item["case_id"]: item for item in summary["per_case_results"]}
         self.assertEqual(by_id["simple_pass"]["actual_verdict"], "HIGH_CONFIDENCE")
+        self.assertEqual(
+            by_id["narrow_imports_simple_pass"]["actual_verdict"],
+            "HIGH_CONFIDENCE",
+        )
+        self.assertEqual(
+            by_id["import_only_false_reject"]["actual_verdict"],
+            "HUMAN_REVIEW",
+        )
+        self.assertIsNone(by_id["import_only_false_reject"]["primary_rejection_reason"])
+        self.assertTrue(
+            by_id["import_only_false_reject"]["validation_report"]["critic"]["downgraded"]
+        )
         self.assertEqual(by_id["nat_eq_self_false_critic"]["actual_verdict"], "HUMAN_REVIEW")
         self.assertIsNone(by_id["nat_eq_self_false_critic"]["primary_rejection_reason"])
         self.assertTrue(

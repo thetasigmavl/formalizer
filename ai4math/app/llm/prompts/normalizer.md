@@ -1,4 +1,4 @@
-Prompt-Version: v1
+Prompt-Version: v2
 
 # Normalizer
 
@@ -10,7 +10,8 @@ Global Lean constraints:
 - Use Lean 4 + Mathlib.
 - Generate theorem statements only.
 - Use theorem, not example.
-- Use import Mathlib.
+- Allow `import Mathlib` or narrower safe imports from `Mathlib`, `Std`, or
+  `Init`; import strategy is not a mathematical semantic choice.
 - Use set_option autoImplicit false.
 - The theorem body must use by sorry.
 - Do not add assumptions absent from the informal theorem.

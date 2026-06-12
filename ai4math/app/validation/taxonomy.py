@@ -55,9 +55,12 @@ def issue_from_drift(
     force_severity: str | None = None,
 ) -> SemanticIssue:
     category = str(drift.get("category") or "critic_failure")
+    normalized_category = _normalize_category(category)
     severity = force_severity or str(drift.get("severity") or default_severity)
+    if normalized_category == "ambiguous_original":
+        severity = "warning"
     return SemanticIssue(
-        category=_normalize_category(category),
+        category=normalized_category,
         severity=_normalize_severity(severity, default=default_severity),
         source=_normalize_source(source),
         message=str(drift.get("message") or category),

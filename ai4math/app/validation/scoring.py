@@ -116,7 +116,7 @@ def _critic_points(verdict: str | None, critic_score: float | None) -> float:
 
 def _style_points(lean_code: str) -> float:
     points = 0.0
-    if "import Mathlib" in lean_code:
+    if _has_accepted_import(lean_code):
         points += 3.0
     if "set_option autoImplicit false" in lean_code:
         points += 3.0
@@ -125,6 +125,21 @@ def _style_points(lean_code: str) -> float:
     if "theorem " in lean_code:
         points += 2.0
     return min(points, STYLE_POINTS)
+
+
+def _has_accepted_import(lean_code: str) -> bool:
+    for line in lean_code.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("import "):
+            continue
+        module = stripped.removeprefix("import ").strip()
+        if module == "Mathlib" or module.startswith("Mathlib."):
+            return True
+        if module == "Std" or module.startswith("Std."):
+            return True
+        if module == "Init" or module.startswith("Init."):
+            return True
+    return False
 
 
 def _verdict_for_score(normalized_score: float) -> str:

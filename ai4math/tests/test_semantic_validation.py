@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import unittest
 
+from app.core.pipeline import CandidateResult, FormalizationInput, FormalizationPipeline
+from app.core.status import TaskStatus
+from app.db.repositories import InMemoryFormalizationRepository
 from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider
@@ -17,6 +20,18 @@ import Mathlib
 set_option autoImplicit false
 
 theorem number_theory_sum_first_n_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
+ODD_SUM_NARROW_IMPORTS_LEAN = """\
+import Mathlib.Algebra.BigOperators.Ring.Finset
+import Mathlib.Data.Finset.Range
+import Mathlib.Data.Nat.Basic
+
+set_option autoImplicit false
+
+theorem sum_first_n_positive_odd_numbers (n : Nat) :
     (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
   sorry
 """
@@ -275,6 +290,51 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
             "wrong_domain",
         )
 
+    def test_contradictory_real_wrong_domain_is_still_rejected(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": "For every integer n, n is equal to itself.",
+                    "variables": ["n : Int"],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "ambiguities": [],
+                    "confidence": 0.9,
+                },
+                "critic": {
+                    "label": "FAIL",
+                    "score": 0.2,
+                    "issues": ["wrong domain: Nat intent is represented over Int"],
+                    "reasoning": (
+                        "The theorem correctly represents the equality shape, but it uses Int "
+                        "instead of Nat."
+                    ),
+                    "confidence": 0.95,
+                },
+            }
+        )
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="real-wrong-domain",
+                original_problem="For every natural number n, n is equal to itself.",
+                canonical_english="For every natural number n, n is equal to itself.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "formal_choices": ["Use Nat for n"],
+                    "ambiguities": [],
+                },
+                lean_code=INT_EQ_SELF_LEAN,
+                lean_check_result=passing_lean_result(INT_EQ_SELF_LEAN),
+            )
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        self.assertFalse(result.report["critic"]["downgraded"])
+        self.assertEqual(result.report["primary_rejection_reason"]["category"], "wrong_domain")
+
     def test_valid_odd_sum_validation_report_is_backward_compatible(self) -> None:
         result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
             SemanticValidationInput(
@@ -339,6 +399,190 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
         self.assertIn("finite_sum", concepts["matched_concepts"])
         self.assertNotIn("finite_sum", concepts["missing_concepts"])
         self.assertEqual(result.verdict, result.report["scoring"]["verdict"])
+
+    def test_odd_sum_narrow_imports_not_rejected(self) -> None:
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="odd-sum-narrow-imports",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                    "ambiguities": [
+                        "The phrase first n odd numbers relies on the standard positive odd indexing."
+                    ],
+                },
+                lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+                lean_check_result=passing_lean_result(ODD_SUM_NARROW_IMPORTS_LEAN),
+            )
+        )
+
+        self.assertIn(result.verdict, {"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertIn("ambiguous_original", _issue_categories(result.report))
+        self.assertIn("ambiguous_original", result.report["review_summary"]["warning_categories"])
+
+    def test_import_only_critic_fail_is_downgraded_to_warning(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "The first n odd numbers sum to n squared.",
+                    "ambiguities": [],
+                    "confidence": 0.95,
+                },
+                "critic": {
+                    "label": "FAIL",
+                    "score": 0.1,
+                    "issues": [
+                        "wrong domain: uses specific Mathlib imports instead of exactly import Mathlib"
+                    ],
+                    "reasoning": (
+                        "The theorem correctly represents the original statement; "
+                        "specific Mathlib imports do not change theorem meaning."
+                    ),
+                    "confidence": 0.9,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="import-only-difference",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                    "ambiguities": [],
+                },
+                lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+                lean_check_result=passing_lean_result(ODD_SUM_NARROW_IMPORTS_LEAN),
+            )
+        )
+
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertTrue(result.report["critic"]["downgraded"])
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertNotIn("wrong_domain", result.report["review_summary"]["fail_categories"])
+
+    def test_contradictory_critic_issue_is_downgraded(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "The first n odd numbers sum to n squared.",
+                    "ambiguities": [],
+                    "confidence": 0.95,
+                },
+                "critic": {
+                    "label": "FAIL",
+                    "score": 0.2,
+                    "issues": ["wrong domain: import strategy differs from full Mathlib"],
+                    "reasoning": (
+                        "The theorem correctly represents the canonical English and "
+                        "does not change theorem meaning."
+                    ),
+                    "confidence": 0.92,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="contradictory-critic",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                    "ambiguities": [],
+                },
+                lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+                lean_check_result=passing_lean_result(ODD_SUM_NARROW_IMPORTS_LEAN),
+            )
+        )
+
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertTrue(result.report["critic"]["downgraded"])
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertNotIn("wrong_domain", result.report["review_summary"]["fail_categories"])
+
+    def test_contradictory_wrong_domain_with_matching_statement_is_downgraded(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "For every natural number n, the sum of the first n odd numbers is n squared."
+                    ),
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "The first n odd numbers sum to n squared.",
+                    "ambiguities": [],
+                    "confidence": 0.95,
+                },
+                "critic": {
+                    "label": "FAIL",
+                    "score": 0.2,
+                    "issues": ["wrong domain: the theorem uses the wrong domain"],
+                    "reasoning": (
+                        "The theorem correctly represents the original statement and "
+                        "does not change theorem meaning."
+                    ),
+                    "confidence": 0.9,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="contradictory-wrong-domain",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                    "ambiguities": [],
+                },
+                lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+                lean_check_result=passing_lean_result(ODD_SUM_NARROW_IMPORTS_LEAN),
+            )
+        )
+
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertTrue(result.report["critic"]["downgraded"])
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertIn("wrong_domain", _issue_categories(result.report))
+        self.assertIn("wrong_domain", result.report["review_summary"]["warning_categories"])
 
     def test_mathlib_context_unresolved_symbols_do_not_change_verdict(self) -> None:
         lean_code = """\
@@ -545,6 +789,40 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertIn("ambiguous_original", result.report["review_summary"]["warning_categories"])
         self.assertTrue(any("ambiguous original" in warning for warning in result.report["warnings"]))
 
+    def test_critic_fail_ambiguous_original_is_warning_not_blocking(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "critic": {
+                    "label": "FAIL",
+                    "score": 0.2,
+                    "issues": ["ambiguous original: first n positive odd integers indexing"],
+                    "reasoning": "The original wording leaves an indexing convention implicit.",
+                    "confidence": 0.7,
+                }
+            }
+        )
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="ambiguous-original-fail",
+                original_problem="The first n odd numbers sum to n squared.",
+                canonical_english="The first n odd numbers sum to n squared.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                },
+                lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+                lean_check_result=passing_lean_result(ODD_SUM_NARROW_IMPORTS_LEAN),
+            )
+        )
+
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertTrue(result.report["critic"]["downgraded"])
+        self.assertIn("ambiguous_original", result.report["review_summary"]["warning_categories"])
+        self.assertIsNone(result.report["primary_rejection_reason"])
+
     def test_hard_gate_failure_is_rejected(self) -> None:
         result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
             SemanticValidationInput(
@@ -568,6 +846,59 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
             result.report["primary_rejection_reason"]["category"],
             "lean_typecheck",
         )
+
+    def test_validation_provider_bad_response_is_provider_validation_error(self) -> None:
+        provider = MockLLMProvider(responses={"backtranslator": "not json"})
+        pipeline = FormalizationPipeline(
+            store=InMemoryFormalizationRepository(),
+            llm_client=LLMClient(provider, bad_response_retries=0),
+            lean_checker=lambda lean_code: passing_lean_result(lean_code),
+        )
+        task = pipeline.create_task(
+            FormalizationInput(
+                problem="The sum of the first n odd numbers is n squared.",
+                domain_hint="number_theory",
+                max_candidates=1,
+            ),
+            status=TaskStatus.LEAN_CHECKED,
+        )
+        task.canonical_english = (
+            "For every natural number n, the sum of the first n odd numbers is n squared."
+        )
+        task.normalized_intent = {
+            "domain": "number_theory",
+            "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+            "assumptions": [],
+            "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+            "formal_choices": ["Use Finset.range n"],
+        }
+        candidate = CandidateResult(
+            candidate_id="candidate-provider-error",
+            theorem_name="sum_first_n_positive_odd_numbers",
+            lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+            imports=[
+                "Mathlib.Algebra.BigOperators.Ring.Finset",
+                "Mathlib.Data.Finset.Range",
+                "Mathlib.Data.Nat.Basic",
+            ],
+            formalization_notes=[],
+            possible_issues=[],
+            confidence=0.8,
+            lean_check_result=passing_lean_result(ODD_SUM_NARROW_IMPORTS_LEAN),
+        )
+        task.candidates = [candidate]
+        pipeline.store.save_lean_candidate(task.task_id, candidate.to_dict())
+
+        pipeline.validate_candidates(task, persist=False)
+
+        self.assertEqual(candidate.validation_verdict, "REJECTED")
+        self.assertEqual(candidate.validation_report["error_type"], "provider_validation_error")
+        self.assertEqual(
+            candidate.validation_report["provider_error"]["provider_error_type"],
+            "provider_bad_response",
+        )
+        self.assertNotIn("semantic_mismatch", str(candidate.validation_report))
+        self.assertEqual(task.errors[-1]["error_type"], "provider_validation_error")
 
     def test_not_run_checks_do_not_reduce_scoring_denominator(self) -> None:
         result = score_validation(

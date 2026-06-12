@@ -1,4 +1,4 @@
-Prompt-Version: v1
+Prompt-Version: v2
 
 # Backtranslator
 
@@ -9,7 +9,9 @@ Global Lean constraints to check while reading:
 - The statement should use Lean 4 + Mathlib.
 - It should be a theorem statement only.
 - It should use theorem, not example.
-- It should use import Mathlib.
+- It may use `import Mathlib` or narrower safe imports from `Mathlib`, `Std`,
+  or `Init`; imports are metadata and should not change the natural-language
+  theorem.
 - It should use set_option autoImplicit false.
 - The theorem body should use by sorry.
 - It should not add assumptions absent from the informal theorem.
