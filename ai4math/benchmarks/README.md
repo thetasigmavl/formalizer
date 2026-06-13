@@ -81,6 +81,7 @@ production verdict behavior.
 - `benchmarks/datasets/semantic_validation_smoke.jsonl`
 - `benchmarks/datasets/semantic_reliability_smoke.jsonl`
 - `benchmarks/datasets/semantic_reliability_extended.jsonl`
+- `benchmarks/datasets/hard_theorem_formalization.jsonl`
 
 These are small offline fixtures for runner and metrics testing. The semantic
 validation smoke dataset is a label-calibration set for drift categories such
@@ -105,6 +106,15 @@ extra `(hn : 0 < n)`, Nat-to-Int/Real drift, `Finset.range (n + 1)`,
 all-numbers-instead-of-odd, and product-instead-of-sum candidates.
 `semantic_validation_smoke.jsonl` is kept as a drift-label reference set and is
 not calibrated to pass the gate under the generic mock runner.
+
+`hard_theorem_formalization.jsonl` is a P7A/P7B hard-theorem semantic IR
+benchmark, not a pipeline smoke set. It currently has 26 nontrivial cases
+across number theory, combinatorics, graph theory, real analysis, topology,
+probability/random walks, measure theory, linear algebra, abstract algebra,
+and order/lattice theory. Rows include expected canonical text, structured
+semantic IR, Lean shape/import hints, ambiguity notes, and acceptance notes.
+Validate this dataset with `--validate-ir-only`; do not send it through the
+mock pipeline runner as if expected Lean statements were available.
 
 ## Running
 
@@ -150,6 +160,17 @@ behavior. With either gate flag, it exits nonzero when any labeled semantic
 case has a false accept, an `unknown` actual label, a false reject of a
 semantically correct case, a known mismatch with `HIGH_CONFIDENCE`, a semantic
 label match rate below `1.0`, or an expected category match rate below `1.0`.
+
+For hard-theorem semantic IR validation only:
+
+```bash
+.venv/bin/python -m benchmarks.runner \
+  --dataset benchmarks/datasets/hard_theorem_formalization.jsonl \
+  --validate-ir-only
+```
+
+This path reads and validates the JSONL/IR schema only. It does not create a
+pipeline, run Lean, call providers, call Loogle, or use external retrieval.
 
 ## Report
 

@@ -24,6 +24,39 @@
   formalization pipeline with mock LLM, fake Lean checker, in-memory
   persistence, and disabled external retrieval by default. Reports include
   reproducible runner config, aggregate metrics, and per-case results.
+- P7A/P7B hard-theorem benchmark and semantic IR foundation is implemented as
+  offline/test-facing infrastructure. Modified files:
+  `app/validation/semantic_ir.py`,
+  `benchmarks/datasets/hard_theorem_formalization.jsonl`,
+  `benchmarks/runner.py`, `benchmarks/README.md`, `docs/semantic-ir.md`,
+  `tests/test_semantic_ir.py`, `tests/test_benchmark_runner.py`, and
+  `PROJECT_STATUS.md`. The new semantic IR schema captures theorem id/source
+  text, canonical statement, domain tags, variables/objects, quantifier order,
+  assumptions, conclusion kind/strength, theorem family, ambiguity notes,
+  Mathlib hints, Lean shape hints, and validation expectations. Utilities
+  load/validate hard-theorem JSONL rows, produce deterministic compact IR
+  summaries, compare expected vs actual IR structurally, and emit diagnostics
+  for missing domains, quantifiers, assumptions, positivity/finiteness/
+  measurability assumptions, conclusion strengthening/weakening, ambiguity,
+  and unknown domain tags. The hard benchmark has 26 cases across number
+  theory, combinatorics, graph theory, real analysis, topology, probability
+  and random walks, measure theory, linear algebra, abstract algebra, and
+  order/lattice theory, including Polya recurrence metadata and three
+  difficult random-walk/probability cases. `benchmarks.runner` now supports
+  `--validate-ir-only`, which validates the JSONL/IR dataset without creating
+  a pipeline or calling Lean, retrieval, Loogle, or providers. Tests run with
+  `.venv/bin/python3`: `-m unittest tests.test_semantic_ir` passed 15 tests;
+  `-m unittest tests.test_benchmark_runner` passed 36 tests;
+  `-m unittest tests.test_benchmark_runner tests.test_semantic_validation
+  tests.test_semantic_diagnostics` passed 86 tests; `-m unittest discover -s
+  tests` passed 442 tests; `-m benchmarks.runner --dataset
+  benchmarks/datasets/hard_theorem_formalization.jsonl --validate-ir-only
+  --output /tmp/hard_theorem_ir_validation.json` produced `valid=true`,
+  `total_rows=26`, `failure_count=0`, `warning_count=34`; `git diff --check`
+  passed. The plain `python` executable is not installed in this environment,
+  so the project virtualenv Python was used. No live provider call, live Lean
+  run, frontend change, performance optimization, proof generation, commit, or
+  push was performed. Safe to commit after review: yes.
 - Production server-side LLM provider configuration hardening: backend OpenAI
   provider config supports optional OpenAI-compatible `base_url`, organization,
   and project settings without requiring end-user keys.

@@ -1,0 +1,315 @@
+from __future__ import annotations
+
+import copy
+import unittest
+
+from app.validation.semantic_ir import (
+    SemanticIR,
+    SemanticIRValidationError,
+    canonical_ir_summary,
+    compare_semantic_ir,
+    load_hard_theorem_benchmark_jsonl,
+    validate_hard_theorem_benchmark_rows,
+    validate_ir_semantics,
+)
+
+
+HARD_DATASET = "benchmarks/datasets/hard_theorem_formalization.jsonl"
+
+
+class SemanticIRTests(unittest.TestCase):
+    def test_schema_validation_and_json_roundtrip(self) -> None:
+        ir = SemanticIR.from_dict(_base_ir_dict())
+
+        roundtripped = SemanticIR.from_json(ir.to_json())
+
+        self.assertEqual(roundtripped.to_dict(), ir.to_dict())
+        self.assertEqual(canonical_ir_summary(roundtripped), canonical_ir_summary(ir))
+
+    def test_schema_validation_rejects_malformed_ir_with_path(self) -> None:
+        data = _base_ir_dict()
+        del data["conclusion"]
+
+        with self.assertRaises(SemanticIRValidationError) as context:
+            SemanticIR.from_dict(data)
+
+        self.assertIn("expected_ir.conclusion", str(context.exception))
+        self.assertIn("must be a JSON object", str(context.exception))
+
+    def test_compare_identical_ir_has_no_failures(self) -> None:
+        expected = SemanticIR.from_dict(_base_ir_dict())
+        actual = SemanticIR.from_dict(_base_ir_dict())
+
+        result = compare_semantic_ir(expected, actual)
+
+        self.assertTrue(result.matched)
+        self.assertEqual(_categories(result), [])
+
+    def test_hard_theorem_dataset_loads_and_validates_expected_ir(self) -> None:
+        rows = load_hard_theorem_benchmark_jsonl(HARD_DATASET)
+        report = validate_hard_theorem_benchmark_rows(rows)
+
+        self.assertGreaterEqual(len(rows), 25)
+        self.assertTrue(report["valid"], report["diagnostics"])
+        self.assertEqual(report["failure_count"], 0)
+        self.assertTrue(
+            {
+                "number_theory",
+                "combinatorics",
+                "graph_theory",
+                "real_analysis",
+                "topology",
+                "probability",
+                "measure_theory",
+                "linear_algebra",
+                "abstract_algebra",
+                "order_theory",
+                "lattice_theory",
+            }.issubset(set(report["domain_counts"]))
+        )
+        random_walk_cases = [
+            row
+            for row in rows
+            if "random_walk" in row.expected_ir.domain_tags
+            or row.domain == "probability"
+            and "random walk" in row.natural_language.lower()
+        ]
+        self.assertGreaterEqual(len(random_walk_cases), 3)
+
+    def test_missing_domain_diagnostic(self) -> None:
+        expected = SemanticIR.from_dict(_base_ir_dict())
+        actual = SemanticIR.from_dict(_base_ir_dict(domain_tags=[]))
+
+        result = compare_semantic_ir(expected, actual)
+
+        self.assertFalse(result.matched)
+        self.assertIn("missing_domain", _categories(result))
+
+    def test_missing_quantifier_diagnostic(self) -> None:
+        expected = SemanticIR.from_dict(_base_ir_dict())
+        actual = SemanticIR.from_dict(_base_ir_dict(quantifiers=[]))
+
+        result = compare_semantic_ir(expected, actual)
+
+        self.assertFalse(result.matched)
+        self.assertIn("missing_quantifier", _categories(result))
+
+    def test_missing_positivity_assumption_diagnostic(self) -> None:
+        result = _compare_missing_assumption("positivity")
+
+        self.assertIn("missing_positivity_assumption", _categories(result))
+
+    def test_missing_finiteness_assumption_diagnostic(self) -> None:
+        result = _compare_missing_assumption("finiteness")
+
+        self.assertIn("missing_finiteness_assumption", _categories(result))
+
+    def test_missing_measurability_assumption_diagnostic(self) -> None:
+        result = _compare_missing_assumption("measurability")
+
+        self.assertIn("missing_measurability_assumption", _categories(result))
+
+    def test_generic_missing_assumption_diagnostic(self) -> None:
+        result = _compare_missing_assumption("continuity")
+
+        self.assertIn("missing_assumption", _categories(result))
+
+    def test_conclusion_strengthened_diagnostic(self) -> None:
+        expected = SemanticIR.from_dict(
+            _base_ir_dict(
+                conclusion={
+                    "kind": "existence",
+                    "statement": "There exists x with P x.",
+                    "strength": "existence",
+                    "variables": ["x"],
+                },
+                validation_expectations={"expected_conclusion_kinds": ["existence"]},
+            )
+        )
+        actual = SemanticIR.from_dict(
+            _base_ir_dict(
+                conclusion={
+                    "kind": "existence",
+                    "statement": "There exists a unique x with P x.",
+                    "strength": "uniqueness",
+                    "variables": ["x"],
+                },
+                validation_expectations={"expected_conclusion_kinds": ["existence"]},
+            )
+        )
+
+        result = compare_semantic_ir(expected, actual)
+
+        self.assertFalse(result.matched)
+        self.assertIn("stronger_statement", _categories(result))
+
+    def test_conclusion_weakened_diagnostic(self) -> None:
+        expected = SemanticIR.from_dict(
+            _base_ir_dict(
+                conclusion={
+                    "kind": "equivalence",
+                    "statement": "P iff Q.",
+                    "strength": "equivalence",
+                    "variables": ["x"],
+                },
+                validation_expectations={"expected_conclusion_kinds": ["equivalence"]},
+            )
+        )
+        actual = SemanticIR.from_dict(
+            _base_ir_dict(
+                conclusion={
+                    "kind": "equivalence",
+                    "statement": "P implies Q.",
+                    "strength": "one_direction",
+                    "variables": ["x"],
+                },
+                validation_expectations={"expected_conclusion_kinds": ["equivalence"]},
+            )
+        )
+
+        result = compare_semantic_ir(expected, actual)
+
+        self.assertFalse(result.matched)
+        self.assertIn("weaker_statement", _categories(result))
+
+    def test_ambiguous_theorem_statement_diagnostic(self) -> None:
+        ir = SemanticIR.from_dict(
+            _base_ir_dict(
+                ambiguity_notes=[
+                    {
+                        "topic": "model_choice",
+                        "description": "The object model is underspecified.",
+                        "severity": "high",
+                    }
+                ],
+                validation_expectations={
+                    "requires_human_ambiguity_resolution": True,
+                },
+            )
+        )
+
+        diagnostics = validate_ir_semantics(ir)
+
+        self.assertIn("ambiguous_theorem_statement", _diagnostic_categories(diagnostics))
+
+    def test_unknown_domain_tag_diagnostic(self) -> None:
+        ir = SemanticIR.from_dict(_base_ir_dict(domain_tags=["mystery_math"]))
+
+        diagnostics = validate_ir_semantics(ir)
+
+        self.assertIn("unknown_domain_tag", _diagnostic_categories(diagnostics))
+
+    def test_polya_random_walk_metadata_is_represented(self) -> None:
+        rows = load_hard_theorem_benchmark_jsonl(HARD_DATASET)
+        polya = next(
+            row for row in rows if row.id == "prob_polya_random_walk_recurrence"
+        )
+        ir = polya.expected_ir
+
+        self.assertIn("random_walk", ir.domain_tags)
+        self.assertIn("probability", ir.domain_tags)
+        self.assertIn("dimension_split_recurrence_transience", ir.conclusion.kind)
+        self.assertIn("recurrent", ir.conclusion.statement.lower())
+        self.assertIn("transient", ir.conclusion.statement.lower())
+
+        roles = {variable.role for variable in ir.variables}
+        self.assertIn("random_walk", roles)
+        self.assertIn("lattice_dimension", roles)
+        self.assertIn("probability_measure", roles)
+
+        assumption_kinds = {assumption.kind for assumption in ir.assumptions}
+        self.assertIn("probability_space", assumption_kinds)
+        self.assertIn("random_walk_law", assumption_kinds)
+        self.assertTrue(ir.ambiguity_notes)
+        self.assertTrue(
+            any("recurrence" in note.description.lower() for note in ir.ambiguity_notes)
+        )
+
+
+def _base_ir_dict(**overrides: object) -> dict[str, object]:
+    data: dict[str, object] = {
+        "theorem_id": "sample_ir",
+        "source_text": "For every positive natural number n, n is positive.",
+        "canonical_statement": "For every natural number n, if 0 < n then n is positive.",
+        "domain_tags": ["number_theory"],
+        "variables": [
+            {
+                "name": "n",
+                "type": "Nat",
+                "role": "quantity",
+                "domain": "number_theory",
+            }
+        ],
+        "quantifiers": [
+            {
+                "kind": "forall",
+                "variables": ["n"],
+                "scope": "natural numbers",
+                "order": 1,
+            }
+        ],
+        "assumptions": [
+            {
+                "id": "hn_pos",
+                "kind": "positivity",
+                "statement": "0 < n",
+                "variables": ["n"],
+            }
+        ],
+        "conclusion": {
+            "kind": "positivity",
+            "statement": "0 < n",
+            "strength": "exact",
+            "variables": ["n"],
+        },
+        "theorem_family": "positive_nat_identity",
+        "ambiguity_notes": [],
+        "mathlib_hints": {
+            "imports": ["Mathlib"],
+            "namespaces": ["Nat"],
+            "api_names": ["Nat"],
+        },
+        "target_lean_shape_hints": ["theorem sample_ir (n : Nat) (hn : 0 < n)"],
+        "validation_expectations": {
+            "required_assumption_kinds": ["positivity"],
+            "expected_conclusion_kinds": ["positivity"],
+        },
+    }
+    cloned = copy.deepcopy(data)
+    cloned.update(overrides)
+    return cloned
+
+
+def _compare_missing_assumption(kind: str):
+    expected = SemanticIR.from_dict(
+        _base_ir_dict(
+            assumptions=[
+                {
+                    "id": f"missing_{kind}",
+                    "kind": kind,
+                    "statement": f"Required {kind} hypothesis",
+                    "variables": ["n"],
+                }
+            ],
+            validation_expectations={"required_assumption_kinds": [kind]},
+        )
+    )
+    actual = SemanticIR.from_dict(
+        _base_ir_dict(
+            assumptions=[],
+            validation_expectations={"expected_conclusion_kinds": ["positivity"]},
+        )
+    )
+    return compare_semantic_ir(expected, actual)
+
+
+def _categories(result) -> list[str]:
+    return _diagnostic_categories(result.diagnostics)
+
+
+def _diagnostic_categories(diagnostics) -> list[str]:
+    return [diagnostic.category for diagnostic in diagnostics]
+
+
+if __name__ == "__main__":
+    unittest.main()

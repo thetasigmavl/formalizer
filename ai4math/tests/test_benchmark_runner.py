@@ -902,6 +902,30 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertIn("Wrote benchmark JSON report", stdout.getvalue())
 
+    def test_cli_validates_hard_theorem_ir_dataset_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_path = Path(tmp_dir) / "hard_ir_report.json"
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = runner_main(
+                    [
+                        "--dataset",
+                        "benchmarks/datasets/hard_theorem_formalization.jsonl",
+                        "--validate-ir-only",
+                        "--output",
+                        str(output_path),
+                    ]
+                )
+
+            report = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("semantic IR benchmark validation report", stdout.getvalue())
+        self.assertTrue(report["valid"])
+        self.assertGreaterEqual(report["total_rows"], 25)
+        self.assertEqual(report["failure_count"], 0)
+        self.assertIn("probability", report["domain_counts"])
+
     def test_cli_dataset_error_returns_nonzero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             dataset_path = Path(tmp_dir) / "bad.jsonl"

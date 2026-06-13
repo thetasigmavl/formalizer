@@ -23,6 +23,10 @@ from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider, MockResponse
 from app.retrieval.service import RetrievalService, RetrievalServiceSettings
+from app.validation.semantic_ir import (
+    SemanticIRValidationError,
+    validate_hard_theorem_benchmark_jsonl,
+)
 
 
 JsonDict = dict[str, Any]
@@ -440,6 +444,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
     output_path = args.output or default_json_report_path(args.dataset)
+    if args.validate_ir_only:
+        try:
+            report = validate_hard_theorem_benchmark_jsonl(args.dataset)
+            write_json_report(report, output_path)
+            print(f"Wrote semantic IR benchmark validation report to {output_path}")
+            return 0 if report.get("valid") is True else 1
+        except SemanticIRValidationError as exc:
+            print(f"semantic IR benchmark dataset error: {exc}", file=sys.stderr)
+            return 2
+
     config = RunnerConfig(
         dataset_path=args.dataset,
         output_path=str(output_path),
@@ -1875,6 +1889,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Alias for the stricter offline P3 semantic regression gate. "
             "Kept separate from older reports for operator clarity."
+        ),
+    )
+    parser.add_argument(
+        "--validate-ir-only",
+        action="store_true",
+        help=(
+            "Validate a hard-theorem semantic IR JSONL dataset offline without "
+            "running the pipeline, Lean, retrieval, or providers."
         ),
     )
     return parser
