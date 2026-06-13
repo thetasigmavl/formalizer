@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import unittest
 from unittest.mock import patch
+
+import httpx
 
 from app.llm.client import LLMClient, MalformedLLMResponseError
 from app.llm.errors import (
@@ -10,6 +13,7 @@ from app.llm.errors import (
     PROVIDER_NETWORK_ERROR,
     PROVIDER_QUOTA_EXCEEDED,
     PROVIDER_RATE_LIMITED,
+    PROVIDER_RETRYABLE_STATUS_ERROR,
     PROVIDER_TIMEOUT,
 )
 from app.llm.openai_provider import OpenAIProvider, OpenAIProviderError
@@ -80,6 +84,31 @@ class FakeProviderTimeoutError(TimeoutError):
 
 class FakeProviderConnectionError(ConnectionError):
     pass
+
+
+def _chat_completion_payload(content: str) -> dict[str, object]:
+    return {
+        "object": "chat.completion",
+        "choices": [
+            {
+                "message": {
+                    "content": content,
+                }
+            }
+        ],
+    }
+
+
+def _chat_completion_response(
+    content: str,
+    *,
+    content_type: str = "application/json",
+) -> httpx.Response:
+    return httpx.Response(
+        200,
+        headers={"content-type": content_type},
+        content=json.dumps(_chat_completion_payload(content)).encode("utf-8"),
+    )
 
 
 class OpenAIProviderTests(unittest.TestCase):
@@ -193,14 +222,13 @@ class OpenAIProviderTests(unittest.TestCase):
             OpenAIProvider(
                 api_key="test-key",
                 model_name="test-model",
-                base_url="https://gateway.example/v1",
                 organization="org-test",
                 project="proj-test",
                 timeout_seconds=12.5,
             )
 
         self.assertEqual(constructed["api_key"], "test-key")
-        self.assertEqual(constructed["base_url"], "https://gateway.example/v1")
+        self.assertIsNone(constructed["base_url"])
         self.assertEqual(constructed["organization"], "org-test")
         self.assertEqual(constructed["project"], "proj-test")
         self.assertEqual(constructed["timeout"], 12.5)
@@ -350,6 +378,189 @@ class OpenAIProviderTests(unittest.TestCase):
                         max_tokens=10,
                     )
                 self.assertEqual(context.exception.error_info.error_type, expected_type)
+
+    def test_openai_provider_direct_httpx_extracts_application_json_content(self) -> None:
+        requests: list[httpx.Request] = []
+        content = (
+            '{"language":"en","canonical_english":"For every natural number n, n = n.",'
+            '"ambiguities":[],"confidence":0.99}'
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return _chat_completion_response(content)
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+            provider = OpenAIProvider(
+                api_key="test-key",
+                model_name="test-model",
+                base_url="https://gateway.example/v1",
+                timeout_seconds=12.5,
+                http_client=http_client,
+            )
+
+            output = provider.complete(
+                prompt_name="canonicalizer",
+                prompt="Return canonical English.",
+                temperature=0.25,
+                max_tokens=123,
+            )
+
+        self.assertEqual(output, content)
+        [request] = requests
+        self.assertEqual(str(request.url), "https://gateway.example/v1/chat/completions")
+        self.assertEqual(request.headers["authorization"], "Bearer test-key")
+        payload = json.loads(request.content.decode("utf-8"))
+        self.assertEqual(payload["model"], "test-model")
+        self.assertEqual(payload["temperature"], 0.25)
+        self.assertEqual(payload["max_tokens"], 123)
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertIn("JSON", payload["messages"][0]["content"])
+        self.assertEqual(payload["messages"][1]["content"], "Return canonical English.")
+
+    def test_openai_provider_direct_httpx_accepts_event_stream_header_plain_json(
+        self,
+    ) -> None:
+        content = (
+            '{"language":"en","canonical_english":"For every natural number n, n = n.",'
+            '"ambiguities":[],"confidence":0.99}'
+        )
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return _chat_completion_response(
+                content,
+                content_type="text/event-stream",
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+            provider = OpenAIProvider(
+                api_key="test-key",
+                model_name="test-model",
+                base_url="https://gateway.example/v1",
+                http_client=http_client,
+            )
+
+            output = provider.complete(
+                prompt_name="canonicalizer",
+                prompt="Return JSON.",
+                temperature=0.0,
+                max_tokens=10,
+            )
+
+        self.assertEqual(output, content)
+
+    def test_openai_provider_direct_httpx_extracts_sse_data_content(self) -> None:
+        content = (
+            '{"language":"en","canonical_english":"For every natural number n, n = n.",'
+            '"ambiguities":[],"confidence":0.99}'
+        )
+        body = (
+            "data: "
+            + json.dumps(_chat_completion_payload(content))
+            + "\n\n"
+            + "data: [DONE]\n\n"
+        )
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=body.encode("utf-8"),
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+            provider = OpenAIProvider(
+                api_key="test-key",
+                model_name="test-model",
+                base_url="https://gateway.example/v1",
+                http_client=http_client,
+            )
+
+            output = provider.complete(
+                prompt_name="canonicalizer",
+                prompt="Return JSON.",
+                temperature=0.0,
+                max_tokens=10,
+            )
+
+        self.assertEqual(output, content)
+
+    def test_openai_provider_direct_httpx_classifies_502_status_errors(self) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                502,
+                json={
+                    "error": {
+                        "message": "Bad gateway for test-key",
+                        "code": "bad_gateway",
+                    }
+                },
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+            provider = OpenAIProvider(
+                api_key="test-key",
+                model_name="test-model",
+                base_url="https://gateway.example/v1",
+                http_client=http_client,
+            )
+
+            with self.assertRaises(OpenAIProviderError) as context:
+                provider.complete(
+                    prompt_name="canonicalizer",
+                    prompt="Return JSON.",
+                    temperature=0.0,
+                    max_tokens=10,
+                )
+
+        info = context.exception.error_info
+        self.assertEqual(info.error_type, PROVIDER_RETRYABLE_STATUS_ERROR)
+        self.assertEqual(info.status_code, 502)
+        self.assertEqual(info.provider_code, "bad_gateway")
+        self.assertTrue(info.retryable)
+        self.assertIn("[redacted]", str(context.exception))
+        self.assertNotIn("test-key", str(context.exception))
+
+    def test_openai_provider_direct_httpx_classifies_timeout_and_network_errors(
+        self,
+    ) -> None:
+        def timeout_handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.TimeoutException(
+                "request timed out for test-key",
+                request=request,
+            )
+
+        def network_handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError(
+                "Temporary failure in name resolution for test-key",
+                request=request,
+            )
+
+        for handler, expected_type in (
+            (timeout_handler, PROVIDER_TIMEOUT),
+            (network_handler, PROVIDER_NETWORK_ERROR),
+        ):
+            with self.subTest(expected_type=expected_type):
+                with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+                    provider = OpenAIProvider(
+                        api_key="test-key",
+                        model_name="test-model",
+                        base_url="https://gateway.example/v1",
+                        http_client=http_client,
+                    )
+
+                    with self.assertRaises(OpenAIProviderError) as context:
+                        provider.complete(
+                            prompt_name="canonicalizer",
+                            prompt="Return JSON.",
+                            temperature=0.0,
+                            max_tokens=10,
+                        )
+
+                self.assertEqual(context.exception.error_info.error_type, expected_type)
+                self.assertTrue(context.exception.error_info.retryable)
+                self.assertNotIn("test-key", str(context.exception))
+                self.assertNotIn("gateway.example", str(context.exception))
 
 
 if __name__ == "__main__":

@@ -145,6 +145,16 @@
   Lean, or theorem validation failure. Failed provider calls still reject the
   task, produce no Lean candidate, and do not bypass Lean checking or human
   review trust boundaries.
+- OpenAI-compatible provider transport compatibility fix is implemented for
+  configured `AI4MATH_OPENAI_BASE_URL` endpoints. `OpenAIProvider` now uses a
+  direct `httpx` `/chat/completions` request for that transport and accepts
+  normal `application/json` chat completion bodies, providers that incorrectly
+  label a plain JSON `chat.completion` response as `text/event-stream`, and
+  simple SSE `data: {...}` / `data: [DONE]` chat completion responses. This is
+  a provider transport compatibility fix only: it does not change semantic
+  validation, Lean checking, pipeline stage order, proof-generation scope, or
+  human-review trusted-write boundaries. No live provider test was run for this
+  fix.
 - P2A formalization timing trace is implemented for latency diagnosis. Each
   task response and persisted task record now includes numeric stage timings
   for canonicalization, normalization, retrieval, formalization, Lean check,
