@@ -257,6 +257,153 @@ form,
   gap: 12px;
 }
 
+.symbol-palette {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #d9e1ec;
+  border-radius: 6px;
+  background: #fbfcfe;
+}
+
+.symbol-palette summary {
+  color: #475569;
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+
+.symbol-groups {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.symbol-group {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.symbol-group-title,
+.task-history h3 {
+  margin: 0;
+  color: #475569;
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.symbol-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(32px, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+
+.symbol-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 34px;
+  padding: 4px 6px;
+  border: 1px solid #c9d3e2;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #18202f;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.symbol-button:hover,
+.symbol-button:focus-visible {
+  border-color: #2364aa;
+  background: #f1f7ff;
+}
+
+.task-history {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #d9e1ec;
+}
+
+.task-history-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.history-empty {
+  margin: 0;
+  color: #64748b;
+  font-size: 0.84rem;
+}
+
+.history-list {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.history-item {
+  display: grid;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid #d9e1ec;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #18202f;
+  text-align: left;
+}
+
+.history-item:hover,
+.history-item:focus-visible {
+  border-color: #2364aa;
+  background: #f8fbff;
+}
+
+.history-problem {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  color: #243244;
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  color: #64748b;
+  font-size: 0.74rem;
+}
+
+.history-meta code,
+.history-meta time,
+.history-meta .score {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.history-meta svg {
+  width: 14px;
+  height: 14px;
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: minmax(100px, 0.8fr) minmax(180px, 1.2fr) 128px;

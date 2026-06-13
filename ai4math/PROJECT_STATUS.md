@@ -511,6 +511,17 @@
   response shapes, Lean gates, verdict thresholds, or trusted-write
   boundaries, and does not implement Redis formalize queues, Celery/RQ, proof
   generation, or repair loops.
+- P5A frontend experience is complete in the repository. The public/workbench
+  UI now includes a compact Unicode/text mathematical symbol palette for the
+  problem textarea and browser-local recent task history under
+  `ai4math.task_history`, storing only task id, problem preview, status,
+  Lean status, validation verdict/score, and timestamps. Public mode still
+  hides API base URL, product API key, language, domain, and human review
+  accept/reject controls, while sending `language_hint: null`,
+  `domain_hint: null`, and `max_candidates: 1`. P5A did not implement result
+  explanation, examples/sample-problem shortcuts, accounts, cloud history,
+  billing/quota dashboards, proof generation, or any backend validation,
+  Lean checker, pipeline, LLM, or provider logic changes.
 
 ## Current
 

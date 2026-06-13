@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   XCircle
 } from "lucide-react";
-import { FormEvent, ReactNode, useEffect, useMemo, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ApiConfig,
@@ -42,6 +42,8 @@ const DEFAULT_API_BASE_URL =
 const STORAGE_BASE_URL = "ai4math.api_base_url";
 const STORAGE_PRODUCT_KEY = "ai4math.product_api_key";
 const STORAGE_REVIEWER = "ai4math.reviewer_id";
+const STORAGE_TASK_HISTORY = "ai4math.task_history";
+const MAX_TASK_HISTORY_ITEMS = 15;
 const POLL_INTERVAL_MS = 2500;
 const TERMINAL_TASK_STATUSES = new Set(["HUMAN_REVIEW", "HUMAN_ACCEPTED", "REJECTED"]);
 const IN_PROGRESS_TASK_STATUSES = new Set([
@@ -56,6 +58,67 @@ const IN_PROGRESS_TASK_STATUSES = new Set([
   "VALIDATED"
 ]);
 
+const SYMBOL_GROUPS = [
+  {
+    title: "Logic",
+    symbols: ["∀", "∃", "¬", "∧", "∨", "→", "↔", "⇒", "⇔"]
+  },
+  {
+    title: "Sets",
+    symbols: ["∈", "∉", "⊂", "⊆", "⊄", "⊇", "∪", "∩", "∅"]
+  },
+  {
+    title: "Numbers",
+    symbols: ["ℕ", "ℤ", "ℚ", "ℝ", "ℂ", "∞"]
+  },
+  {
+    title: "Order / relations",
+    symbols: ["=", "≠", "<", ">", "≤", "≥", "≈", "∼", "∝"]
+  },
+  {
+    title: "Algebra",
+    symbols: ["+", "−", "×", "·", "÷", "^", "√", "∣", "∤"]
+  },
+  {
+    title: "Analysis",
+    symbols: ["∑", "∏", "∫", "∮", "∂", "∇", "lim"]
+  },
+  {
+    title: "Greek",
+    symbols: [
+      "α",
+      "β",
+      "γ",
+      "δ",
+      "ε",
+      "θ",
+      "λ",
+      "μ",
+      "ν",
+      "π",
+      "ρ",
+      "σ",
+      "τ",
+      "φ",
+      "ψ",
+      "ω",
+      "Γ",
+      "Δ",
+      "Θ",
+      "Λ",
+      "Π",
+      "Σ",
+      "Φ",
+      "Ψ",
+      "Ω"
+    ]
+  },
+  {
+    title: "Superscripts / subscripts",
+    symbols: ["²", "³", "⁻", "₀", "₁", "₂", "ₙ"]
+  }
+] as const;
+
 type LoadState = "idle" | "loading" | "success" | "error";
 
 interface HealthState {
@@ -68,6 +131,17 @@ interface AppError {
   status: number | null;
   retryAfter: string | null;
   body?: unknown;
+}
+
+interface TaskHistoryItem {
+  task_id: string;
+  problem: string;
+  first_seen_at: string;
+  updated_at: string;
+  status: string;
+  validation_verdict: string | null;
+  validation_score: number | null;
+  lean_status: string | null;
 }
 
 function App() {
@@ -106,6 +180,13 @@ function App() {
   const [appError, setAppError] = useState<AppError | null>(null);
   const [pollingError, setPollingError] = useState<AppError | null>(null);
   const [reviewError, setReviewError] = useState<AppError | null>(null);
+  const [taskHistory, setTaskHistory] = useState<TaskHistoryItem[]>(() =>
+    loadTaskHistory()
+  );
+  const [historyLoadingTaskId, setHistoryLoadingTaskId] = useState<string | null>(null);
+  const problemTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const problemValueRef = useRef(problem);
+  const pendingProblemCursorRef = useRef<number | null>(null);
 
   const apiConfig = useMemo<ApiConfig>(
     () => ({
@@ -135,6 +216,10 @@ function App() {
   }, []);
 
   useEffect(() => {
+    problemValueRef.current = problem;
+  }, [problem]);
+
+  useEffect(() => {
     const taskId = task?.task_id;
     if (!taskId || isTerminalStatus(task.status) || !isInProgressStatus(task.status)) {
       setIsPolling(false);
@@ -159,6 +244,7 @@ function App() {
           return;
         }
         setTask(response);
+        rememberTask(response);
         selectCandidateFromTask(response);
         setRequestState("success");
         setPollingError(null);
@@ -235,6 +321,7 @@ function App() {
         max_candidates: PUBLIC_MODE ? 1 : clampMaxCandidates(maxCandidates)
       });
       setTask(response);
+      rememberTask(response, trimmedProblem);
       selectCandidateFromTask(response);
       setRequestState("success");
       setPollingError(null);
@@ -256,6 +343,7 @@ function App() {
     try {
       const response = await getTask(apiConfig, task.task_id);
       setTask(response);
+      rememberTask(response);
       selectCandidateFromTask(response);
       setRequestState("success");
       setIsPolling(isInProgressStatus(response.status));
@@ -332,6 +420,7 @@ function App() {
       if (response.task_id) {
         const refreshed = await getTask(apiConfig, response.task_id);
         setTask(refreshed);
+        rememberTask(refreshed);
       }
     } catch (error) {
       setReviewError(toAppError(error));
@@ -358,6 +447,7 @@ function App() {
       if (response.task_id) {
         const refreshed = await getTask(apiConfig, response.task_id);
         setTask(refreshed);
+        rememberTask(refreshed);
       }
     } catch (error) {
       setReviewError(toAppError(error));
@@ -365,6 +455,90 @@ function App() {
     } finally {
       setReviewAction(null);
     }
+  }
+
+  function insertProblemText(text: string): void {
+    const textarea = problemTextareaRef.current;
+    const currentProblem = problemValueRef.current;
+    const textareaValue = textarea?.value ?? currentProblem;
+    const domMatchesState = textareaValue === currentProblem;
+    const selectionStart = textarea?.selectionStart ?? currentProblem.length;
+    const selectionEnd = textarea?.selectionEnd ?? currentProblem.length;
+    const hasFocusedTextarea = document.activeElement === textarea;
+    const pendingCursor = pendingProblemCursorRef.current;
+    const shouldUseSelection =
+      pendingCursor === null && Boolean(textarea) && hasFocusedTextarea && domMatchesState;
+    const start = shouldUseSelection
+      ? selectionStart
+      : pendingCursor !== null
+        ? pendingCursor
+        : currentProblem.length;
+    const end = shouldUseSelection ? selectionEnd : start;
+    const boundedStart = Math.max(0, Math.min(start, currentProblem.length));
+    const boundedEnd = Math.max(boundedStart, Math.min(end, currentProblem.length));
+    const nextCursor = boundedStart + text.length;
+    const nextProblem = `${currentProblem.slice(0, boundedStart)}${text}${currentProblem.slice(boundedEnd)}`;
+
+    pendingProblemCursorRef.current = nextCursor;
+    problemValueRef.current = nextProblem;
+    setProblem(nextProblem);
+
+    window.requestAnimationFrame(() => {
+      const currentTextarea = problemTextareaRef.current;
+      if (!currentTextarea) {
+        return;
+      }
+      currentTextarea.focus();
+      currentTextarea.setSelectionRange(nextCursor, nextCursor);
+      pendingProblemCursorRef.current = null;
+    });
+  }
+
+  function rememberTask(nextTask: FormalizationTask, problemFallback?: string) {
+    setTaskHistory((currentHistory) => {
+      const updatedHistory = upsertTaskHistory(
+        currentHistory,
+        nextTask,
+        problemFallback ?? problem
+      );
+      saveTaskHistory(updatedHistory);
+      return updatedHistory;
+    });
+  }
+
+  async function loadHistoryTask(taskId: string) {
+    const historyProblem =
+      taskHistory.find((historyItem) => historyItem.task_id === taskId)?.problem ??
+      problemValueRef.current;
+    setHistoryLoadingTaskId(taskId);
+    setAppError(null);
+    setPollingError(null);
+    setReviewError(null);
+    try {
+      const response = await getTask(apiConfig, taskId);
+      const restoredProblem =
+        sanitizeHistoryProblem(response.original_problem) || historyProblem;
+      if (restoredProblem) {
+        pendingProblemCursorRef.current = null;
+        problemValueRef.current = restoredProblem;
+        setProblem(restoredProblem);
+      }
+      setTask(response);
+      rememberTask(response, historyProblem);
+      selectCandidateFromTask(response);
+      setRequestState("success");
+      setIsPolling(isInProgressStatus(response.status));
+    } catch (error) {
+      setAppError(toAppError(error));
+      setRequestState("error");
+    } finally {
+      setHistoryLoadingTaskId(null);
+    }
+  }
+
+  function clearTaskHistory() {
+    setTaskHistory([]);
+    saveTaskHistory([]);
   }
 
   return (
@@ -435,11 +609,18 @@ function App() {
             <label className="stacked-field">
               <span>Natural-language theorem</span>
               <textarea
+                ref={problemTextareaRef}
                 value={problem}
-                onChange={(event) => setProblem(event.target.value)}
+                onChange={(event) => {
+                  pendingProblemCursorRef.current = null;
+                  problemValueRef.current = event.target.value;
+                  setProblem(event.target.value);
+                }}
                 rows={8}
               />
             </label>
+
+            <SymbolPalette onInsert={insertProblemText} />
 
             {!PUBLIC_MODE ? (
               <div className="form-grid">
@@ -488,6 +669,13 @@ function App() {
               Formalize
             </button>
           </form>
+
+          <TaskHistoryList
+            items={taskHistory}
+            loadingTaskId={historyLoadingTaskId}
+            onLoad={(taskId) => void loadHistoryTask(taskId)}
+            onClear={clearTaskHistory}
+          />
         </section>
 
         <section className="panel result-panel" aria-labelledby="result-title">
@@ -1119,6 +1307,97 @@ function ReviewPanel({
   );
 }
 
+function SymbolPalette({ onInsert }: { onInsert: (text: string) => void }) {
+  return (
+    <details className="symbol-palette" aria-label="Mathematical symbol input" open>
+      <summary>Math symbols</summary>
+      <div className="symbol-groups">
+        {SYMBOL_GROUPS.map((group) => (
+          <div className="symbol-group" key={group.title}>
+            <div className="symbol-group-title">{group.title}</div>
+            <div className="symbol-grid">
+              {group.symbols.map((symbol) => (
+                <button
+                  key={`${group.title}-${symbol}`}
+                  className="symbol-button"
+                  type="button"
+                  title={`Insert ${symbol}`}
+                  aria-label={`Insert ${symbol}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => onInsert(symbol)}
+                >
+                  {symbol}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function TaskHistoryList({
+  items,
+  loadingTaskId,
+  onLoad,
+  onClear
+}: {
+  items: TaskHistoryItem[];
+  loadingTaskId: string | null;
+  onLoad: (taskId: string) => void;
+  onClear: () => void;
+}) {
+  return (
+    <section className="task-history" aria-labelledby="task-history-title">
+      <div className="task-history-heading">
+        <h3 id="task-history-title">Recent tasks</h3>
+        <button
+          className="text-button"
+          type="button"
+          onClick={onClear}
+          disabled={items.length === 0}
+        >
+          Clear
+        </button>
+      </div>
+      {items.length === 0 ? (
+        <p className="history-empty">No recent local tasks.</p>
+      ) : (
+        <div className="history-list">
+          {items.map((item) => {
+            const isLoading = loadingTaskId === item.task_id;
+            return (
+              <button
+                key={item.task_id}
+                className="history-item"
+                type="button"
+                onClick={() => onLoad(item.task_id)}
+                disabled={Boolean(loadingTaskId)}
+              >
+                <span className="history-problem">{item.problem || "Untitled task"}</span>
+                <span className="history-meta">
+                  <code>{shortId(item.task_id)}</code>
+                  <span className={`badge ${statusTone(item.status)}`}>{item.status}</span>
+                  <span className={`badge ${statusTone(item.lean_status)}`}>
+                    {item.lean_status ?? "not_run"}
+                  </span>
+                  <span className={`badge ${statusTone(item.validation_verdict)}`}>
+                    {item.validation_verdict ?? "unvalidated"}
+                  </span>
+                  <span className="score">{formatScore(item.validation_score)}</span>
+                  <time dateTime={item.updated_at}>{formatLocalTime(item.updated_at)}</time>
+                  {isLoading ? <Loader2 className="spin" aria-hidden="true" /> : null}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function CopyableCodeBlock({
   code,
   label,
@@ -1436,6 +1715,118 @@ function useStoredString(
   return [value, update] as const;
 }
 
+function loadTaskHistory(): TaskHistoryItem[] {
+  try {
+    const rawValue = window.localStorage.getItem(STORAGE_TASK_HISTORY);
+    if (!rawValue) {
+      return [];
+    }
+    const parsed = JSON.parse(rawValue) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed
+      .map(readTaskHistoryItem)
+      .filter((item): item is TaskHistoryItem => item !== null)
+      .sort(compareHistoryUpdatedAt)
+      .slice(0, MAX_TASK_HISTORY_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+function readTaskHistoryItem(value: unknown): TaskHistoryItem | null {
+  const record = asRecord(value);
+  if (!record) {
+    return null;
+  }
+  const taskId = asNonEmptyString(record.task_id);
+  const firstSeenAt = asNonEmptyString(record.first_seen_at);
+  const updatedAt = asNonEmptyString(record.updated_at);
+  const status = asNonEmptyString(record.status);
+  if (!taskId || !firstSeenAt || !updatedAt || !status) {
+    return null;
+  }
+  return {
+    task_id: taskId,
+    problem: asNonEmptyString(record.problem) ?? "",
+    first_seen_at: firstSeenAt,
+    updated_at: updatedAt,
+    status,
+    validation_verdict: asNullableString(record.validation_verdict),
+    validation_score: asNumber(record.validation_score),
+    lean_status: asNullableString(record.lean_status)
+  };
+}
+
+function saveTaskHistory(items: TaskHistoryItem[]) {
+  try {
+    if (items.length === 0) {
+      window.localStorage.removeItem(STORAGE_TASK_HISTORY);
+      return;
+    }
+    window.localStorage.setItem(
+      STORAGE_TASK_HISTORY,
+      JSON.stringify(items.slice(0, MAX_TASK_HISTORY_ITEMS))
+    );
+  } catch {
+    // Browser-local task history is optional and must not block API workflow.
+  }
+}
+
+function upsertTaskHistory(
+  currentHistory: TaskHistoryItem[],
+  task: FormalizationTask,
+  problemFallback: string
+): TaskHistoryItem[] {
+  const existing = currentHistory.find((item) => item.task_id === task.task_id);
+  const now = new Date().toISOString();
+  const candidate = task.best_candidate ?? task.candidates?.[0] ?? null;
+  const leanResult = candidate?.lean_check_result ?? task.lean_check_result;
+  const problem =
+    sanitizeHistoryProblem(task.original_problem) ||
+    existing?.problem ||
+    sanitizeHistoryProblem(problemFallback) ||
+    "Untitled task";
+  const item: TaskHistoryItem = {
+    task_id: task.task_id,
+    problem,
+    first_seen_at: existing?.first_seen_at ?? now,
+    updated_at: now,
+    status: task.status,
+    validation_verdict:
+      task.validation_verdict ?? candidate?.validation_verdict ?? existing?.validation_verdict ?? null,
+    validation_score:
+      task.validation_score ?? candidate?.validation_score ?? existing?.validation_score ?? null,
+    lean_status: leanResult ? leanStatus(leanResult) : existing?.lean_status ?? null
+  };
+
+  return [
+    item,
+    ...currentHistory.filter((historyItem) => historyItem.task_id !== task.task_id)
+  ]
+    .sort(compareHistoryUpdatedAt)
+    .slice(0, MAX_TASK_HISTORY_ITEMS);
+}
+
+function compareHistoryUpdatedAt(left: TaskHistoryItem, right: TaskHistoryItem): number {
+  const rightTime = Date.parse(right.updated_at);
+  const leftTime = Date.parse(left.updated_at);
+  return (Number.isNaN(rightTime) ? 0 : rightTime) - (Number.isNaN(leftTime) ? 0 : leftTime);
+}
+
+function sanitizeHistoryProblem(value: unknown): string {
+  return typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
 function envFlag(value: unknown): boolean {
   return ["1", "true", "yes", "on"].includes(String(value ?? "").trim().toLowerCase());
 }
@@ -1563,6 +1954,19 @@ function formatDurationMs(value?: number | null) {
     return `${(value / 1000).toFixed(value >= 10000 ? 1 : 2)}s`;
   }
   return `${Math.round(value)}ms`;
+}
+
+function formatLocalTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "n/a";
+  }
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
 }
 
 function stageLabel(value: string) {
