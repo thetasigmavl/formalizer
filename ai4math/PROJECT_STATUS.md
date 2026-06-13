@@ -718,6 +718,18 @@
   `/formalize`, Loogle, real Lean/Mathlib heavy benchmarks, env/key files, or
   trusted writes, and it did not weaken Lean hard gates, production thresholds,
   auth/rate-limit boundaries, or human-review trusted writes.
+- P3 semantic false-reject calibration for positive-integer count variables is
+  committed and VPS-smoked. Commit `01e4231` allows the narrow case where
+  normalized intent explicitly treats `n` as a positive integer count/index for
+  a first-`n` finite sum and Lean represents it as `(n : Nat) (hn : 0 < n)`
+  over `(Finset.range n).sum ...`; this no longer creates a blocking
+  `wrong_domain` reject. The VPS deploy returned public and localhost
+  `/health` 200, and the public frontend smoke for "The sum of the first n odd
+  numbers is n squared." returned `PASS_WITH_SORRY`, `HUMAN_REVIEW`, score
+  about `0.808`, and no pipeline errors. This calibration still rejects true
+  `Int`/`Real`/`Rat` to `Nat` mismatches, off-by-one ranges, wrong
+  conclusions/quantifiers, hidden assumptions on unrelated variables, and the
+  separate "positive odd integers" modifier-attachment case.
 - ARIA paper note for roadmap planning: arXiv 2510.04520, "ARIA: An Agent for
   Retrieval and Iterative Auto-Formalization via Dependency Graph", targets
   theorem statement auto-formalization rather than proof generation. Its useful
