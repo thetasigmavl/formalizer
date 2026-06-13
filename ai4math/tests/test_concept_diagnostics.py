@@ -30,6 +30,18 @@ theorem number_theory_sum_first_n_odd_numbers (n : Nat) :
   sorry
 """
 
+ODD_SUM_POSITIVE_N_NARROW_IMPORTS_LEAN = """\
+import Mathlib.Data.Nat.Basic
+import Mathlib.Data.Finset.Range
+import Mathlib.Algebra.BigOperators.Ring.Finset
+
+set_option autoImplicit false
+
+theorem sum_first_n_positive_odd_numbers (n : Nat) (hn : 0 < n) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
 INT_DOMAIN_LEAN = """\
 import Mathlib
 
@@ -303,6 +315,57 @@ class ConceptDiagnosticsTests(unittest.TestCase):
             )
         )
 
+    def test_positive_integer_count_nat_range_sum_is_compatible_model(self) -> None:
+        intent = {
+            "domain": "number_theory",
+            "variables": [{"name": "n", "type": "positive integer", "role": "count"}],
+            "assumptions": [],
+            "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+            "formal_choices": [
+                "Use Finset.range n",
+                "Use indexed finite sum",
+                "n is a positive integer count variable",
+            ],
+            "ambiguities": [],
+        }
+        result = run_concept_diagnostics(
+            intent,
+            ODD_SUM_POSITIVE_N_NARROW_IMPORTS_LEAN,
+            build_fixture_mathlib_context(ODD_SUM_POSITIVE_N_NARROW_IMPORTS_LEAN),
+        )
+
+        self.assertIn("integer", result.matched_concepts)
+        self.assertNotIn("integer", result.missing_concepts)
+        self.assertFalse(
+            any(
+                warning["category"] == "wrong_domain_model"
+                and warning["expected"] == "integer"
+                for warning in result.model_mismatch_warnings
+            )
+        )
+
+    def test_import_module_names_do_not_create_actual_domain_concepts(self) -> None:
+        result = run_concept_diagnostics(
+            {
+                "domain": "abstract",
+                "variables": [{"name": "x", "type": "MysteryType", "role": "object"}],
+                "assumptions": [],
+                "claim": "x = x",
+                "formal_choices": [],
+            },
+            ODD_SUM_POSITIVE_N_NARROW_IMPORTS_LEAN.replace(
+                "(n : Nat) (hn : 0 < n)",
+                "(x : MysteryType)",
+            ).replace(
+                "(Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2",
+                "x = x",
+            ),
+            None,
+        )
+
+        actual_ids = _ids_from_dicts(result.actual_concepts)
+        self.assertNotIn("natural_number", actual_ids)
+
     def test_group_expected_commgroup_actual_reports_stronger_concept(self) -> None:
         result = run_concept_diagnostics(
             GROUP_INVERSE_INTENT,
@@ -398,6 +461,14 @@ theorem unknown_statement (x : MysteryType) :
 
 def _ids(occurrences: list[object]) -> set[str]:
     return {getattr(item, "concept_id") for item in occurrences}
+
+
+def _ids_from_dicts(occurrences: list[dict[str, object]]) -> set[str]:
+    return {
+        item["concept_id"]
+        for item in occurrences
+        if isinstance(item.get("concept_id"), str)
+    }
 
 
 if __name__ == "__main__":

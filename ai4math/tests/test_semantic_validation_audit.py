@@ -32,6 +32,18 @@ theorem sum_first_n_positive_odd_numbers (n : Nat) :
   sorry
 """
 
+ODD_SUM_POSITIVE_N_LEAN = """\
+import Mathlib.Data.Nat.Basic
+import Mathlib.Data.Finset.Range
+import Mathlib.Algebra.BigOperators.Ring.Finset
+
+set_option autoImplicit false
+
+theorem sum_first_n_positive_odd_numbers (n : Nat) (hn : 0 < n) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
 EXTRA_ASSUMPTION_LEAN = """\
 import Mathlib
 
@@ -102,6 +114,29 @@ class SemanticValidationAuditTests(unittest.TestCase):
                     ),
                     normalized_intent=ODD_SUM_INTENT,
                     lean_code=ODD_SUM_NARROW_IMPORTS_LEAN,
+                    expected_verdict="HIGH_CONFIDENCE",
+                ),
+                SemanticAuditCase(
+                    case_id="positive_integer_count_nat_range",
+                    original_problem="The sum of the first n odd numbers is n squared.",
+                    canonical_english=(
+                        "For every positive integer n, the sum of the first n odd numbers is n squared."
+                    ),
+                    normalized_intent={
+                        "domain": "number_theory",
+                        "variables": [
+                            {"name": "n", "type": "positive integer", "role": "count"}
+                        ],
+                        "assumptions": [],
+                        "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                        "formal_choices": [
+                            "Use Finset.range n",
+                            "Use zero-based indexing",
+                            "n is a positive integer count variable",
+                        ],
+                        "ambiguities": [],
+                    },
+                    lean_code=ODD_SUM_POSITIVE_N_LEAN,
                     expected_verdict="HIGH_CONFIDENCE",
                 ),
                 SemanticAuditCase(
@@ -282,9 +317,9 @@ class SemanticValidationAuditTests(unittest.TestCase):
             ]
         )
 
-        self.assertEqual(summary["total_cases"], 11)
+        self.assertEqual(summary["total_cases"], 12)
         self.assertEqual(summary["failed_cases"], 0)
-        self.assertEqual(summary["passed_cases"], 11)
+        self.assertEqual(summary["passed_cases"], 12)
         self.assertIn("category_counts", summary)
         self.assertIn("verdict_counts", summary)
         self.assertEqual(summary["expected_category_match_rate"], 1.0)
@@ -294,6 +329,14 @@ class SemanticValidationAuditTests(unittest.TestCase):
         self.assertEqual(
             by_id["narrow_imports_simple_pass"]["actual_verdict"],
             "HIGH_CONFIDENCE",
+        )
+        self.assertEqual(
+            by_id["positive_integer_count_nat_range"]["actual_verdict"],
+            "HIGH_CONFIDENCE",
+        )
+        self.assertNotIn(
+            "wrong_domain",
+            by_id["positive_integer_count_nat_range"]["detected_categories"],
         )
         self.assertEqual(
             by_id["import_only_false_reject"]["actual_verdict"],

@@ -76,16 +76,17 @@ def run_semantic_diagnostics(
 
 def _extract_features(normalized_intent: Mapping[str, Any], lean_code: str) -> JsonDict:
     binders = extract_theorem_binders(lean_code)
+    lean_statement = _lean_statement_surface(lean_code)
     lean_typeclasses = _lean_typeclasses_from_binders(binders)
     lean_domains_or_types = _ordered_unique(
         token
         for token in DOMAIN_TYPES
-        if re.search(rf"\b{re.escape(token)}\b", lean_code)
+        if re.search(rf"\b{re.escape(token)}\b", lean_statement)
     )
     lean_terms = _ordered_unique(
         token
         for token, pattern in _operator_patterns().items()
-        if re.search(pattern, lean_code)
+        if re.search(pattern, lean_statement)
     )
     normalized_text = _normalized_text(normalized_intent)
     return {
@@ -96,6 +97,7 @@ def _extract_features(normalized_intent: Mapping[str, Any], lean_code: str) -> J
         "normalized_domains": _normalized_domains(normalized_intent, normalized_text),
         "normalized_variables": _normalized_variables(normalized_intent),
         "normalized_assumptions": _string_list(normalized_intent.get("assumptions")),
+        "normalized_formal_choices": _string_list(normalized_intent.get("formal_choices")),
         "normalized_claim_terms": _normalized_claim_terms(normalized_intent, normalized_text),
         "normalized_modifier_attachments": _modifier_attachments(normalized_intent),
         "normalized_text": normalized_text,
@@ -124,6 +126,13 @@ def _domain_issues(
         if expected_type in actual:
             continue
         other_actual = [item for item in actual if item != expected_type]
+        if _positive_integer_count_nat_compatible(
+            expected_type=expected_type,
+            actual_types=other_actual,
+            features=features,
+            lean_code=lean_code,
+        ):
+            continue
         if other_actual:
             evidence: JsonDict = {"expected": expected_type, "actual": other_actual}
             expected_context = _context_reference(context, expected_type)
@@ -401,6 +410,191 @@ def _lean_typeclasses_from_binders(binders: Any) -> list[str]:
             if re.search(rf"\b{item}\b", type_expr) and item not in classes:
                 classes.append(item)
     return classes
+
+
+def _lean_statement_surface(lean_code: str) -> str:
+    marker = re.search(r"(?<![A-Za-z0-9_'])theorem(?![A-Za-z0-9_'])", lean_code)
+    if not marker:
+        return lean_code
+    body_marker = lean_code.find(":=", marker.end())
+    return lean_code[marker.start() :] if body_marker == -1 else lean_code[marker.start() : body_marker]
+
+
+def _positive_integer_count_nat_compatible(
+    *,
+    expected_type: str,
+    actual_types: list[str],
+    features: Mapping[str, Any],
+    lean_code: str,
+) -> bool:
+    """Accept Nat as the Lean carrier for a positive-integer finite count.
+
+    This is intentionally narrow: a general Int theorem formalized over Nat is
+    still wrong-domain drift. The compatibility only applies when normalized
+    intent uses a positive integer as a count/index for a first-n finite sum,
+    and the Lean statement exposes the Nat range plus the positivity premise.
+    """
+
+    if expected_type != "Int":
+        return False
+    if "Nat" not in actual_types:
+        return False
+    if any(item in actual_types for item in ("Real", "Rat")):
+        return False
+    count_variable = _positive_integer_count_variable(features)
+    if count_variable is None:
+        return False
+    if not _normalized_has_finite_count_sum_context(features, count_variable):
+        return False
+    if not _lean_has_nat_count_range_sum(lean_code, count_variable):
+        return False
+    return _lean_has_positive_assumption_for_var(lean_code, count_variable)
+
+
+def _positive_integer_count_variable(features: Mapping[str, Any]) -> str | None:
+    normalized_text = str(features.get("normalized_text") or "")
+    assumption_choice_text = " ".join(
+        [
+            *_string_list(features.get("normalized_assumptions")),
+            *_string_list(features.get("normalized_formal_choices")),
+        ]
+    )
+    for variable in features.get("normalized_variables", []):
+        if not isinstance(variable, Mapping):
+            continue
+        name = str(variable.get("name") or "")
+        type_expr = str(variable.get("type") or "")
+        role = str(variable.get("role") or "")
+        if not name:
+            continue
+        if not _has_positive_integer_count_evidence(
+            name=name,
+            type_expr=type_expr,
+            evidence_text=assumption_choice_text,
+        ):
+            continue
+        if not _looks_like_count_role(role, normalized_text, name):
+            continue
+        return name
+    if _has_positive_integer_count_evidence(
+        name="n",
+        type_expr="",
+        evidence_text=assumption_choice_text,
+    ) and _looks_like_count_role("", normalized_text, "n"):
+        return "n"
+    return None
+
+
+def _has_positive_integer_count_evidence(
+    *,
+    name: str,
+    type_expr: str,
+    evidence_text: str,
+) -> bool:
+    if _mentions_positive_integer_type(type_expr):
+        return True
+    if _mentions_positive_integer_for_var(evidence_text, name):
+        return True
+    return _mentions_integer_type(type_expr) and _mentions_positive_var(evidence_text, name)
+
+
+def _mentions_positive_integer_type(text: str) -> bool:
+    lowered = text.lower()
+    return bool(
+        re.search(r"\bpositive\s+(?:integer|integers|int)\b", lowered)
+        or re.search(r"\b(?:integer|int)\b[^.;,\n]{0,40}\bpositive\b", lowered)
+    )
+
+
+def _mentions_integer_type(text: str) -> bool:
+    return bool(re.search(r"\b(?:Int|integer|integers)\b", text, re.IGNORECASE))
+
+
+def _mentions_positive_var(text: str, variable_name: str) -> bool:
+    lowered = text.lower()
+    name = re.escape(variable_name.lower())
+    return bool(
+        re.search(rf"\b{name}\b[^.;,\n]{{0,40}}\bpositive\b", lowered)
+        or re.search(rf"\bpositive\b[^.;,\n]{{0,40}}\b{name}\b", lowered)
+        or re.search(rf"\b0\s*<\s*{name}\b", lowered)
+        or re.search(rf"\b{name}\s*>\s*0\b", lowered)
+    )
+
+
+def _mentions_positive_integer_for_var(text: str, variable_name: str) -> bool:
+    lowered = text.lower()
+    name = re.escape(variable_name.lower())
+    return bool(
+        re.search(
+            rf"\b{name}\b[^.;,\n]{{0,40}}\bpositive\s+(?:integer|int)\b",
+            lowered,
+        )
+        or re.search(
+            rf"\bpositive\s+(?:integer|int)\b[^.;,\n]{{0,40}}\b{name}\b",
+            lowered,
+        )
+        or re.search(rf"\b0\s*<\s*{name}\b", lowered)
+        or re.search(rf"\b{name}\s*>\s*0\b", lowered)
+    )
+
+
+def _looks_like_count_role(role: str, normalized_text: str, variable_name: str) -> bool:
+    role_text = role.lower()
+    text = normalized_text.lower()
+    if any(
+        token in role_text
+        for token in ("count", "quantity", "index", "length", "number")
+    ):
+        return True
+    name = re.escape(variable_name)
+    return bool(
+        re.search(rf"\bfirst\s+{name}\b", text)
+        or re.search(rf"\brange\s+{name}\b", text)
+        or re.search(rf"\bfinset\.range\s+{name}\b", text)
+        or re.search(rf"\b0\s+to\s+{name}\s*-\s*1\b", text)
+        or re.search(rf"\bk\s*=\s*0\b[^.;,\n]{{0,80}}\b{name}\s*-\s*1\b", text)
+    )
+
+
+def _normalized_has_finite_count_sum_context(
+    features: Mapping[str, Any],
+    variable_name: str,
+) -> bool:
+    text = str(features.get("normalized_text") or "").lower()
+    claim_terms = set(_string_list(features.get("normalized_claim_terms")))
+    has_sum_intent = "sum" in claim_terms or re.search(r"\bsum(?:\b|_|\{)|∑", text)
+    if not has_sum_intent:
+        return False
+    name = re.escape(variable_name)
+    return bool(
+        re.search(rf"\bfirst\s+{name}\b", text)
+        or re.search(rf"\bfinset\.range\s+{name}\b", text)
+        or re.search(rf"\brange\s+{name}\b", text)
+        or re.search(rf"\b0\s+to\s+{name}\s*-\s*1\b", text)
+        or re.search(rf"\bindexed\s+sum\b", text)
+        or re.search(r"\bfinite\s+sum\b", text)
+    )
+
+
+def _lean_has_nat_count_range_sum(lean_code: str, variable_name: str) -> bool:
+    statement = _lean_statement_surface(lean_code)
+    name = re.escape(variable_name)
+    return bool(
+        re.search(rf"\({name}\s*:\s*Nat\)", statement)
+        and re.search(rf"Finset\.range\s+{name}\b", statement)
+        and re.search(r"\.sum|\bFinset\.sum\b", statement)
+    )
+
+
+def _lean_has_positive_assumption_for_var(lean_code: str, variable_name: str) -> bool:
+    statement = _lean_statement_surface(lean_code)
+    name = re.escape(variable_name)
+    return bool(
+        re.search(rf"\([^)]*:\s*0\s*<\s*{name}\s*\)", statement)
+        or re.search(rf"\([^)]*:\s*{name}\s*>\s*0\s*\)", statement)
+        or re.search(rf"\b0\s*<\s*{name}\b", statement)
+        or re.search(rf"\b{name}\s*>\s*0\b", statement)
+    )
 
 
 def _normalized_domains(normalized_intent: Mapping[str, Any], text: str) -> list[str]:

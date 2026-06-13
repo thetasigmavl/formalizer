@@ -69,6 +69,11 @@ def check_hidden_assumptions(
     if not normalized_assumptions:
         for binder in binders:
             if _is_extra_prop_assumption(binder):
+                if _is_allowed_positive_integer_assumption(
+                    binder=binder,
+                    normalized_intent=normalized_intent,
+                ):
+                    continue
                 drifts.append(
                     Drift(
                         category="extra_assumption",
@@ -210,6 +215,97 @@ def _is_extra_prop_assumption(binder: Binder) -> bool:
     if not re.fullmatch(r"h[\w']*|hyp[\w']*", name):
         return False
     return _looks_like_prop(binder.type_expr)
+
+
+def _is_allowed_positive_integer_assumption(
+    *,
+    binder: Binder,
+    normalized_intent: Mapping[str, Any],
+) -> bool:
+    if not binder.type_expr:
+        return False
+    variable_name = _positive_assumption_variable(binder.type_expr)
+    if variable_name is None:
+        return False
+    return variable_name in _normalized_positive_integer_variables(normalized_intent)
+
+
+def _positive_assumption_variable(type_expr: str) -> str | None:
+    match = re.search(r"\b0\s*<\s*([A-Za-z_][A-Za-z0-9_']*)\b", type_expr)
+    if match:
+        return match.group(1)
+    match = re.search(r"\b([A-Za-z_][A-Za-z0-9_']*)\s*>\s*0\b", type_expr)
+    if match:
+        return match.group(1)
+    return None
+
+
+def _normalized_positive_integer_variables(
+    normalized_intent: Mapping[str, Any],
+) -> set[str]:
+    variables = normalized_intent.get("variables")
+    if not isinstance(variables, list):
+        return set()
+    explicit_text = _normalized_positive_integer_evidence_text(normalized_intent)
+    names: set[str] = set()
+    for variable in variables:
+        if not isinstance(variable, Mapping):
+            continue
+        name = str(variable.get("name") or "")
+        if not name:
+            continue
+        type_expr = str(variable.get("type") or "")
+        role = str(variable.get("role") or "")
+        if _mentions_positive_integer_type(type_expr) or _mentions_positive_integer_type(role):
+            names.add(name)
+            continue
+        variable_text = " ".join([role, explicit_text])
+        if _mentions_positive_integer_variable(variable_text, name):
+            names.add(name)
+    return names
+
+
+def _normalized_positive_integer_evidence_text(
+    normalized_intent: Mapping[str, Any],
+) -> str:
+    parts: list[str] = []
+    for key in ("assumptions", "formal_choices"):
+        value = normalized_intent.get(key)
+        if isinstance(value, list):
+            parts.extend(str(item) for item in value)
+    return " ".join(parts)
+
+
+def _mentions_positive_integer_variable(text: str, variable_name: str) -> bool:
+    lowered = text.lower()
+    name = re.escape(variable_name.lower())
+    if "positive modifies" in lowered and "not the count" in lowered:
+        return False
+    if _mentions_integer_type(lowered) and (
+        re.search(rf"\b0\s*<\s*{name}\b", lowered)
+        or re.search(rf"\b{name}\s*>\s*0\b", lowered)
+        or re.search(rf"\b{name}\b[^.;,\n]{{0,40}}\bpositive\b", lowered)
+        or re.search(rf"\bpositive\b[^.;,\n]{{0,40}}\b{name}\b", lowered)
+    ):
+        return True
+    return bool(
+        re.search(rf"\b{name}\b[^.;,\n]{{0,40}}\bpositive\s+(?:integer|int)\b", lowered)
+        or re.search(rf"\bpositive\s+(?:integer|int)\b[^.;,\n]{{0,40}}\b{name}\b", lowered)
+        or re.search(rf"\b0\s*<\s*{name}\b", lowered)
+        or re.search(rf"\b{name}\s*>\s*0\b", lowered)
+    )
+
+
+def _mentions_positive_integer_type(text: str) -> bool:
+    lowered = text.lower()
+    return bool(
+        re.search(r"\bpositive\s+(?:integer|integers|int)\b", lowered)
+        or re.search(r"\b(?:integer|int)\b[^.;,\n]{0,40}\bpositive\b", lowered)
+    )
+
+
+def _mentions_integer_type(text: str) -> bool:
+    return bool(re.search(r"\b(?:int|integer|integers)\b", text, re.IGNORECASE))
 
 
 def _looks_like_prop(type_expr: str) -> bool:

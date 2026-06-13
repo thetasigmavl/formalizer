@@ -467,7 +467,7 @@ def extract_actual_concepts(
         for concept_id in _concepts_from_mathlib_item(item):
             _add_occurrence(occurrences, concept_id, "mathlib_context", evidence, 0.95)
 
-    _add_surface_concepts(occurrences, lean_code)
+    _add_surface_concepts(occurrences, _lean_statement_surface(lean_code))
     return occurrences
 
 
@@ -483,15 +483,28 @@ def run_concept_diagnostics(
     actual = extract_actual_concepts(lean_code, mathlib_context)
     expected_ids = set(_occurrence_ids(expected))
     actual_ids = set(_occurrence_ids(actual))
+    compatible_pairs = _compatible_concept_pairs(
+        normalized_intent=normalized_intent,
+        lean_code=lean_code,
+        expected_ids=expected_ids,
+        actual_ids=actual_ids,
+    )
     expected_closure = _implied_closure(expected_ids, graph)
     actual_closure = _implied_closure(actual_ids, graph)
 
-    matched = sorted(expected_ids.intersection(actual_closure))
-    missing = sorted(expected_ids.difference(actual_closure))
+    matched = sorted(
+        expected_ids.intersection(actual_closure).union(
+            expected_id for expected_id, _actual_id in compatible_pairs
+        )
+    )
+    compatible_expected_ids = {expected_id for expected_id, _actual_id in compatible_pairs}
+    compatible_actual_ids = {actual_id for _expected_id, actual_id in compatible_pairs}
+    missing = sorted(expected_ids.difference(actual_closure).difference(compatible_expected_ids))
     extra = sorted(
         concept_id
         for concept_id in actual_ids.difference(expected_closure)
         if concept_id in graph
+        and concept_id not in compatible_actual_ids
     )
 
     stronger = _stronger_concepts(expected_ids, actual_ids, graph)
@@ -507,6 +520,7 @@ def run_concept_diagnostics(
         expected_ids=expected_ids,
         actual_ids=actual_ids,
         actual_closure=actual_closure,
+        compatible_pairs=compatible_pairs,
     )
     notes = _concept_graph_notes(normalized_intent, mathlib_context)
     warnings_count = (
@@ -677,8 +691,10 @@ def _model_mismatch_warnings(
     expected_ids: set[str],
     actual_ids: set[str],
     actual_closure: set[str],
+    compatible_pairs: set[tuple[str, str]] | None = None,
 ) -> list[JsonDict]:
     warnings: list[JsonDict] = []
+    compatible_pairs = compatible_pairs or set()
     domain_mismatches = {
         "natural_number": ["integer", "real_number", "rational_number"],
         "integer": ["natural_number", "real_number", "rational_number"],
@@ -688,7 +704,11 @@ def _model_mismatch_warnings(
     for expected_id, conflicting_ids in domain_mismatches.items():
         if expected_id not in expected_ids:
             continue
-        actual_conflicts = [item for item in conflicting_ids if item in actual_ids]
+        actual_conflicts = [
+            item
+            for item in conflicting_ids
+            if item in actual_ids and (expected_id, item) not in compatible_pairs
+        ]
         if actual_conflicts:
             warnings.append(
                 {
@@ -733,6 +753,20 @@ def _model_mismatch_warnings(
             }
         )
     return _dedupe_warning_dicts(warnings)
+
+
+def _compatible_concept_pairs(
+    *,
+    normalized_intent: Mapping[str, Any],
+    lean_code: str,
+    expected_ids: set[str],
+    actual_ids: set[str],
+) -> set[tuple[str, str]]:
+    if "integer" not in expected_ids or "natural_number" not in actual_ids:
+        return set()
+    if not _positive_integer_count_nat_context(normalized_intent, lean_code):
+        return set()
+    return {("integer", "natural_number")}
 
 
 def _concept_graph_notes(
@@ -933,6 +967,175 @@ def _add_domain_occurrences(
         _add_occurrence(occurrences, "rational_number", source, evidence)
     if "group_theory" in lowered:
         _add_occurrence(occurrences, "group", source, evidence)
+
+
+def _positive_integer_count_nat_context(
+    normalized_intent: Mapping[str, Any],
+    lean_code: str,
+) -> bool:
+    text = _normalized_text(normalized_intent)
+    variable_name = _positive_integer_count_variable(normalized_intent, text)
+    if variable_name is None:
+        return False
+    if not _mentions_finite_sum(text):
+        return False
+    if not _mentions_finite_range_for_variable(text, variable_name):
+        return False
+    return (
+        _lean_has_nat_binder(lean_code, variable_name)
+        and _lean_has_positive_assumption_for_var(lean_code, variable_name)
+        and _lean_has_finset_range_sum_for_var(lean_code, variable_name)
+    )
+
+
+def _positive_integer_count_variable(
+    normalized_intent: Mapping[str, Any],
+    text: str,
+) -> str | None:
+    evidence_text = _positive_integer_evidence_text(normalized_intent)
+    for variable in _variables(normalized_intent):
+        name = str(variable.get("name") or "")
+        if not name:
+            continue
+        type_expr = str(variable.get("type") or "")
+        role = str(variable.get("role") or "")
+        if not _has_positive_integer_evidence(
+            name=name,
+            type_expr=type_expr,
+            evidence_text=evidence_text,
+        ):
+            continue
+        if _looks_like_count_role(role, text, name):
+            return name
+    if _has_positive_integer_evidence(
+        name="n",
+        type_expr="",
+        evidence_text=evidence_text,
+    ) and _looks_like_count_role("", text, "n"):
+        return "n"
+    return None
+
+
+def _positive_integer_evidence_text(normalized_intent: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    for key in ("assumptions", "formal_choices"):
+        value = normalized_intent.get(key)
+        if isinstance(value, list):
+            parts.extend(str(item) for item in value)
+    return " ".join(parts)
+
+
+def _has_positive_integer_evidence(
+    *,
+    name: str,
+    type_expr: str,
+    evidence_text: str,
+) -> bool:
+    if _mentions_positive_integer_type(type_expr):
+        return True
+    if _mentions_positive_integer_for_var(evidence_text, name):
+        return True
+    return _mentions_integer_type(type_expr) and _mentions_positive_var(evidence_text, name)
+
+
+def _mentions_positive_integer_type(text: str) -> bool:
+    lowered = text.lower()
+    return bool(
+        re.search(r"\bpositive\s+(?:integer|integers|int)\b", lowered)
+        or re.search(r"\b(?:integer|int)\b[^.;,\n]{0,40}\bpositive\b", lowered)
+    )
+
+
+def _mentions_integer_type(text: str) -> bool:
+    return bool(re.search(r"\b(?:Int|integer|integers)\b", text, re.IGNORECASE))
+
+
+def _mentions_positive_integer_for_var(text: str, variable_name: str) -> bool:
+    lowered = text.lower()
+    name = re.escape(variable_name.lower())
+    return bool(
+        re.search(
+            rf"\b{name}\b[^.;,\n]{{0,40}}\bpositive\s+(?:integer|int)\b",
+            lowered,
+        )
+        or re.search(
+            rf"\bpositive\s+(?:integer|int)\b[^.;,\n]{{0,40}}\b{name}\b",
+            lowered,
+        )
+        or re.search(rf"\b0\s*<\s*{name}\b", lowered)
+        or re.search(rf"\b{name}\s*>\s*0\b", lowered)
+    )
+
+
+def _mentions_positive_var(text: str, variable_name: str) -> bool:
+    lowered = text.lower()
+    name = re.escape(variable_name.lower())
+    return bool(
+        re.search(rf"\b{name}\b[^.;,\n]{{0,40}}\bpositive\b", lowered)
+        or re.search(rf"\bpositive\b[^.;,\n]{{0,40}}\b{name}\b", lowered)
+        or re.search(rf"\b0\s*<\s*{name}\b", lowered)
+        or re.search(rf"\b{name}\s*>\s*0\b", lowered)
+    )
+
+
+def _looks_like_count_role(role: str, text: str, variable_name: str) -> bool:
+    role_text = role.lower()
+    if any(
+        token in role_text
+        for token in ("count", "quantity", "index", "length", "number")
+    ):
+        return True
+    return _mentions_finite_range_for_variable(text, variable_name)
+
+
+def _mentions_finite_sum(text: str) -> bool:
+    return bool(re.search(r"\bsum(?:\b|_|\{)|∑|Finset\.sum|\.sum", text, re.IGNORECASE))
+
+
+def _mentions_finite_range_for_variable(text: str, variable_name: str) -> bool:
+    name = re.escape(variable_name)
+    return bool(
+        re.search(rf"\bfirst\s+{name}\b", text, re.IGNORECASE)
+        or re.search(rf"\bFinset\.range\s+{name}\b", text, re.IGNORECASE)
+        or re.search(rf"\brange\s+{name}\b", text, re.IGNORECASE)
+        or re.search(rf"\b0\s+to\s+{name}\s*-\s*1\b", text, re.IGNORECASE)
+        or re.search(r"\bindexed\s+sum\b", text, re.IGNORECASE)
+        or re.search(r"\bfinite\s+sum\b", text, re.IGNORECASE)
+    )
+
+
+def _lean_statement_surface(lean_code: str) -> str:
+    marker = re.search(r"(?<![A-Za-z0-9_'])theorem(?![A-Za-z0-9_'])", lean_code)
+    if not marker:
+        return lean_code
+    body_marker = lean_code.find(":=", marker.end())
+    return lean_code[marker.start() :] if body_marker == -1 else lean_code[marker.start() : body_marker]
+
+
+def _lean_has_nat_binder(lean_code: str, variable_name: str) -> bool:
+    statement = _lean_statement_surface(lean_code)
+    name = re.escape(variable_name)
+    return bool(re.search(rf"\({name}\s*:\s*Nat\)", statement))
+
+
+def _lean_has_positive_assumption_for_var(lean_code: str, variable_name: str) -> bool:
+    statement = _lean_statement_surface(lean_code)
+    name = re.escape(variable_name)
+    return bool(
+        re.search(rf"\([^)]*:\s*0\s*<\s*{name}\s*\)", statement)
+        or re.search(rf"\([^)]*:\s*{name}\s*>\s*0\s*\)", statement)
+        or re.search(rf"\b0\s*<\s*{name}\b", statement)
+        or re.search(rf"\b{name}\s*>\s*0\b", statement)
+    )
+
+
+def _lean_has_finset_range_sum_for_var(lean_code: str, variable_name: str) -> bool:
+    statement = _lean_statement_surface(lean_code)
+    name = re.escape(variable_name)
+    return bool(
+        re.search(rf"Finset\.range\s+{name}\b", statement)
+        and re.search(r"\.sum|\bFinset\.sum\b", statement)
+    )
 
 
 def _positive_modifier_attaches_to_sequence(text: str) -> bool:

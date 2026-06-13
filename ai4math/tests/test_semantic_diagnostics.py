@@ -20,6 +20,16 @@ theorem nat_statement (n : Nat) :
   sorry
 """
 
+NAT_WITH_INT_IMPORT_LEAN = """\
+import Mathlib.Data.Int.Basic
+
+set_option autoImplicit false
+
+theorem nat_statement_with_int_import (n : Nat) :
+    n = n := by
+  sorry
+"""
+
 INT_LEAN = """\
 import Mathlib
 
@@ -80,6 +90,18 @@ theorem odd_sum (n : Nat) :
   sorry
 """
 
+ODD_SUM_POSITIVE_N_LEAN = """\
+import Mathlib.Data.Nat.Basic
+import Mathlib.Data.Finset.Range
+import Mathlib.Algebra.BigOperators.Ring.Finset
+
+set_option autoImplicit false
+
+theorem odd_sum_positive_n (n : Nat) (hn : 0 < n) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
 
 class SemanticDiagnosticsTests(unittest.TestCase):
     def test_nat_int_mismatch_is_wrong_domain_warning(self) -> None:
@@ -102,6 +124,41 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         self.assertEqual(issue["evidence"]["actual"], ["Int"])
         self.assertLess(result.score, 1.0)
 
+    def test_positive_integer_count_nat_range_sum_is_compatible_domain(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "positive integer", "role": "count"}],
+                "assumptions": [],
+                "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                "formal_choices": [
+                    "Use Finset.range n",
+                    "Use zero-based indexing",
+                    "n is a positive integer count variable",
+                ],
+            },
+            ODD_SUM_POSITIVE_N_LEAN,
+        )
+
+        report = result.to_dict()
+        self.assertNotIn("wrong_domain", _diagnostic_categories(report))
+        self.assertIn("Int", report["extracted_features"]["normalized_domains"])
+        self.assertIn("Nat", report["extracted_features"]["lean_domains_or_types"])
+
+    def test_positive_integer_without_count_range_context_is_wrong_domain(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "positive integer", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "n = n",
+                "formal_choices": ["n is a positive integer"],
+            },
+            NAT_LEAN,
+        )
+
+        self.assertIn("wrong_domain", _diagnostic_categories(result.to_dict()))
+
     def test_missing_lean_domain_does_not_force_wrong_domain(self) -> None:
         result = run_semantic_diagnostics(
             {
@@ -115,6 +172,22 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         )
 
         self.assertNotIn("wrong_domain", _diagnostic_categories(result.to_dict()))
+
+    def test_import_module_names_do_not_count_as_actual_domains(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "n = n",
+                "formal_choices": ["Use Nat for n"],
+            },
+            NAT_WITH_INT_IMPORT_LEAN,
+        )
+
+        report = result.to_dict()
+        self.assertEqual(report["extracted_features"]["lean_domains_or_types"], ["Nat"])
+        self.assertNotIn("wrong_domain", _diagnostic_categories(report))
 
     def test_group_commgroup_is_stronger_statement_warning(self) -> None:
         result = run_semantic_diagnostics(

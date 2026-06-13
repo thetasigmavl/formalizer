@@ -36,6 +36,18 @@ theorem sum_first_n_positive_odd_numbers (n : Nat) :
   sorry
 """
 
+ODD_SUM_POSITIVE_N_LEAN = """\
+import Mathlib.Data.Nat.Basic
+import Mathlib.Data.Finset.Range
+import Mathlib.Algebra.BigOperators.Ring.Finset
+
+set_option autoImplicit false
+
+theorem sum_first_n_positive_odd_numbers (n : Nat) (hn : 0 < n) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
 NAT_EQ_SELF_LEAN = """\
 import Std
 
@@ -96,6 +108,33 @@ theorem odd_sum_with_extra_h (n : Nat) (h : 0 < n) :
 
         self.assertFalse(result.passed)
         self.assertEqual(result.detected_drifts[0].category, "extra_assumption")
+
+    def test_positive_integer_hidden_assumption_allowance_is_variable_specific(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem wrong_positive_variable (n : Nat) (m : Nat) (hm : 0 < m) :
+    n = n := by
+  sorry
+"""
+
+        result = check_hidden_assumptions(
+            normalized_intent={
+                "variables": [
+                    {"name": "n", "type": "positive integer", "role": "count"},
+                    {"name": "m", "type": "integer", "role": "quantity"},
+                ],
+                "assumptions": [],
+                "formal_choices": ["n is a positive integer count variable"],
+            },
+            lean_code=lean_code,
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.detected_drifts[0].category, "extra_assumption")
+        self.assertEqual(result.detected_drifts[0].evidence, "(hm : 0 < m)")
 
     def test_group_intent_with_commgroup_candidate_fails_strength_check(self) -> None:
         lean_code = """\
@@ -907,6 +946,145 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertTrue(result.report["critic"]["downgraded"])
         self.assertIn("ambiguous_original", result.report["review_summary"]["warning_categories"])
         self.assertIsNone(result.report["primary_rejection_reason"])
+
+    def test_positive_integer_count_nat_range_sum_not_wrong_domain(self) -> None:
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="positive-integer-count-nat-range",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every positive integer n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "positive integer", "role": "count"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": [
+                        "Use Finset.range n",
+                        "Use zero-based indexing",
+                        "n is a positive integer count variable",
+                    ],
+                    "ambiguities": [],
+                },
+                lean_code=ODD_SUM_POSITIVE_N_LEAN,
+                lean_check_result=passing_lean_result(ODD_SUM_POSITIVE_N_LEAN),
+            )
+        )
+
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertNotIn("wrong_domain", result.report["review_summary"]["fail_categories"])
+        self.assertNotIn("wrong_domain", _issue_categories(result.report))
+        self.assertTrue(result.hidden_assumption_passed)
+        self.assertTrue(result.report["hidden_assumption_check"]["hidden_assumption_passed"])
+
+    def test_positive_integer_count_nat_with_mathlib_import_not_rejected(self) -> None:
+        lean_code = ODD_SUM_POSITIVE_N_LEAN.replace(
+            "import Mathlib.Data.Nat.Basic\n"
+            "import Mathlib.Data.Finset.Range\n"
+            "import Mathlib.Algebra.BigOperators.Ring.Finset",
+            "import Mathlib",
+        )
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="positive-integer-count-mathlib-import",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every positive integer n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Int", "role": "count"}],
+                    "assumptions": ["0 < n"],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n", "Use indexed finite sum"],
+                    "ambiguities": [],
+                },
+                lean_code=lean_code,
+                lean_check_result=passing_lean_result(lean_code),
+            )
+        )
+
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertNotIn("wrong_domain", _issue_categories(result.report))
+
+    def test_true_int_statement_formalized_as_nat_still_rejects(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "critic": {
+                    "label": "PASS",
+                    "score": 1.0,
+                    "issues": [],
+                    "reasoning": "The critic accepts the equality shape.",
+                    "confidence": 0.95,
+                }
+            }
+        )
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="true-int-to-nat",
+                original_problem="For every integer n, n is equal to itself.",
+                canonical_english="For every integer n, n is equal to itself.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Int", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "formal_choices": ["Use Int for n"],
+                    "ambiguities": [],
+                },
+                lean_code=NAT_EQ_SELF_LEAN,
+                lean_check_result=passing_lean_result(NAT_EQ_SELF_LEAN),
+            )
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        self.assertEqual(result.report["primary_rejection_reason"]["category"], "wrong_domain")
+
+    def test_real_rat_statements_formalized_as_nat_still_reject(self) -> None:
+        for domain_type, canonical in (
+            ("Real", "For every real number n, n is equal to itself."),
+            ("Rat", "For every rational number n, n is equal to itself."),
+        ):
+            with self.subTest(domain_type=domain_type):
+                provider = MockLLMProvider(
+                    responses={
+                        "critic": {
+                            "label": "PASS",
+                            "score": 1.0,
+                            "issues": [],
+                            "reasoning": "The critic accepts the equality shape.",
+                            "confidence": 0.95,
+                        }
+                    }
+                )
+                result = SemanticValidator(LLMClient(provider)).validate(
+                    SemanticValidationInput(
+                        candidate_id=f"{domain_type.lower()}-to-nat",
+                        original_problem=canonical,
+                        canonical_english=canonical,
+                        normalized_intent={
+                            "domain": "number_theory",
+                            "variables": [
+                                {"name": "n", "type": domain_type, "role": "quantity"}
+                            ],
+                            "assumptions": [],
+                            "claim": "n = n",
+                            "formal_choices": [f"Use {domain_type} for n"],
+                            "ambiguities": [],
+                        },
+                        lean_code=NAT_EQ_SELF_LEAN,
+                        lean_check_result=passing_lean_result(NAT_EQ_SELF_LEAN),
+                    )
+                )
+
+                self.assertEqual(result.verdict, "REJECTED")
+                self.assertEqual(
+                    result.report["primary_rejection_reason"]["category"],
+                    "wrong_domain",
+                )
 
     def test_hard_gate_failure_is_rejected(self) -> None:
         result = SemanticValidator(LLMClient(MockLLMProvider())).validate(

@@ -339,6 +339,17 @@ must not infer a required `0 < n` assumption from that phrase. If a Lean
 candidate adds `(hn : 0 < n)` anyway, it is classified as `extra_assumption`
 and rejected.
 
+P3D follow-up calibration separately handles the case where normalized intent
+explicitly makes `n` a positive integer count/index variable for a first-`n`
+finite sum. In that context, a Lean statement using `(n : Nat)`, `(hn : 0 <
+n)`, and `(Finset.range n).sum ...` is compatible with the normalized
+positive-integer wording and must not create a blocking `wrong_domain` or
+`extra_assumption` issue. The compatibility is intentionally narrow: arbitrary
+integer statements formalized over `Nat`, real/rational mismatches,
+off-by-one ranges, wrong conclusions, wrong quantifiers, hidden assumptions on
+other variables, and the "positive odd integers" modifier-attachment case
+still reject.
+
 ### P3A.5 Context-Aware Diagnostics v0
 
 P3A.5 lets deterministic semantic diagnostics consume the offline
