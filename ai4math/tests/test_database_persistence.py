@@ -10,6 +10,7 @@ import httpx
 
 from app.core.config import AppSettings
 from app.core.pipeline import FormalizationInput, FormalizationPipeline
+from app.core.repair import RepairPolicy
 from app.core.status import TaskStatus
 from app.db.models import (
     AcceptedFormalizationModel,
@@ -82,6 +83,7 @@ class DatabasePersistenceTests(unittest.TestCase):
             repository=repository,
             llm_client=LLMClient(MockLLMProvider()),
             lean_checker=lean_checker,
+            repair_policy=RepairPolicy(enable_repair=False),
         )
 
     def test_post_formalize_persists_task_candidate_and_lean_result(self) -> None:

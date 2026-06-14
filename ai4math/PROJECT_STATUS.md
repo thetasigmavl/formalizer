@@ -81,6 +81,25 @@
   `/tmp/hard_theorem_ir_validation.json`. No live provider call, live Lean
   run, frontend work, performance optimization, proof generation, commit, or
   push was performed.
+- P7D bounded repair-and-rerank is implemented after first-pass formalization,
+  Lean checking, and semantic validation. New `app/core/repair.py` defines the
+  typed repair policy, deterministic trigger decision, compact sanitized
+  repair error report, reviewable-candidate helper, and final-attempt ranking.
+  `FormalizationPipeline` now optionally runs one repair round by default with
+  at most two repair candidates, using the existing `RepairRequest`,
+  `LLMClient.repair(...)`, and repair prompt/schema. Repair triggers only for
+  useful syntax/type/unknown identifier/import/instance synthesis/other
+  non-timeout Lean failures or repairable validation issues in the configured
+  score range. It does not trigger for already acceptable candidates, upstream
+  provider/worker failures, severe ambiguity, Lean timeout, or extremely low
+  semantic scores. Repair candidates are persisted, Lean-checked, semantically
+  validated, and reranked against originals; `HIGH_CONFIDENCE` and
+  `HUMAN_REVIEW` are the only reviewable terminal verdicts. Rejected tasks keep
+  public `best_candidate` absent for API compatibility while diagnostic fields
+  use the best attempt. Benchmark mock pipelines explicitly disable repair so
+  semantic reliability calibration remains stable. Documentation was updated
+  in `docs/pipeline.md`. No live provider call, live Lean run, frontend work,
+  performance optimization, proof generation, commit, or push was performed.
 - Production server-side LLM provider configuration hardening: backend OpenAI
   provider config supports optional OpenAI-compatible `base_url`, organization,
   and project settings without requiring end-user keys.

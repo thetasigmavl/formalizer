@@ -88,6 +88,14 @@ sequenceDiagram
         Pipe->>DB: save validation_run
     end
 
+    opt bounded repair if useful
+        Pipe->>LLM: repair failed or low-confidence candidate
+        LLM-->>Pipe: at most configured repair candidates
+        Pipe->>Lean: check repair candidates
+        Pipe->>Val: validate repair candidates
+        Pipe->>DB: save repair candidates + validation runs
+    end
+
     Pipe->>DB: update task with best candidate
     API-->>User: task status through POST or polling GET
 
@@ -391,18 +399,58 @@ stateDiagram-v2
 
 ## Repair Rules
 
-Repair prompts must include:
+P7D adds a bounded repair-and-rerank step after the first Lean check and
+semantic validation pass. It reuses the existing `repair` prompt/schema and is
+not a proof-generation loop.
 
-- original problem
-- canonical English
-- normalized intent
-- retrieved candidates
-- previous Lean code
-- Lean error or validation report
+Default policy:
 
-Repair must not:
+- `enable_repair=true`
+- `max_repair_rounds=1`
+- `max_repair_candidates=2`
+- `min_score_for_repair=0.45`
+- `low_confidence_threshold=0.85`
 
-- add assumptions just to make a statement compile
-- strengthen structures, such as `Group` to `CommGroup`, without evidence
-- change indexing silently
-- switch domains, such as `Nat` to `Int`, without explanation
+Repair can trigger when no candidate passes Lean and the best failure is a
+repairable syntax/type/unknown identifier/import/instance synthesis/other
+non-timeout Lean error, or when the best Lean-passing candidate has
+repairable validation issues such as wrong domain, missing assumption, wrong
+quantifier/order, type/domain mismatch, or conclusion drift in the repairable
+score range.
+
+Repair does not trigger when a candidate is already acceptable
+(`HIGH_CONFIDENCE`, or `HUMAN_REVIEW` at/above the low-confidence threshold),
+when an upstream provider/worker failure occurred, when the original problem
+has severe ambiguity requiring human resolution, when Lean timed out, or when
+the semantic score is extremely low and likely indicates the wrong theorem
+family.
+
+The repair request is compact and sanitized. It includes the original problem,
+canonical English, normalized intent, previous Lean code, compressed retrieved
+context, the Lean status/message/stderr prefix when relevant, validation
+verdict/score, compact issue categories, semantic diagnostics when already
+available, and the deterministic reason repair was triggered. It excludes raw
+provider payloads, provider URLs, environment values, API keys, and massive raw
+retrieval results.
+
+Repair candidates are saved as normal Lean candidates with `generated_by`
+marked as repair provenance, then run through the same Lean checker and
+semantic validator as first-pass candidates. LLM repair notes are never used as
+the final judge.
+
+Final reranking considers original and repair candidates together:
+
+- Lean-passing candidates outrank Lean failures.
+- `HIGH_CONFIDENCE` outranks `HUMAN_REVIEW`; higher validation score and
+  generation confidence break ties.
+- Only `HIGH_CONFIDENCE` and `HUMAN_REVIEW` are acceptable terminal review
+  candidates.
+- If all candidates fail, the task remains `REJECTED`; diagnostic fields use
+  the highest-quality attempt, but the public `best_candidate` remains absent
+  to preserve rejected-task API compatibility.
+
+Repair must not add assumptions just to compile, strengthen structures such as
+`Group` to `CommGroup` without evidence, weaken the theorem, silently change
+indexing, or switch domains such as `Nat` to `Int` without normalized-intent
+support. This is accuracy-oriented and bounded; no performance guarantee is
+claimed.

@@ -15,6 +15,14 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 from app.core.config import AppSettings, load_settings
 from app.core.llm_factory import create_llm_client
 from app.core.observability import log_event
+from app.core.repair import (
+    RepairPolicy,
+    best_candidate_for_final_status,
+    build_repair_decision,
+    build_repair_error_report,
+    candidate_is_reviewable,
+    sanitize_repair_error_details,
+)
 from app.core.status import TaskStatus
 from app.db.repositories import (
     InMemoryFormalizationRepository,
@@ -36,6 +44,7 @@ from app.llm.schemas import (
     LLMCallRecord,
     LeanCandidateDraft,
     NormalizerRequest,
+    RepairRequest,
     to_jsonable,
 )
 from app.retrieval import RetrievalRequest, RetrievalService, RetrievalServiceSettings
@@ -786,6 +795,7 @@ class FormalizationPipeline:
         lean_checker: LeanCheckerCallable | None = None,
         validator: SemanticValidator | None = None,
         retrieval_service: RetrievalService | None = None,
+        repair_policy: RepairPolicy | None = None,
         settings: AppSettings | None = None,
     ) -> None:
         resolved_settings: AppSettings | None = settings
@@ -827,6 +837,7 @@ class FormalizationPipeline:
         self.settings = resolved_settings or AppSettings()
         self.validator = validator or SemanticValidator(self.llm_client)
         self._retrieval_service = retrieval_service
+        self.repair_policy = repair_policy or RepairPolicy()
 
     @property
     def store(self) -> FormalizationRepository:
@@ -1088,6 +1099,12 @@ class FormalizationPipeline:
         _log_pipeline_stage(task, "validation", task.timings)
 
         with timing.stage("persistence") as final_stage:
+            repair_metadata = self.repair_candidates(
+                task,
+                persist=False,
+                run_cache=run_cache,
+            )
+            final_stage.metadata.update(_repair_timing_metadata(repair_metadata))
             self.rank_candidates(task, persist=False)
             final_stage.stop()
             timing.finish()
@@ -1201,13 +1218,15 @@ class FormalizationPipeline:
         *,
         persist: bool = True,
         run_cache: JsonDict | None = None,
+        target_candidates: Sequence[CandidateResult] | None = None,
     ) -> JsonDict:
         cache: JsonDict = (
             run_cache.setdefault("lean", {}) if run_cache is not None else {}
         )
+        candidates = list(target_candidates) if target_candidates is not None else task.candidates
         attempt_count = 0
         cache_hit_count = 0
-        for candidate in task.candidates:
+        for candidate in candidates:
             try:
                 cache_key = _content_cache_key("lean", candidate.lean_code)
                 cached_result = cache.get(cache_key)
@@ -1253,9 +1272,9 @@ class FormalizationPipeline:
         return {
             "attempt_count": attempt_count,
             "cache_hit_count": cache_hit_count,
-            "candidate_count": len(task.candidates),
+            "candidate_count": len(candidates),
             "failed_count": sum(
-                1 for candidate in task.candidates if not candidate.passed_lean
+                1 for candidate in candidates if not candidate.passed_lean
             ),
         }
 
@@ -1265,6 +1284,7 @@ class FormalizationPipeline:
         *,
         persist: bool = True,
         run_cache: JsonDict | None = None,
+        target_candidates: Sequence[CandidateResult] | None = None,
     ) -> JsonDict:
         cache: JsonDict = (
             run_cache.setdefault("validation", {}) if run_cache is not None else {}
@@ -1275,7 +1295,8 @@ class FormalizationPipeline:
         attempt_count = 0
         cache_hit_count = 0
         provider_error_count = 0
-        for candidate in task.candidates:
+        candidates = list(target_candidates) if target_candidates is not None else task.candidates
+        for candidate in candidates:
             try:
                 validation_input = SemanticValidationInput(
                     candidate_id=candidate.candidate_id,
@@ -1365,18 +1386,238 @@ class FormalizationPipeline:
         return {
             "attempt_count": attempt_count,
             "cache_hit_count": cache_hit_count,
-            "candidate_count": len(task.candidates),
+            "candidate_count": len(candidates),
             "provider_error_count": provider_error_count,
+        }
+
+    def repair_candidates(
+        self,
+        task: FormalizationTask,
+        *,
+        persist: bool = True,
+        run_cache: JsonDict | None = None,
+    ) -> JsonDict:
+        policy = self.repair_policy
+        cache = run_cache if run_cache is not None else {"llm": {}, "lean": {}, "validation": {}}
+        rounds: list[JsonDict] = []
+        repaired_candidate_count = 0
+
+        for repair_round in range(1, policy.max_repair_rounds + 1):
+            decision = build_repair_decision(
+                candidates=task.candidates,
+                task_errors=task.errors,
+                normalized_intent=task.normalized_intent or {},
+                policy=policy,
+            )
+            if not decision.should_repair:
+                metadata = {
+                    "attempted": bool(rounds),
+                    "round_count": len(rounds),
+                    "candidate_count": repaired_candidate_count,
+                    "decision": decision.to_dict(),
+                }
+                if persist:
+                    self._persist_task(task)
+                return metadata
+
+            source_candidate = _candidate_by_id(task.candidates, decision.candidate_id)
+            if source_candidate is None:
+                source_candidate = best_candidate_for_final_status(task.candidates)
+            if source_candidate is None:
+                metadata = {
+                    "attempted": bool(rounds),
+                    "round_count": len(rounds),
+                    "candidate_count": repaired_candidate_count,
+                    "decision": decision.to_dict(),
+                }
+                if persist:
+                    self._persist_task(task)
+                return metadata
+
+            repair_request = RepairRequest(
+                original_problem=task.original_problem,
+                canonical_english=task.canonical_english or "",
+                normalized_intent=task.normalized_intent or {},
+                previous_lean_code=source_candidate.lean_code,
+                error_report=build_repair_error_report(
+                    candidate=source_candidate,
+                    decision=decision,
+                    policy=policy,
+                ),
+                retrieved_candidates=_compress_retrieved_candidates(
+                    task.retrieved_candidates
+                ),
+            )
+
+            try:
+                repaired, cache_hit = self._cached_llm_call(
+                    cache,
+                    "repair",
+                    lambda: self.llm_client.repair(repair_request),
+                    repair_request,
+                )
+            except LLMProviderCallError as exc:
+                metadata = self._record_repair_llm_error(
+                    task,
+                    exc,
+                    message="Repair LLM call failed; continuing with existing candidates",
+                    fallback_error_type="repair_provider_error",
+                )
+                metadata.update(
+                    {
+                        "attempted": True,
+                        "round_count": len(rounds),
+                        "candidate_count": repaired_candidate_count,
+                        "decision": decision.to_dict(),
+                    }
+                )
+                if persist:
+                    self._persist_task(task)
+                return metadata
+            except LLMResponseError as exc:
+                metadata = self._record_repair_llm_error(
+                    task,
+                    exc,
+                    message=(
+                        "Repair LLM response could not be parsed; continuing with "
+                        "existing candidates"
+                    ),
+                    fallback_error_type="repair_response_error",
+                )
+                metadata.update(
+                    {
+                        "attempted": True,
+                        "round_count": len(rounds),
+                        "candidate_count": repaired_candidate_count,
+                        "decision": decision.to_dict(),
+                    }
+                )
+                if persist:
+                    self._persist_task(task)
+                return metadata
+
+            task.llm_calls.append(_record_to_dict(repaired.record))
+            provenance = _repair_candidate_provenance(
+                repaired.record,
+                repair_round=repair_round,
+                repaired_from_candidate_id=source_candidate.candidate_id,
+            )
+            repair_drafts = list(repaired.data.candidates[: policy.max_repair_candidates])
+            new_candidates = [
+                CandidateResult.from_draft(candidate, provenance=provenance)
+                for candidate in repair_drafts
+            ]
+            for candidate in new_candidates:
+                candidate.formalization_notes = [
+                    (
+                        f"Repair round {repair_round}; repaired from candidate "
+                        f"{source_candidate.candidate_id}."
+                    ),
+                    *candidate.formalization_notes,
+                ]
+                self.store.save_lean_candidate(
+                    task.task_id,
+                    candidate.to_dict(),
+                    provenance,
+                )
+            task.candidates.extend(new_candidates)
+            repaired_candidate_count += len(new_candidates)
+
+            lean_metadata = self.check_lean_candidates(
+                task,
+                persist=False,
+                run_cache=cache,
+                target_candidates=new_candidates,
+            )
+            validation_metadata = self.validate_candidates(
+                task,
+                persist=False,
+                run_cache=cache,
+                target_candidates=new_candidates,
+            )
+            rounds.append(
+                {
+                    "round": repair_round,
+                    "cache_hit": cache_hit,
+                    "repaired_from_candidate_id": source_candidate.candidate_id,
+                    "candidate_count": len(new_candidates),
+                    "lean_check": lean_metadata,
+                    "validation": validation_metadata,
+                    "decision": decision.to_dict(),
+                }
+            )
+
+        final_decision = build_repair_decision(
+            candidates=task.candidates,
+            task_errors=task.errors,
+            normalized_intent=task.normalized_intent or {},
+            policy=policy,
+        )
+        metadata = {
+            "attempted": bool(rounds),
+            "round_count": len(rounds),
+            "candidate_count": repaired_candidate_count,
+            "decision": final_decision.to_dict(),
+            "rounds": rounds,
+        }
+        if persist:
+            self._persist_task(task)
+        return metadata
+
+    def _record_repair_llm_error(
+        self,
+        task: FormalizationTask,
+        exc: LLMProviderCallError | LLMResponseError,
+        *,
+        message: str,
+        fallback_error_type: str,
+    ) -> JsonDict:
+        error_info = getattr(exc, "error_info", None)
+        provider_error_info = (
+            error_info if isinstance(error_info, ProviderErrorInfo) else None
+        )
+        details = sanitize_repair_error_details(
+            _provider_error_details(exc, provider_error_info)
+        )
+        retryable = (
+            provider_error_info.retryable
+            if provider_error_info is not None
+            else isinstance(exc, LLMProviderCallError)
+        )
+        error_type = (
+            provider_error_info.error_type
+            if provider_error_info is not None
+            else fallback_error_type
+        )
+        task.add_error(
+            stage="repair",
+            message=message,
+            details=details,
+            retryable=retryable,
+            error_type=error_type,
+        )
+        _log_pipeline_error(
+            task,
+            stage="repair",
+            error_type=error_type,
+            retryable=retryable,
+            details=details,
+        )
+        return {
+            "repair_error": True,
+            "error_type": error_type,
+            "retryable": retryable,
         }
 
     def rank_candidates(self, task: FormalizationTask, *, persist: bool = True) -> None:
         reviewable = [
-            candidate for candidate in task.candidates if candidate.passed_validation
+            candidate for candidate in task.candidates if candidate_is_reviewable(candidate)
         ]
         if reviewable:
             task.best_candidate = max(
                 reviewable,
                 key=lambda candidate: (
+                    1 if candidate.validation_verdict == "HIGH_CONFIDENCE" else 0,
                     candidate.validation_score if candidate.validation_score is not None else 0.0,
                     candidate.confidence,
                 ),
@@ -1390,20 +1631,25 @@ class FormalizationPipeline:
                 self._persist_task(task)
             return
 
+        diagnostic_candidate = best_candidate_for_final_status(task.candidates)
         task.best_candidate = None
         task.lean_check_result = (
-            task.candidates[0].lean_check_result if task.candidates else None
+            diagnostic_candidate.lean_check_result if diagnostic_candidate is not None else None
         )
         task.validation_report = (
-            task.candidates[0].validation_report if task.candidates else None
+            diagnostic_candidate.validation_report if diagnostic_candidate is not None else None
         )
         task.validation_score = (
-            task.candidates[0].validation_score if task.candidates else None
+            diagnostic_candidate.validation_score if diagnostic_candidate is not None else None
         )
         task.validation_verdict = (
-            task.candidates[0].validation_verdict if task.candidates else None
+            diagnostic_candidate.validation_verdict if diagnostic_candidate is not None else None
         )
-        error_stage = "lean_check" if _any_lean_failed(task.candidates) else "validation"
+        error_stage = (
+            "lean_check"
+            if not any(candidate.passed_lean for candidate in task.candidates)
+            else "validation"
+        )
         error_message = (
             "No generated Lean candidate passed the checker"
             if error_stage == "lean_check"
@@ -1412,7 +1658,20 @@ class FormalizationPipeline:
         task.add_error(
             stage=error_stage,
             message=error_message,
-            details={"candidate_count": len(task.candidates)},
+            details={
+                "candidate_count": len(task.candidates),
+                **(
+                    {
+                        "best_attempt_candidate_id": diagnostic_candidate.candidate_id,
+                        "best_attempt_validation_score": diagnostic_candidate.validation_score,
+                        "best_attempt_validation_verdict": (
+                            diagnostic_candidate.validation_verdict
+                        ),
+                    }
+                    if diagnostic_candidate is not None
+                    else {}
+                ),
+            },
         )
         task.set_status(TaskStatus.REJECTED)
         if persist:
@@ -1879,6 +2138,48 @@ def _candidate_provenance(record: LLMCallRecord) -> JsonDict:
         "generation_prompt_hash": record.prompt_hash,
         "generation_prompt_version": record.prompt_version,
     }
+
+
+def _repair_candidate_provenance(
+    record: LLMCallRecord,
+    *,
+    repair_round: int,
+    repaired_from_candidate_id: str,
+) -> JsonDict:
+    provenance = _candidate_provenance(record)
+    provenance["generated_by"] = f"{record.provider}:repair"
+    provenance["repair_round"] = repair_round
+    provenance["repaired_from_candidate_id"] = repaired_from_candidate_id
+    return provenance
+
+
+def _repair_timing_metadata(metadata: Mapping[str, Any]) -> JsonDict:
+    decision = metadata.get("decision")
+    decision_trigger = None
+    decision_reason = None
+    if isinstance(decision, Mapping):
+        decision_trigger = decision.get("trigger")
+        decision_reason = decision.get("reason")
+    return {
+        "repair_attempted": bool(metadata.get("attempted")),
+        "repair_round_count": int(metadata.get("round_count") or 0),
+        "repair_candidate_count": int(metadata.get("candidate_count") or 0),
+        "repair_error": bool(metadata.get("repair_error", False)),
+        **({"repair_decision_trigger": decision_trigger} if decision_trigger else {}),
+        **({"repair_decision_reason": decision_reason} if decision_reason else {}),
+    }
+
+
+def _candidate_by_id(
+    candidates: Sequence[CandidateResult],
+    candidate_id: str | None,
+) -> CandidateResult | None:
+    if candidate_id is None:
+        return None
+    return next(
+        (candidate for candidate in candidates if candidate.candidate_id == candidate_id),
+        None,
+    )
 
 
 def _provider_failure_message(error_info: ProviderErrorInfo | None) -> str:

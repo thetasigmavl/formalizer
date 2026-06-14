@@ -17,6 +17,7 @@ from app.core.pipeline import (
     FormalizationTask,
     InMemoryTaskStore,
 )
+from app.core.repair import RepairPolicy
 from app.db.repositories import create_default_repository
 from app.lean.checker import LeanCheckResult
 from app.lean.parser import LeanCheckStatus
@@ -214,6 +215,7 @@ def create_pipeline_for_config(config: RunnerConfig) -> FormalizationPipeline:
             llm_client=llm_client,
             lean_checker=fake_lean_checker,
             retrieval_service=retrieval_service,
+            repair_policy=RepairPolicy(enable_repair=False),
         )
 
     repository = create_default_repository()

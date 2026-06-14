@@ -4,6 +4,7 @@ import unittest
 from typing import Any
 
 from app.core.pipeline import FormalizationInput, FormalizationPipeline, InMemoryTaskStore
+from app.core.repair import RepairPolicy
 from app.lean.checker import LeanCheckResult
 from app.lean.imports import apply_suggested_imports
 from app.lean.parser import LeanCheckStatus
@@ -66,6 +67,7 @@ theorem p2c6_init_true : True := by
             store=InMemoryTaskStore(),
             llm_client=LLMClient(provider),
             lean_checker=checker,
+            repair_policy=RepairPolicy(enable_repair=False),
         )
 
         task = pipeline.run(FormalizationInput(problem="True.", max_candidates=1))
@@ -105,6 +107,7 @@ theorem old_schema_candidate : True := by
             store=InMemoryTaskStore(),
             llm_client=LLMClient(provider),
             lean_checker=checker,
+            repair_policy=RepairPolicy(enable_repair=False),
         )
 
         task = pipeline.run(FormalizationInput(problem="True.", max_candidates=1))
@@ -140,6 +143,7 @@ theorem unsafe_import_suggestion_candidate : True := by
             store=InMemoryTaskStore(),
             llm_client=LLMClient(provider),
             lean_checker=checker,
+            repair_policy=RepairPolicy(enable_repair=False),
         )
 
         task = pipeline.run(FormalizationInput(problem="True.", max_candidates=1))
