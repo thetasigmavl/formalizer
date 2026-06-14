@@ -113,8 +113,9 @@ across number theory, combinatorics, graph theory, real analysis, topology,
 probability/random walks, measure theory, linear algebra, abstract algebra,
 and order/lattice theory. Rows include expected canonical text, structured
 semantic IR, Lean shape/import hints, ambiguity notes, and acceptance notes.
-Validate this dataset with `--validate-ir-only`; do not send it through the
-mock pipeline runner as if expected Lean statements were available.
+Validate this dataset with `--validate-ir-only`, and run the P7F semantic
+drift gate with `--audit-semantic-ir`. Do not send it through the mock
+pipeline runner as if expected Lean statements were available.
 
 ## Running
 
@@ -171,6 +172,26 @@ For hard-theorem semantic IR validation only:
 
 This path reads and validates the JSONL/IR schema only. It does not create a
 pipeline, run Lean, call providers, call Loogle, or use external retrieval.
+
+For the hard-theorem semantic drift audit gate:
+
+```bash
+.venv/bin/python -m benchmarks.runner \
+  --dataset benchmarks/datasets/hard_theorem_formalization.jsonl \
+  --audit-semantic-ir \
+  --output /tmp/hard_theorem_audit.json
+```
+
+This path audits expected IR, semantic retrieval plans, formalizer prompt
+payloads, and synthetic repair prompt payloads. It checks that complex theorem
+structure such as quantifiers, object domains, required assumptions,
+measurability/probability-space signals, topology/graph/algebra/order/lattice
+signals, Mathlib hints, Lean shape hints, and Polya random-walk dimension plus
+recurrence/transience split metadata are preserved. It uses mocks and local
+schema objects only: no live provider, live Lean, Loogle, Mathlib search, or
+network access is required. The command returns exit code `1` when audit
+failures exist and writes a compact JSON report with per-case issues,
+warnings, and checked signals.
 
 ## Report
 

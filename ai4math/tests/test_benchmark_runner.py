@@ -926,6 +926,66 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(report["failure_count"], 0)
         self.assertIn("probability", report["domain_counts"])
 
+    def test_cli_audits_hard_theorem_ir_dataset_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_path = Path(tmp_dir) / "hard_ir_audit.json"
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = runner_main(
+                    [
+                        "--dataset",
+                        "benchmarks/datasets/hard_theorem_formalization.jsonl",
+                        "--audit-semantic-ir",
+                        "--output",
+                        str(output_path),
+                    ]
+                )
+
+            report = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("semantic IR audit report", stdout.getvalue())
+        self.assertTrue(report["passed"])
+        self.assertGreaterEqual(report["total_cases"], 25)
+        self.assertEqual(report["failure_count"], 0)
+        self.assertIn("topology", report["domain_counts"])
+
+    def test_cli_semantic_ir_audit_failure_returns_nonzero(self) -> None:
+        from app.validation.semantic_ir import load_hard_theorem_benchmark_jsonl
+
+        row = load_hard_theorem_benchmark_jsonl(
+            "benchmarks/datasets/hard_theorem_formalization.jsonl"
+        )[0].to_dict()
+        row["expected_ir"]["quantifiers"] = []
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dataset_path = Path(tmp_dir) / "bad_hard_ir.jsonl"
+            dataset_path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            output_path = Path(tmp_dir) / "bad_audit.json"
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = runner_main(
+                    [
+                        "--dataset",
+                        str(dataset_path),
+                        "--audit-semantic-ir",
+                        "--output",
+                        str(output_path),
+                    ]
+                )
+
+            report = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn("semantic IR audit report", stdout.getvalue())
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["failure_count"], 1)
+        categories = {
+            issue["category"]
+            for case in report["case_results"]
+            for issue in case["issues"]
+        }
+        self.assertIn("missing_quantifier", categories)
+
     def test_cli_dataset_error_returns_nonzero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             dataset_path = Path(tmp_dir) / "bad.jsonl"

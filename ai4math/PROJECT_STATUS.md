@@ -121,6 +121,26 @@
   persistence, semantic retrieval dispatch, formalizer prompt input, and repair
   prompt input. No live provider call, live Lean run, frontend work,
   performance optimization, proof generation, commit, or push was performed.
+- P7F hard-theorem offline audit and semantic drift regression gate is
+  implemented. New `app/validation/hard_theorem_audit.py` audits the
+  hard-theorem benchmark expected IR, P7C semantic retrieval plans,
+  formalizer request payloads, and P7D repair request payloads without calling
+  providers, Lean, Loogle, Mathlib search, network services, or the production
+  pipeline. The audit emits JSON-serializable per-case results with case id,
+  domain, difficulty, pass/fail status, issue/warning counts, diagnostics, and
+  checked signals. It catches missing quantifiers or changed order, missing
+  object domains/types, missing validation-required assumptions, missing
+  measurability/probability-space/topology/graph/algebra/order/lattice
+  signals, missing theorem family/ambiguity/Mathlib/Lean-shape hints,
+  wrong or weakened/strengthened conclusion structure, unbounded or irrelevant
+  semantic retrieval plans, dropped `normalized_intent.semantic_ir` in
+  formalizer/repair payloads, oversized or unsanitized repair error reports,
+  and Polya/random-walk dimension plus recurrence/transience drift. The
+  benchmark runner now supports `--audit-semantic-ir`, returning nonzero when
+  audit failures exist while keeping `--validate-ir-only` behavior unchanged.
+  Documentation was updated in `docs/semantic-ir.md` and
+  `benchmarks/README.md`. No live provider call, live Lean run, frontend work,
+  performance optimization, proof generation, commit, or push was performed.
 - Production server-side LLM provider configuration hardening: backend OpenAI
   provider config supports optional OpenAI-compatible `base_url`, organization,
   and project settings without requiring end-user keys.

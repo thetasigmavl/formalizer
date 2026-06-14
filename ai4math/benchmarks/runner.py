@@ -24,6 +24,7 @@ from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider, MockResponse
 from app.retrieval.service import RetrievalService, RetrievalServiceSettings
+from app.validation.hard_theorem_audit import audit_hard_theorem_dataset
 from app.validation.semantic_ir import (
     SemanticIRValidationError,
     validate_hard_theorem_benchmark_jsonl,
@@ -452,6 +453,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             write_json_report(report, output_path)
             print(f"Wrote semantic IR benchmark validation report to {output_path}")
             return 0 if report.get("valid") is True else 1
+        except SemanticIRValidationError as exc:
+            print(f"semantic IR benchmark dataset error: {exc}", file=sys.stderr)
+            return 2
+    if args.audit_semantic_ir:
+        try:
+            report = audit_hard_theorem_dataset(args.dataset).to_dict()
+            write_json_report(report, output_path)
+            print(f"Wrote hard theorem semantic IR audit report to {output_path}")
+            return 0 if report.get("passed") is True else 1
         except SemanticIRValidationError as exc:
             print(f"semantic IR benchmark dataset error: {exc}", file=sys.stderr)
             return 2
@@ -1899,6 +1909,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Validate a hard-theorem semantic IR JSONL dataset offline without "
             "running the pipeline, Lean, retrieval, or providers."
+        ),
+    )
+    parser.add_argument(
+        "--audit-semantic-ir",
+        action="store_true",
+        help=(
+            "Run the offline hard-theorem semantic drift audit over expected IR, "
+            "semantic retrieval plans, formalizer payloads, and repair payloads. "
+            "Exits nonzero when audit failures exist."
         ),
     )
     return parser

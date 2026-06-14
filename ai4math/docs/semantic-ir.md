@@ -126,6 +126,57 @@ The dataset is validated offline:
 This command only parses JSONL and validates semantic IR records. It does not
 run the formalization pipeline, Lean, retrieval, or any provider.
 
+## Hard-Theorem Audit Gate
+
+P7F adds an offline semantic drift audit in
+`app.validation.hard_theorem_audit`. It is a quality gate over the hard theorem
+dataset and the prompt/retrieval payloads that can be built from that dataset;
+it is not a live formalization run.
+
+Run it with:
+
+```bash
+.venv/bin/python3 -m benchmarks.runner \
+  --dataset benchmarks/datasets/hard_theorem_formalization.jsonl \
+  --audit-semantic-ir \
+  --output /tmp/hard_theorem_audit.json
+```
+
+The audit exits nonzero when any case has structural issues. Its JSON report
+contains `case_id`, `domain`, `difficulty`, `passed`, `issue_count`,
+`warning_count`, `issues`, `warnings`, and `checked_signals` for each case.
+
+The audit checks deterministic hard-theorem drift risks:
+
+- missing quantifiers or changed quantifier order
+- missing object type/domain metadata
+- missing validation-required assumptions
+- missing positivity, finiteness, measurability, probability-space, topology,
+  graph, algebraic-structure, order, or lattice signals when the IR expects
+  them
+- wrong, weakened, or strengthened conclusion structure
+- missing theorem family, ambiguity notes, Mathlib hints, or Lean shape hints
+- missing random-walk state-space/lattice, dimension, probability/measure, and
+  Polya recurrence/transience split signals
+- semantic retrieval plans that are empty, unbounded, or missing hard-domain
+  signals
+- formalizer request payloads that would drop `normalized_intent.semantic_ir`,
+  legacy normalized-intent fields, retrieval context, ambiguity notes,
+  Mathlib hints, or Lean shape hints
+- repair request payloads that would drop `semantic_ir` or include oversized or
+  unsanitized error reports
+
+The checks use structured IR fields first. Text matching is only a fallback
+for compact signal checks. The audit constructs `FormalizerRequest` and
+`RepairRequest` payloads locally and builds semantic retrieval plans locally.
+It does not call providers, Lean, Loogle, Mathlib search, network services, or
+the production pipeline.
+
+Failures mean a future code or data change may have silently lost semantic
+structure needed for hard theorem formalization. They do not prove a theorem
+false and do not change production validation thresholds. Fix the IR, prompt
+payload construction, or retrieval planning issue, then rerun the audit.
+
 ## Retrieval Use
 
 P7C adds semantic-IR-aware retrieval planning in
