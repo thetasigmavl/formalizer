@@ -180,6 +180,18 @@ class SemanticValidator:
             if critic_calibration.downgraded
             else (critic.score if critic else None)
         )
+        blocking_semantic_drift = (
+            _has_blocking_critic_drift(critic, critic_calibration)
+            or _has_blocking_diagnostic_drift(diagnostics.to_dict())
+        )
+        soft_warning_review_floor = _soft_warning_review_floor_applies(
+            hard_gates=hard_gates,
+            assumption_check=assumption_check,
+            critic=critic,
+            effective_critic_verdict=effective_critic_verdict,
+            blocking_semantic_drift=blocking_semantic_drift,
+            diagnostics=diagnostics.to_dict(),
+        )
         scoring = score_validation(
             hard_gates_passed=hard_gates.passed,
             hidden_assumption_passed=assumption_check.passed,
@@ -188,10 +200,8 @@ class SemanticValidator:
             critic_verdict=effective_critic_verdict,
             critic_score=effective_critic_score,
             lean_code=request.lean_code,
-            blocking_semantic_drift=(
-                _has_blocking_critic_drift(critic, critic_calibration)
-                or _has_blocking_diagnostic_drift(diagnostics.to_dict())
-            ),
+            blocking_semantic_drift=blocking_semantic_drift,
+            soft_warning_review_floor=soft_warning_review_floor,
         )
         report = _build_report(
             normalized_intent=request.normalized_intent,
@@ -206,6 +216,10 @@ class SemanticValidator:
             mathlib_context=mathlib_context,
             diagnostics=diagnostics,
             concept_diagnostics=concept_diagnostics,
+            policy_calibration={
+                "soft_warning_review_floor": soft_warning_review_floor,
+                "blocking_semantic_drift": blocking_semantic_drift,
+            },
         )
         return SemanticValidationResult(
             candidate_id=request.candidate_id,
@@ -236,6 +250,7 @@ def _build_report(
     mathlib_context: JsonDict,
     diagnostics: Any,
     concept_diagnostics: Any,
+    policy_calibration: Mapping[str, Any] | None = None,
 ) -> JsonDict:
     detected_drifts = [drift.to_dict() for drift in assumption_check.detected_drifts]
     if critic is not None:
@@ -270,6 +285,7 @@ def _build_report(
         "mathlib_context": mathlib_context,
         "concept_diagnostics": concept_diagnostics.to_dict(),
         "critic_calibration": critic_calibration.to_dict(),
+        "policy_calibration": dict(policy_calibration or {}),
         "detected_drifts": detected_drifts,
         "issue_taxonomy": [issue.to_dict() for issue in issue_taxonomy],
         "primary_rejection_reason": choose_primary_issue(issue_taxonomy),
@@ -656,6 +672,28 @@ def _has_blocking_critic_drift(
 
 def _has_blocking_diagnostic_drift(diagnostics: Mapping[str, Any]) -> bool:
     return bool(_diagnostic_categories(diagnostics))
+
+
+def _soft_warning_review_floor_applies(
+    *,
+    hard_gates: HardGateResult,
+    assumption_check: AssumptionCheckResult,
+    critic: CriticValidationResult | None,
+    effective_critic_verdict: str | None,
+    blocking_semantic_drift: bool,
+    diagnostics: Mapping[str, Any],
+) -> bool:
+    if not hard_gates.passed or not assumption_check.passed:
+        return False
+    if blocking_semantic_drift:
+        return False
+    if effective_critic_verdict != "PASS":
+        return False
+    if critic is not None and _drift_categories(critic.detected_drifts):
+        return False
+    if _diagnostic_categories(diagnostics):
+        return False
+    return True
 
 
 def _critic_report_with_calibration(

@@ -82,6 +82,22 @@ theorem simple_symmetric_random_walk_recurrent_iff_dimension_one_or_two
   sorry
 """
 
+TOPOLOGY_COMPACT_IMAGE_LEAN = """\
+import Mathlib.Topology.Basic
+import Mathlib.Topology.Continuous
+import Mathlib.Topology.Compactness.Compact
+
+universe u v
+
+set_option autoImplicit false
+
+theorem topology_compact_image_continuous {X : Type u} {Y : Type v}
+    [TopologicalSpace X] [TopologicalSpace Y] (f : X -> Y) (s : Set X)
+    (hf : Continuous f) (hs : IsCompact s) :
+    IsCompact (f '' s) := by
+  sorry
+"""
+
 
 def passing_lean_result(lean_code: str = ODD_SUM_LEAN) -> dict[str, object]:
     return {
@@ -928,6 +944,116 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertIn("ambiguous_original", _issue_categories(result.report))
         self.assertIn("ambiguous_original", result.report["review_summary"]["warning_categories"])
         self.assertTrue(any("ambiguous original" in warning for warning in result.report["warnings"]))
+
+    def test_lean_pass_critic_pass_no_drift_roundtrip_uncertain_is_human_review(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": "For every natural number n, n is equal to itself.",
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "ambiguities": ["Notation is terse but preserves the equality statement."],
+                    "confidence": 0.56,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.95,
+                    "issues": [],
+                    "reasoning": "No semantic drift; the Lean theorem preserves the statement.",
+                    "confidence": 0.9,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="roundtrip-uncertain-soft-review",
+                original_problem="For every natural number n, n is equal to itself.",
+                canonical_english="For every natural number n, n is equal to itself.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "formal_choices": ["Use Nat for n"],
+                    "ambiguities": [],
+                },
+                lean_code=NAT_EQ_SELF_LEAN,
+                lean_check_result=passing_lean_result(NAT_EQ_SELF_LEAN),
+            )
+        )
+
+        self.assertEqual(result.report["roundtrip"]["verdict"], "UNCERTAIN")
+        self.assertEqual(result.report["critic"]["effective_verdict"], "PASS")
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertTrue(result.report["policy_calibration"]["soft_warning_review_floor"])
+        self.assertIsNone(result.report["primary_rejection_reason"])
+
+    def test_topology_compact_image_ambiguity_is_review_not_rejected(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "A continuous image of a compact set in a topological space is compact."
+                    ),
+                    "variables": ["X", "Y", "f", "s"],
+                    "assumptions": ["f is continuous", "s is compact"],
+                    "claim": "The image of s under f is compact.",
+                    "ambiguities": ["Mathlib may represent image compactness through Set.image."],
+                    "confidence": 0.78,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.92,
+                    "issues": [],
+                    "reasoning": "The Lean statement preserves compactness, continuity, and image shape.",
+                    "confidence": 0.9,
+                },
+            }
+        )
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="topology-compact-image-ambiguity",
+                original_problem=(
+                    "The continuous image of a compact set is compact."
+                ),
+                canonical_english=(
+                    "For topological spaces X and Y, a continuous function f : X -> Y "
+                    "maps every compact set s to a compact image f '' s."
+                ),
+                normalized_intent={
+                    "domain": "topology",
+                    "variables": [
+                        {"name": "X", "type": "Type", "role": "topological_space"},
+                        {"name": "Y", "type": "Type", "role": "topological_space"},
+                        {"name": "f", "type": "X -> Y", "role": "continuous_map"},
+                        {"name": "s", "type": "Set X", "role": "compact_set"},
+                    ],
+                    "assumptions": ["Continuous f", "IsCompact s"],
+                    "claim": "IsCompact (f '' s)",
+                    "formal_choices": ["Use TopologicalSpace, Continuous, IsCompact, and Set.image."],
+                    "ambiguities": ["Equivalent Mathlib APIs may express compact image differently."],
+                    "semantic_ir": {
+                        "domain_tags": ["topology"],
+                        "mathlib_hints": {
+                            "imports": [
+                                "Mathlib.Topology.Basic",
+                                "Mathlib.Topology.Continuous",
+                                "Mathlib.Topology.Compactness.Compact",
+                            ],
+                            "api_names": ["Continuous", "IsCompact", "Set.image"],
+                        },
+                    },
+                },
+                lean_code=TOPOLOGY_COMPACT_IMAGE_LEAN,
+                lean_check_result=passing_lean_result(TOPOLOGY_COMPACT_IMAGE_LEAN),
+            )
+        )
+
+        self.assertIn(result.verdict, {"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertIn("ambiguous_original", _issue_categories(result.report))
 
     def test_critic_fail_ambiguous_original_is_warning_not_blocking(self) -> None:
         provider = MockLLMProvider(

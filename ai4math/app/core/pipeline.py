@@ -1235,7 +1235,12 @@ class FormalizationPipeline:
                     candidate.lean_check_result = dict(cached_result)
                 else:
                     attempt_count += 1
-                    result = self.lean_checker(candidate.lean_code)
+                    result = _call_lean_checker(
+                        self.lean_checker,
+                        candidate.lean_code,
+                        normalized_intent=task.normalized_intent or {},
+                        retrieved_candidates=task.retrieved_candidates,
+                    )
                     candidate.lean_check_result = _lean_result_to_dict(result)
                     cache[cache_key] = dict(candidate.lean_check_result)
             except Exception as exc:
@@ -1862,17 +1867,26 @@ def _compress_retrieved_candidates(candidates: list[Mapping[str, Any]]) -> list[
 def _semantic_ir_payload(normalized_intent: Mapping[str, Any] | None) -> Any | None:
     if not isinstance(normalized_intent, Mapping):
         return None
+    payload = dict(normalized_intent)
     for key in ("semantic_ir", "expected_ir", "semantic_ir_v1"):
         value = normalized_intent.get(key)
+        if isinstance(value, Mapping):
+            payload = {**payload, **dict(value)}
+            break
         if value:
-            return value
+            payload[key] = value
+            break
     raw_intent = normalized_intent.get("raw_intent")
     if isinstance(raw_intent, Mapping):
         for key in ("semantic_ir", "expected_ir", "semantic_ir_v1"):
             value = raw_intent.get(key)
+            if isinstance(value, Mapping):
+                payload = {**payload, **dict(value)}
+                break
             if value:
-                return value
-    return None
+                payload[key] = value
+                break
+    return payload
 
 
 def _llm_cache_key(prompt_name: str, request: Any) -> str:
@@ -2286,6 +2300,27 @@ def _lean_result_to_dict(result: LeanCheckResult | Mapping[str, Any]) -> JsonDic
     raise TypeError(f"Unsupported Lean check result type: {type(result).__name__}")
 
 
+def _call_lean_checker(
+    lean_checker: LeanCheckerCallable,
+    lean_code: str,
+    *,
+    normalized_intent: Mapping[str, Any],
+    retrieved_candidates: Sequence[Mapping[str, Any]],
+) -> LeanCheckResult | Mapping[str, Any]:
+    semantic_ir = _semantic_ir_payload(normalized_intent)
+    try:
+        return lean_checker(
+            lean_code,
+            semantic_ir=semantic_ir,
+            retrieval_metadata=retrieved_candidates,
+        )
+    except TypeError as exc:
+        message = str(exc)
+        if "semantic_ir" not in message and "retrieval_metadata" not in message:
+            raise
+        return lean_checker(lean_code)
+
+
 def _exception_lean_result(exc: Exception) -> JsonDict:
     return {
         "status": LeanCheckStatus.OTHER_ERROR.value,
@@ -2316,6 +2351,8 @@ def _exception_lean_result(exc: Exception) -> JsonDict:
         "import_minimized": False,
         "inferred_imports": [],
         "import_inference_reason": None,
+        "full_mathlib_used": False,
+        "fallback_warning": None,
         "cache_hit": False,
     }
 

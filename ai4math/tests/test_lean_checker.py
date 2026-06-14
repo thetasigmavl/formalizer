@@ -38,6 +38,20 @@ theorem sum_first_n_odd_numbers (n : Nat) :
   sorry
 """
 
+TOPOLOGY_COMPACT_IMAGE_THEOREM = """\
+import Mathlib
+
+universe u v
+
+set_option autoImplicit false
+
+theorem topology_compact_image_continuous {X : Type u} {Y : Type v}
+    [TopologicalSpace X] [TopologicalSpace Y] (f : X -> Y) (s : Set X)
+    (hf : Continuous f) (hs : IsCompact s) :
+    IsCompact (f '' s) := by
+  sorry
+"""
+
 
 def write_minimal_lake_project(project_dir: str | Path) -> None:
     path = Path(project_dir)
@@ -150,6 +164,17 @@ class FakeLeanRunner:
                 1,
                 stdout="",
                 stderr="Candidate.lean:5:8: error: syntax error",
+            )
+
+        if (
+            "topology_compact_image_continuous" in candidate
+            and candidate.startswith("import Mathlib\n")
+        ):
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:1:0: error: full Mathlib should not be needed in this fixture",
             )
 
         if "generated_timeout_then_fallback" in candidate and candidate.startswith(
@@ -598,12 +623,39 @@ theorem generated_import_success : True := by
         self.assertEqual(result.checked_imports, expected_imports)
         self.assertEqual(result.inferred_imports, expected_imports)
         self.assertTrue(result.import_minimized)
-        self.assertIn("Finset.range", result.import_inference_reason or "")
-        self.assertEqual(result.import_attempts[0]["attempt"], "generated")
+        self.assertIn("finite sums", result.import_inference_reason or "")
+        self.assertEqual(result.import_attempts[0]["attempt"], "catalog_minimized")
         self.assertEqual(result.import_attempts[0]["imports"], list(expected_imports))
         self.assertEqual(result.import_attempts[0]["original_imports"], ["Mathlib"])
         self.assertTrue(result.import_attempts[0]["inferred"])
         self.assertTrue(result.import_attempts[0]["import_minimized"])
+
+    def test_topology_compact_image_uses_catalog_imports_without_full_mathlib(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            TOPOLOGY_COMPACT_IMAGE_THEOREM,
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        expected_imports = (
+            "Mathlib.Topology.Basic",
+            "Mathlib.Topology.Continuous",
+            "Mathlib.Topology.Compactness.Compact",
+            "Mathlib.Data.Set.Basic",
+            "Mathlib.Logic.Function.Basic",
+        )
+        self.assertTrue(result.passed)
+        self.assertFalse(result.import_fallback_used)
+        self.assertFalse(result.full_mathlib_used)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertFalse(runner.candidates[0].startswith("import Mathlib\n"))
+        self.assertIn("universe u v", runner.candidates[0])
+        for module in expected_imports:
+            self.assertIn(f"import {module}", runner.candidates[0])
+            self.assertIn(module, result.checked_imports)
+        self.assertEqual(result.import_attempts[0]["attempt"], "catalog_minimized")
+        self.assertEqual(result.import_attempts[0]["full_mathlib"], False)
+        self.assertIn("topology", result.import_attempts[0]["reason"])
 
     def test_mathlib_common_symbols_infer_narrow_imports_without_full_mathlib(self) -> None:
         cases = {
@@ -698,6 +750,8 @@ theorem mathlib_inferred_import_fail_then_fallback (n : Nat) :
 
         self.assertTrue(result.passed)
         self.assertTrue(result.import_fallback_used)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertTrue(result.fallback_warning)
         self.assertEqual(len(runner.calls), 2)
         self.assertFalse(runner.candidates[0].startswith("import Mathlib\n\n"))
         self.assertTrue(runner.candidates[1].startswith("import Mathlib\n"))
@@ -731,6 +785,7 @@ theorem mathlib_inferred_import_and_mathlib_fail (n : Nat) :
         self.assertFalse(result.passed)
         self.assertEqual(result.status, LeanCheckStatus.SYNTAX_ERROR)
         self.assertTrue(result.import_fallback_used)
+        self.assertTrue(result.full_mathlib_used)
         self.assertEqual(len(runner.calls), 2)
         self.assertEqual(
             result.import_attempts[-1]["status"],
@@ -836,8 +891,8 @@ theorem generated_and_mathlib_fail : True := by
 
         self.assertFalse(result.passed)
         self.assertEqual(result.status, LeanCheckStatus.SYNTAX_ERROR)
-        self.assertTrue(result.import_fallback_used)
-        self.assertEqual(len(runner.calls), 2)
+        self.assertFalse(result.import_fallback_used)
+        self.assertEqual(len(runner.calls), 1)
         self.assertEqual(
             result.import_attempts[-1]["status"],
             LeanCheckStatus.SYNTAX_ERROR.value,
@@ -871,7 +926,7 @@ theorem unsafe_import_string_fallback : True := by
         self.assertNotIn("#eval", runner.candidates[0])
         self.assertNotIn("Std;", runner.candidates[0])
 
-    def test_invalid_safe_generated_import_uses_mathlib_fallback(self) -> None:
+    def test_invalid_safe_generated_import_records_error_and_uses_policy_fallback(self) -> None:
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
             write_minimal_lake_project(project_dir)
@@ -893,17 +948,25 @@ theorem p2c7_invalid_import_module_fallback (n : Nat) : n = n := by
 
         self.assertTrue(result.passed)
         self.assertTrue(result.import_fallback_used)
+        self.assertFalse(result.full_mathlib_used)
         self.assertEqual(len(runner.calls), 2)
         self.assertEqual(
             result.import_attempts[0]["status"],
             LeanCheckStatus.IMPORT_ERROR.value,
         )
+        self.assertIn(
+            "unknown module prefix",
+            result.import_attempts[0]["stderr_summary"],
+        )
+        self.assertTrue(result.import_attempts[1]["fallback_used"])
+        self.assertFalse(result.import_attempts[1]["full_mathlib"])
+        self.assertEqual(result.import_attempts[1]["attempt"], "catalog_minimized")
         self.assertTrue(
             runner.candidates[0].startswith(
                 "import Mathlib.Ai4Math.GeneratedImportProbe.DoesNotExist\n"
             )
         )
-        self.assertTrue(runner.candidates[1].startswith("import Mathlib\n"))
+        self.assertFalse(runner.candidates[1].startswith("import Mathlib\n"))
 
     def test_missing_imports_can_be_minimized_after_sanitizer_inserts_mathlib(self) -> None:
         runner = FakeLeanRunner()
@@ -926,7 +989,7 @@ theorem missing_imports_use_mathlib_fallback : True := by
         self.assertTrue(result.passed)
         self.assertFalse(result.import_fallback_used)
         self.assertEqual(len(runner.calls), 1)
-        self.assertEqual(result.import_attempts[0]["attempt"], "generated")
+        self.assertEqual(result.import_attempts[0]["attempt"], "catalog_minimized")
         self.assertEqual(
             result.import_attempts[0]["status"],
             LeanCheckStatus.PASS_WITH_SORRY.value,

@@ -358,6 +358,14 @@ quantifier, wrong conclusion, off-by-one indexing, stronger or weaker
 statements, and wrong object models. `ambiguous_original` remains a warning by
 default and does not alone reject; if an ambiguous original also has real
 semantic mismatch evidence, the mismatch category still rejects. Import-only
+and other soft warnings such as unresolved round-trip ambiguity, redundant
+assumptions, or equivalent formalization choices should not by themselves
+cause rejection when Lean passes, hard gates pass, the critic passes, and no
+blocking drift is detected; those cases should floor at `HUMAN_REVIEW`.
+
+Soft warnings include `ambiguous_original`, unresolved round-trip uncertainty,
+redundant assumptions, alternative equivalent formalization, and missing API
+surface that still preserves theorem shape. Hard failures still reject.
 and style-only issues remain non-blocking warning/info categories.
 
 P3D also adds a deterministic modifier-attachment diagnostic for phrases such

@@ -137,8 +137,10 @@ The recommended implementation is conservative:
    `generated_with_mathlib_fallback` strategy accepts only whitelisted generated
    module names, skips unsafe import strings, minimizes full `import Mathlib`
    candidates through conservative surface-syntax import inference when safe,
-   accepts a generated-import result only on `PASS_WITH_SORRY`, and otherwise
-   returns the full Mathlib fallback result.
+   and records each attempt with explicit fallback diagnostics. Full Mathlib
+   fallback is still available, but only after import/unknown-identifier-style
+   failures that justify it; syntax, type, and timeout failures no longer burn
+   a silent full-Mathlib retry.
 5. P2C.5 run an operator-approved VPS/direct checker benchmark, not live
    provider or public `/formalize`, before any production-default change.
    Status: completed/verified with the first VPS result. For
@@ -242,8 +244,8 @@ P2C.4 is a separate conservative import strategy, not a warm worker. It may
 reduce latency for candidates whose generated imports are much narrower than
 `Mathlib`, but it is not a guaranteed latency fix. It does not weaken the Lean
 gate because all accepted results still come from a real checker
-`PASS_WITH_SORRY`, and failed generated-import attempts fall back to the full
-Mathlib check. Rollback is:
+`PASS_WITH_SORRY`, and only import/unknown-identifier failures are eligible to
+fall back to the full Mathlib check. Rollback is:
 
 ```text
 AI4MATH_LEAN_IMPORT_STRATEGY=mathlib

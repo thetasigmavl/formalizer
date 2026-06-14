@@ -55,6 +55,7 @@ def score_validation(
     critic_score: float | None,
     lean_code: str,
     blocking_semantic_drift: bool = False,
+    soft_warning_review_floor: bool = False,
 ) -> ScoringResult:
     if not hard_gates_passed or not hidden_assumption_passed:
         breakdown = ScoreBreakdown(
@@ -79,6 +80,8 @@ def score_validation(
     verdict = _verdict_for_score(normalized)
     if blocking_semantic_drift:
         verdict = "REJECTED"
+    elif soft_warning_review_floor and verdict in {"REJECTED", "NEEDS_REPAIR"}:
+        verdict = "HUMAN_REVIEW"
     if critic_verdict == "FAIL" and verdict == "HIGH_CONFIDENCE":
         verdict = "HUMAN_REVIEW"
     breakdown = ScoreBreakdown(

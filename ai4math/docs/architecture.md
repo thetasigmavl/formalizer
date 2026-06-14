@@ -110,6 +110,13 @@ must isolate candidates so that declarations, options, namespaces, or
 diagnostics from one request cannot affect another. See
 `docs/lean-runtime-architecture.md` for the P2C design.
 
+The current `worker` backend is a protocol/isolation experiment, not a proven
+warm Mathlib server. It still must not be used as evidence that Mathlib import
+startup is amortized. The production latency optimization path is import
+minimization inside the subprocess checker: generated imports, curated
+catalog imports, Semantic-IR/retrieval domain imports, then an explicitly
+reported full `Mathlib` fallback only when policy allows it.
+
 ## Formalize Queue Boundary
 
 `POST /formalize` now uses the P4B durable database-backed queue without

@@ -5,23 +5,25 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
-from typing import Callable, Protocol, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from app.lean.imports import (
     DEFAULT_LEAN_IMPORT_STRATEGY,
     GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY,
+    ImportCandidatePlan,
     InitFastPathPlan,
     LEAN_IMPORT_STRATEGY_ENV,
     extract_top_import_modules,
     normalize_import_strategy,
     plan_init_fast_path,
-    plan_generated_imports,
+    plan_import_candidates,
     rewrite_to_init_import,
     rewrite_to_generated_imports,
     rewrite_to_mathlib_import,
@@ -85,6 +87,8 @@ class LeanCheckResult:
     import_minimized: bool = False
     inferred_imports: tuple[str, ...] = ()
     import_inference_reason: str | None = None
+    full_mathlib_used: bool = False
+    fallback_warning: str | None = None
     cache_hit: bool = False
 
     @property
@@ -103,7 +107,13 @@ class LeanCheckerBackend(Protocol):
 
     name: str
 
-    def check(self, lean_code: str) -> LeanCheckResult:
+    def check(
+        self,
+        lean_code: str,
+        *,
+        semantic_ir: Mapping[str, object] | None = None,
+        retrieval_metadata: Sequence[Mapping[str, object]] | None = None,
+    ) -> LeanCheckResult:
         """Return the normalized Lean check result for one candidate."""
 
     def close(self) -> None:
@@ -127,7 +137,13 @@ class SubprocessLeanCheckerBackend:
         self.timeout_seconds = timeout_seconds
         self.runner = runner or _run_subprocess
 
-    def check(self, lean_code: str) -> LeanCheckResult:
+    def check(
+        self,
+        lean_code: str,
+        *,
+        semantic_ir: Mapping[str, Any] | None = None,
+        retrieval_metadata: Sequence[Mapping[str, Any]] | None = None,
+    ) -> LeanCheckResult:
         start = time.monotonic()
 
         try:
@@ -388,7 +404,13 @@ class LeanChecker:
             self.timeout_seconds = self.backend.timeout_seconds
             self.runner = self.backend.runner
 
-    def check(self, lean_code: str) -> LeanCheckResult:
+    def check(
+        self,
+        lean_code: str,
+        *,
+        semantic_ir: Mapping[str, Any] | None = None,
+        retrieval_metadata: Sequence[Mapping[str, Any]] | None = None,
+    ) -> LeanCheckResult:
         start = time.monotonic()
         try:
             sanitized = sanitize_lean_candidate(lean_code)
@@ -406,6 +428,8 @@ class LeanChecker:
             import_strategy=self.import_strategy,
             fast_path_enabled=self.fast_path_enabled,
             fast_path_fallback_enabled=self.fast_path_fallback_enabled,
+            semantic_ir=semantic_ir,
+            retrieval_metadata=retrieval_metadata,
         )
         cached_result = self._result_cache.get(cache_key)
         if cached_result is not None:
@@ -426,7 +450,13 @@ class LeanChecker:
             )
             fast_path_original_imports = plan.original_modules
             if plan.safe and isinstance(self.backend, SubprocessLeanCheckerBackend):
-                result = self._check_init_fast_path(sanitized, start, plan)
+                result = self._check_init_fast_path(
+                    sanitized,
+                    start,
+                    plan,
+                    semantic_ir=semantic_ir,
+                    retrieval_metadata=retrieval_metadata,
+                )
                 self._remember_result(cache_key, result)
                 return result
             if plan.safe:
@@ -438,7 +468,12 @@ class LeanChecker:
         else:
             fast_path_skip_reason = "direct Init fast path disabled"
 
-        result = self._check_without_fast_path(sanitized.code, start)
+        result = self._check_without_fast_path(
+            sanitized.code,
+            start,
+            semantic_ir=semantic_ir,
+            retrieval_metadata=retrieval_metadata,
+        )
         result = replace(
             result,
             fast_path_attempted=False,
@@ -454,6 +489,9 @@ class LeanChecker:
         sanitized: SanitizedCandidate,
         start: float,
         plan: InitFastPathPlan,
+        *,
+        semantic_ir: Mapping[str, Any] | None = None,
+        retrieval_metadata: Sequence[Mapping[str, Any]] | None = None,
     ) -> LeanCheckResult:
         init_code = rewrite_to_init_import(sanitized.code)
         direct_result = self.backend.check_direct(init_code)
@@ -522,7 +560,12 @@ class LeanChecker:
                 ),
             )
 
-        fallback_result = self._check_without_fast_path(sanitized.code, start)
+        fallback_result = self._check_without_fast_path(
+            sanitized.code,
+            start,
+            semantic_ir=semantic_ir,
+            retrieval_metadata=retrieval_metadata,
+        )
         return replace(
             fallback_result,
             fast_path_attempted=True,
@@ -548,12 +591,26 @@ class LeanChecker:
         self,
         sanitized_code: str,
         start: float,
+        *,
+        semantic_ir: Mapping[str, object] | None = None,
+        retrieval_metadata: Sequence[Mapping[str, object]] | None = None,
     ) -> LeanCheckResult:
         if self.import_strategy == GENERATED_WITH_MATHLIB_FALLBACK_IMPORT_STRATEGY:
-            return self._check_generated_with_mathlib_fallback(sanitized_code, start)
+            return self._check_generated_with_mathlib_fallback(
+                sanitized_code,
+                start,
+                semantic_ir=semantic_ir,
+                retrieval_metadata=retrieval_metadata,
+            )
         mathlib_code = rewrite_to_mathlib_import(sanitized_code)
         result = self.backend.check(mathlib_code)
-        attempt = _import_attempt_record("mathlib", result, ("Mathlib",), reason="default")
+        attempt = _import_attempt_record(
+            "mathlib",
+            result,
+            ("Mathlib",),
+            reason="default full Mathlib import strategy",
+            full_mathlib=True,
+        )
         original_imports, _unsafe_tokens = extract_top_import_modules(sanitized_code)
         return replace(
             result,
@@ -565,100 +622,182 @@ class LeanChecker:
             checker_command_kind=result.checker_command_kind,
             checked_imports=("Mathlib",),
             original_imports=original_imports,
+            full_mathlib_used=True,
         )
 
     def _check_generated_with_mathlib_fallback(
         self,
         sanitized_code: str,
         start: float,
+        *,
+        semantic_ir: Mapping[str, object] | None = None,
+        retrieval_metadata: Sequence[Mapping[str, object]] | None = None,
     ) -> LeanCheckResult:
         attempts: list[dict[str, object]] = []
-        plan = plan_generated_imports(sanitized_code)
-        if plan.safe:
-            generated_code = rewrite_to_generated_imports(sanitized_code, plan.modules)
-            generated_result = self.backend.check(generated_code)
-            generated_attempt = _import_attempt_record(
-                "generated",
-                generated_result,
-                plan.modules,
-                reason=plan.reason,
+        plans = plan_import_candidates(
+            sanitized_code,
+            semantic_ir=semantic_ir,
+            retrieval_metadata=retrieval_metadata,
+        )
+        original_imports = next(
+            (tuple(plan.original_modules) for plan in plans if plan.original_modules),
+            ("Mathlib",),
+        )
+        last_result: LeanCheckResult | None = None
+        last_plan = None
+        first_inferred_plan: ImportCandidatePlan | None = None
+        prior_plan_issue = False
+        fallback_warning: str | None = None
+        for plan in plans:
+            if not plan.safe:
+                attempts.append(
+                    {
+                        "attempt": plan.name,
+                        "imports": list(plan.modules),
+                        "status": "SKIPPED",
+                        "passed": False,
+                        "returncode": None,
+                        "elapsed_seconds": 0.0,
+                        "reason": plan.reason,
+                        "stderr_summary": "",
+                        "stdout_summary": "",
+                        "original_imports": list(plan.original_modules),
+                        "inferred": plan.inferred,
+                        "import_minimized": plan.import_minimized,
+                        "fallback_used": False,
+                        "full_mathlib": plan.full_mathlib,
+                    }
+                )
+                if not plan.fallback:
+                    prior_plan_issue = True
+                continue
+
+            if plan.inferred and not plan.full_mathlib and first_inferred_plan is None:
+                first_inferred_plan = plan
+
+            if plan.fallback:
+                if last_result is not None and not _generated_import_failure_allows_mathlib_fallback(
+                    last_result.status
+                ):
+                    return _annotate_import_strategy_result(
+                        last_result,
+                        start=start,
+                        backend_name=self.backend_name,
+                        import_strategy=self.import_strategy,
+                        attempts=attempts,
+                        plan=last_plan,
+                        fallback_used=False,
+                        fallback_warning=None,
+                        inference_plan=first_inferred_plan,
+                    )
+                fallback_warning = (
+                    "full Mathlib fallback used after narrow import plans; "
+                    "this can be slow and should be diagnosed"
+                )
+
+            attempt_fallback_used = bool(prior_plan_issue or plan.fallback)
+            candidate_code = (
+                rewrite_to_mathlib_import(sanitized_code)
+                if plan.full_mathlib
+                else rewrite_to_generated_imports(sanitized_code, plan.modules)
             )
-            generated_attempt["original_imports"] = list(plan.original_modules)
-            generated_attempt["inferred"] = plan.inferred
-            generated_attempt["import_minimized"] = plan.import_minimized
-            attempts.append(generated_attempt)
-            if (
-                generated_result.passed
-                and generated_result.status == LeanCheckStatus.PASS_WITH_SORRY
-            ):
-                return replace(
-                    generated_result,
-                    elapsed_seconds=time.monotonic() - start,
-                    import_strategy=self.import_strategy,
-                    import_attempts=tuple(attempts),
-                    import_fallback_used=False,
-                    checker_backend=self.backend_name,
-                    checker_command_kind=generated_result.checker_command_kind,
-                    checked_imports=tuple(plan.modules),
-                    original_imports=tuple(plan.original_modules or plan.modules),
-                    import_minimized=plan.import_minimized,
-                    inferred_imports=tuple(plan.modules) if plan.inferred else (),
-                    import_inference_reason=plan.reason if plan.inferred else None,
-                )
-            if not _generated_import_failure_allows_mathlib_fallback(
-                generated_result.status
-            ):
-                return replace(
-                    generated_result,
-                    elapsed_seconds=time.monotonic() - start,
-                    import_strategy=self.import_strategy,
-                    import_attempts=tuple(attempts),
-                    import_fallback_used=False,
-                    checker_backend=self.backend_name,
-                    checker_command_kind=generated_result.checker_command_kind,
-                    checked_imports=tuple(plan.modules),
-                    original_imports=tuple(plan.original_modules or plan.modules),
-                    import_minimized=plan.import_minimized,
-                    inferred_imports=tuple(plan.modules) if plan.inferred else (),
-                    import_inference_reason=plan.reason if plan.inferred else None,
-                )
-        else:
+            result = self.backend.check(candidate_code)
             attempts.append(
-                {
-                    "attempt": "generated",
-                    "imports": list(plan.modules),
-                    "status": "SKIPPED",
-                    "passed": False,
-                    "reason": plan.reason,
+                _import_attempt_record(
+                    plan.name,
+                    result,
+                    plan.modules,
+                    reason=plan.reason,
+                    fallback_used=attempt_fallback_used,
+                    full_mathlib=plan.full_mathlib,
+                )
+                | {
                     "original_imports": list(plan.original_modules),
                     "inferred": plan.inferred,
                     "import_minimized": plan.import_minimized,
                 }
             )
+            last_result = result
+            last_plan = plan
+            if result.passed and result.status == LeanCheckStatus.PASS_WITH_SORRY:
+                return _annotate_import_strategy_result(
+                    result,
+                    start=start,
+                    backend_name=self.backend_name,
+                    import_strategy=self.import_strategy,
+                    attempts=attempts,
+                    plan=plan,
+                    fallback_used=attempt_fallback_used,
+                    fallback_warning=fallback_warning,
+                    inference_plan=first_inferred_plan,
+                )
+            if not plan.fallback:
+                prior_plan_issue = True
+            if not _generated_import_failure_allows_mathlib_fallback(result.status):
+                return _annotate_import_strategy_result(
+                    result,
+                    start=start,
+                    backend_name=self.backend_name,
+                    import_strategy=self.import_strategy,
+                    attempts=attempts,
+                    plan=plan,
+                    fallback_used=attempt_fallback_used if plan.fallback else False,
+                    fallback_warning=fallback_warning if plan.fallback else None,
+                    inference_plan=first_inferred_plan,
+                )
 
-        mathlib_code = rewrite_to_mathlib_import(sanitized_code)
-        fallback_result = self.backend.check(mathlib_code)
+        if last_result is not None:
+            return _annotate_import_strategy_result(
+                last_result,
+                start=start,
+                backend_name=self.backend_name,
+                import_strategy=self.import_strategy,
+                attempts=attempts,
+                plan=last_plan,
+                fallback_used=bool(last_plan and getattr(last_plan, "fallback", False)),
+                fallback_warning=fallback_warning,
+                inference_plan=first_inferred_plan,
+            )
+
+        attempts.append(
+            {
+                "attempt": "generated",
+                "imports": [],
+                "status": "SKIPPED",
+                "passed": False,
+                "reason": "no import plans were produced",
+                "original_imports": [],
+                "inferred": False,
+                "import_minimized": False,
+                "fallback_used": False,
+                "full_mathlib": False,
+            }
+        )
+        mathlib_result = self.backend.check(rewrite_to_mathlib_import(sanitized_code))
         attempts.append(
             _import_attempt_record(
                 "mathlib_fallback",
-                fallback_result,
+                mathlib_result,
                 ("Mathlib",),
-                reason="full Mathlib fallback",
+                reason="full Mathlib fallback because no import plans were executable",
+                fallback_used=True,
+                full_mathlib=True,
             )
         )
         return replace(
-            fallback_result,
+            mathlib_result,
             elapsed_seconds=time.monotonic() - start,
             import_strategy=self.import_strategy,
             import_attempts=tuple(attempts),
             import_fallback_used=True,
             checker_backend=self.backend_name,
-            checker_command_kind=fallback_result.checker_command_kind,
+            checker_command_kind=mathlib_result.checker_command_kind,
             checked_imports=("Mathlib",),
-            original_imports=tuple(plan.original_modules or plan.modules) or ("Mathlib",),
-            import_minimized=plan.import_minimized,
-            inferred_imports=tuple(plan.modules) if plan.inferred else (),
-            import_inference_reason=plan.reason if plan.inferred else None,
+            original_imports=original_imports,
+            full_mathlib_used=True,
+            fallback_warning=(
+                "full Mathlib fallback used because no import plans were executable"
+            ),
         )
 
     def close(self) -> None:
@@ -688,6 +827,8 @@ def check_lean_candidate(
     import_strategy: str | None = None,
     fast_path_enabled: bool | None = None,
     fast_path_fallback_enabled: bool | None = None,
+    semantic_ir: Mapping[str, Any] | None = None,
+    retrieval_metadata: Sequence[Mapping[str, Any]] | None = None,
 ) -> LeanCheckResult:
     checker = LeanChecker(
         project_dir=project_dir,
@@ -702,7 +843,11 @@ def check_lean_candidate(
         fast_path_fallback_enabled=fast_path_fallback_enabled,
     )
     try:
-        return checker.check(lean_code)
+        return checker.check(
+            lean_code,
+            semantic_ir=semantic_ir,
+            retrieval_metadata=retrieval_metadata,
+        )
     finally:
         checker.close()
 
@@ -913,6 +1058,8 @@ def _import_attempt_record(
     imports: Sequence[str],
     *,
     reason: str,
+    fallback_used: bool = False,
+    full_mathlib: bool = False,
 ) -> dict[str, object]:
     return {
         "attempt": attempt,
@@ -923,7 +1070,66 @@ def _import_attempt_record(
         "elapsed_seconds": round(result.elapsed_seconds, 6),
         "reason": reason,
         "checker_command_kind": result.checker_command_kind,
+        "stderr_summary": _diagnostic_summary(result.stderr),
+        "stdout_summary": _diagnostic_summary(result.stdout),
+        "fallback_used": fallback_used,
+        "full_mathlib": full_mathlib,
     }
+
+
+def _annotate_import_strategy_result(
+    result: LeanCheckResult,
+    *,
+    start: float,
+    backend_name: str,
+    import_strategy: str,
+    attempts: Sequence[Mapping[str, object]],
+    plan: ImportCandidatePlan | None,
+    fallback_used: bool,
+    fallback_warning: str | None,
+    inference_plan: ImportCandidatePlan | None = None,
+) -> LeanCheckResult:
+    checked_imports = tuple(plan.modules) if plan is not None else result.checked_imports
+    original_imports = (
+        tuple(plan.original_modules or plan.modules)
+        if plan is not None
+        else _original_imports_from_result(result)
+    )
+    inferred_imports = (
+        tuple(plan.modules)
+        if plan is not None and plan.inferred
+        else tuple(inference_plan.modules)
+        if inference_plan is not None
+        else result.inferred_imports
+    )
+    import_minimized = bool(
+        (plan.import_minimized if plan is not None else False)
+        or (inference_plan.import_minimized if inference_plan is not None else False)
+        or result.import_minimized
+    )
+    import_inference_reason = (
+        plan.reason
+        if plan is not None and plan.inferred
+        else inference_plan.reason
+        if inference_plan is not None
+        else result.import_inference_reason
+    )
+    return replace(
+        result,
+        elapsed_seconds=time.monotonic() - start,
+        import_strategy=import_strategy,
+        import_attempts=tuple(dict(attempt) for attempt in attempts),
+        import_fallback_used=fallback_used,
+        checker_backend=backend_name,
+        checker_command_kind=result.checker_command_kind,
+        checked_imports=checked_imports,
+        original_imports=original_imports,
+        import_minimized=import_minimized,
+        inferred_imports=inferred_imports,
+        import_inference_reason=import_inference_reason,
+        full_mathlib_used=bool(plan and plan.full_mathlib),
+        fallback_warning=fallback_warning,
+    )
 
 
 def _fallback_attempts_after_fast_path(
@@ -948,8 +1154,24 @@ def _generated_import_failure_allows_mathlib_fallback(
     return status in {
         LeanCheckStatus.IMPORT_ERROR,
         LeanCheckStatus.UNKNOWN_IDENTIFIER,
-        LeanCheckStatus.SYNTAX_ERROR,
     }
+
+
+def _diagnostic_summary(value: str | None, *, limit: int = 800) -> str:
+    if not value:
+        return ""
+    redacted = re.sub(
+        r"(https?://\S+|OPENAI_API_KEY|AI4MATH_[A-Z0-9_]*|"
+        r"Authorization|api[_-]?key\s*[:=]\s*\S+|token\s*[:=]\s*\S+|"
+        r"secret\s*[:=]\s*\S+|password\s*[:=]\s*\S+|sk-[A-Za-z0-9_-]+)",
+        "[REDACTED]",
+        value,
+        flags=re.IGNORECASE,
+    )
+    normalized = re.sub(r"\s+", " ", redacted).strip()
+    if len(normalized) <= limit:
+        return normalized
+    return normalized[: limit - 3] + "..."
 
 
 def _original_imports_from_result(result: LeanCheckResult) -> tuple[str, ...]:
@@ -967,12 +1189,16 @@ def _lean_result_cache_key(
     import_strategy: str,
     fast_path_enabled: bool,
     fast_path_fallback_enabled: bool,
+    semantic_ir: Mapping[str, Any] | None = None,
+    retrieval_metadata: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
     payload = {
         "backend_name": backend_name,
         "import_strategy": import_strategy,
         "fast_path_enabled": fast_path_enabled,
         "fast_path_fallback_enabled": fast_path_fallback_enabled,
+        "semantic_ir": semantic_ir or {},
+        "retrieval_metadata": list(retrieval_metadata or []),
         "sanitized_code": sanitized_code,
     }
     return sha256(

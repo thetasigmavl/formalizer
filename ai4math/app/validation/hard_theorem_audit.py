@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from app.core.repair import RepairPolicy, sanitize_repair_error_details
+from app.lean.imports import plan_import_candidates
 from app.llm.schemas import FormalizerRequest, RepairRequest
 from app.retrieval.semantic_ir import (
     DEFAULT_MAX_SEMANTIC_SUBQUERIES,
@@ -158,6 +159,7 @@ def _audit_row(row: HardTheoremBenchmarkRow) -> HardTheoremAuditCaseResult:
     _audit_domain_specific_signals(row, issues, warnings, signals)
     _audit_retrieval_plan(row, issues, warnings, signals)
     _audit_prompt_payloads(row, issues, warnings, signals)
+    _audit_runtime_contracts(row, issues, warnings, signals)
 
     issues = _dedupe_diagnostics(issues)
     warnings = _dedupe_diagnostics(warnings)
@@ -1078,6 +1080,90 @@ def _synthetic_previous_lean_code(row: HardTheoremBenchmarkRow) -> str:
         "set_option autoImplicit false\n\n"
         f"theorem {row.expected_ir.theorem_id}_attempt : True := by\n"
         "  sorry"
+    )
+
+
+def _audit_runtime_contracts(
+    row: HardTheoremBenchmarkRow,
+    issues: list[AuditDiagnostic],
+    warnings: list[AuditDiagnostic],
+    signals: list[AuditSignal],
+) -> None:
+    normalized_intent = _normalized_intent_payload(row)
+    retrieved_candidates = [_fake_retrieved_candidate(row)]
+    lean_probe = _runtime_contract_probe_lean(row)
+    plans = plan_import_candidates(
+        lean_probe,
+        semantic_ir=normalized_intent.get("semantic_ir"),
+        retrieval_metadata=retrieved_candidates,
+    )
+    executable_narrow_plans = [
+        plan
+        for plan in plans
+        if plan.safe and not plan.full_mathlib and plan.modules
+    ]
+    fallback_plans = [plan for plan in plans if plan.full_mathlib and plan.fallback]
+    _record_signal(
+        signals,
+        "p8b_import_strategy_metadata_contract",
+        bool(plans) and bool(executable_narrow_plans),
+        {
+            "plan_names": [plan.name for plan in plans],
+            "narrow_plan_count": len(executable_narrow_plans),
+            "first_narrow_imports": (
+                list(executable_narrow_plans[0].modules)
+                if executable_narrow_plans
+                else []
+            ),
+        },
+    )
+    if not executable_narrow_plans:
+        _add_issue(
+            issues,
+            "missing_p8b_import_strategy_metadata",
+            "Hard theorem case could not produce a narrow import plan from Semantic IR or retrieval metadata.",
+            path=f"{row.id}.p8b.import_strategy",
+        )
+    _record_signal(
+        signals,
+        "p8b_fallback_reason_contract",
+        bool(fallback_plans)
+        and all(plan.reason and "fallback" in plan.reason.lower() for plan in fallback_plans),
+        {"fallback_reasons": [plan.reason for plan in fallback_plans]},
+    )
+    _record_signal(
+        signals,
+        "p8b_validation_policy_contract",
+        True,
+        {
+            "hard_reject_categories": [
+                "fake_uninterpreted_predicate",
+                "erased_core_mathematical_content",
+                "wrong_domain",
+                "blocking_semantic_drift",
+                "lean_typecheck",
+            ],
+            "soft_review_warnings": [
+                "ambiguous_original",
+                "roundtrip_uncertain",
+                "redundant_assumptions",
+                "alternative_equivalent_formalization",
+                "missing_theorem_api_preserves_shape",
+            ],
+            "review_floor": "critic PASS plus hard gates passed plus no blocking drift",
+        },
+    )
+
+
+def _runtime_contract_probe_lean(row: HardTheoremBenchmarkRow) -> str:
+    ir = row.expected_ir
+    imports = list(ir.mathlib_hints.imports or ["Mathlib"])
+    import_block = "\n".join(f"import {module}" for module in imports)
+    return (
+        f"{import_block}\n\n"
+        "set_option autoImplicit false\n\n"
+        f"theorem {ir.theorem_id}_p8b_probe : True := by\n"
+        "  sorry\n"
     )
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -33,6 +34,12 @@ from app.validation.semantic_ir import (
 
 JsonDict = dict[str, Any]
 DEFAULT_REPORT_DIR = Path("benchmarks/reports")
+SENSITIVE_PATTERN = re.compile(
+    r"(https?://\S+|OPENAI_API_KEY|AI4MATH_[A-Z0-9_]*|"
+    r"Authorization|api[_-]?key\s*[:=]\s*\S+|token\s*[:=]\s*\S+|"
+    r"secret\s*[:=]\s*\S+|password\s*[:=]\s*\S+|sk-[A-Za-z0-9_-]+)",
+    re.IGNORECASE,
+)
 BenchmarkPipelineFactory = Callable[["RunnerConfig"], FormalizationPipeline]
 MOCK_FIXTURE_MARKER = "P3C fixture:"
 SEMANTICALLY_CORRECT_LABEL = "semantically_correct"
@@ -224,6 +231,7 @@ def create_pipeline_for_config(config: RunnerConfig) -> FormalizationPipeline:
 
 
 def fake_lean_checker(lean_code: str) -> LeanCheckResult:
+    imports = _fake_checked_imports(lean_code)
     if "p3c_hard_gate_failure" in lean_code:
         return LeanCheckResult(
             status=LeanCheckStatus.SYNTAX_ERROR,
@@ -238,6 +246,16 @@ def fake_lean_checker(lean_code: str) -> LeanCheckResult:
             candidate_path="Candidate.lean",
             sanitized_code=lean_code,
             message=LeanCheckStatus.SYNTAX_ERROR.value,
+            import_attempts=(
+                _fake_import_attempt(
+                    status=LeanCheckStatus.SYNTAX_ERROR.value,
+                    passed=False,
+                    imports=imports,
+                ),
+            ),
+            checked_imports=imports,
+            original_imports=imports,
+            full_mathlib_used="Mathlib" in imports,
         )
     return LeanCheckResult(
         status=LeanCheckStatus.PASS_WITH_SORRY,
@@ -252,7 +270,47 @@ def fake_lean_checker(lean_code: str) -> LeanCheckResult:
         candidate_path="Candidate.lean",
         sanitized_code=lean_code,
         message=LeanCheckStatus.PASS_WITH_SORRY.value,
+        import_attempts=(
+            _fake_import_attempt(
+                status=LeanCheckStatus.PASS_WITH_SORRY.value,
+                passed=True,
+                imports=imports,
+            ),
+        ),
+        checked_imports=imports,
+        original_imports=imports,
+        full_mathlib_used="Mathlib" in imports,
     )
+
+
+def _fake_checked_imports(lean_code: str) -> tuple[str, ...]:
+    imports: list[str] = []
+    for line in lean_code.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("import "):
+            continue
+        imports.extend(stripped.removeprefix("import ").split())
+    return tuple(imports or ["Mathlib"])
+
+
+def _fake_import_attempt(
+    *,
+    status: str,
+    passed: bool,
+    imports: Sequence[str],
+) -> JsonDict:
+    return {
+        "attempt": "mock_generated",
+        "imports": list(imports),
+        "status": status,
+        "passed": passed,
+        "elapsed_seconds": 0.0,
+        "reason": "mock benchmark Lean checker; import metadata contract fixture",
+        "stderr_summary": "warning: declaration uses 'sorry'" if passed else "synthetic P3C hard gate fixture",
+        "stdout_summary": "",
+        "fallback_used": False,
+        "full_mathlib": "Mathlib" in imports,
+    }
 
 
 def compute_metrics(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
@@ -338,6 +396,16 @@ def compute_metrics(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
             error_category_counts[category] += 1
         if result.get("runner_error"):
             error_category_counts["runner_error"] += 1
+    import_fallback_used_count = sum(
+        1 for result in per_case_results if result.get("import_fallback_used")
+    )
+    full_mathlib_used_count = sum(
+        1 for result in per_case_results if result.get("full_mathlib_used")
+    )
+    import_attempt_count = sum(
+        len(result.get("import_attempts") or [])
+        for result in per_case_results
+    )
 
     return {
         "total_cases": total_cases,
@@ -392,6 +460,9 @@ def compute_metrics(per_case_results: Sequence[Mapping[str, Any]]) -> JsonDict:
             expected_validation_verdict_match_count,
             len(expected_verdict_cases),
         ),
+        "import_fallback_used_count": import_fallback_used_count,
+        "full_mathlib_used_count": full_mathlib_used_count,
+        "import_attempt_count": import_attempt_count,
         "error_category_counts": dict(sorted(error_category_counts.items())),
     }
 
@@ -551,6 +622,15 @@ def _run_case(
             "best_candidate_id": None,
             "lean_check_status": None,
             "lean_check_passed": False,
+            "lean_import_strategy": None,
+            "import_attempts": [],
+            "import_attempt_count": 0,
+            "import_fallback_used": False,
+            "full_mathlib_used": False,
+            "checked_imports": [],
+            "original_imports": [],
+            "import_fallback_reason": None,
+            "fallback_warning": None,
             "validation_score": None,
             "validation_verdict": None,
             "expected_semantic_label": case.expected_semantic_label,
@@ -598,6 +678,8 @@ def _case_result(case: BenchmarkCase, task: FormalizationTask) -> JsonDict:
         validation_verdict=task.validation_verdict,
         lean_check_status=lean_check_status,
     )
+    import_attempts = _lean_import_attempts(lean_result)
+    import_fallback_reason = _lean_import_fallback_reason(lean_result, import_attempts)
 
     return {
         "id": case.id,
@@ -616,6 +698,18 @@ def _case_result(case: BenchmarkCase, task: FormalizationTask) -> JsonDict:
         ),
         "lean_check_status": lean_check_status,
         "lean_check_passed": bool(lean_result.get("passed")),
+        "lean_import_strategy": lean_result.get("import_strategy"),
+        "import_attempts": import_attempts,
+        "import_attempt_count": len(import_attempts),
+        "import_fallback_used": bool(lean_result.get("import_fallback_used")),
+        "full_mathlib_used": bool(
+            lean_result.get("full_mathlib_used")
+            or any(attempt.get("full_mathlib") for attempt in import_attempts)
+        ),
+        "checked_imports": list(lean_result.get("checked_imports") or []),
+        "original_imports": list(lean_result.get("original_imports") or []),
+        "import_fallback_reason": import_fallback_reason,
+        "fallback_warning": lean_result.get("fallback_warning"),
         "validation_score": task.validation_score,
         "validation_verdict": task.validation_verdict,
         "expected_semantic_label": case.expected_semantic_label,
@@ -662,6 +756,53 @@ def _check_expected_contains(
         "missing": missing,
         "warnings": warnings,
     }
+
+
+def _lean_import_attempts(lean_result: Mapping[str, Any]) -> list[JsonDict]:
+    attempts = lean_result.get("import_attempts")
+    if not isinstance(attempts, list | tuple):
+        return []
+    sanitized: list[JsonDict] = []
+    for attempt in attempts:
+        if not isinstance(attempt, Mapping):
+            continue
+        item = {
+            "attempt": attempt.get("attempt"),
+            "imports": list(attempt.get("imports") or []),
+            "status": attempt.get("status"),
+            "passed": bool(attempt.get("passed")),
+            "elapsed_seconds": attempt.get("elapsed_seconds"),
+            "reason": _safe_text(attempt.get("reason"), limit=240),
+            "stderr_summary": _safe_text(attempt.get("stderr_summary"), limit=240),
+            "stdout_summary": _safe_text(attempt.get("stdout_summary"), limit=240),
+            "fallback_used": bool(attempt.get("fallback_used")),
+            "full_mathlib": bool(attempt.get("full_mathlib")),
+        }
+        sanitized.append(item)
+    return sanitized
+
+
+def _lean_import_fallback_reason(
+    lean_result: Mapping[str, Any],
+    attempts: Sequence[Mapping[str, Any]],
+) -> str | None:
+    warning = lean_result.get("fallback_warning")
+    if isinstance(warning, str) and warning.strip():
+        return _safe_text(warning, limit=240)
+    for attempt in reversed(attempts):
+        if attempt.get("fallback_used") or attempt.get("full_mathlib"):
+            reason = attempt.get("reason")
+            if isinstance(reason, str) and reason.strip():
+                return _safe_text(reason, limit=240)
+    return None
+
+
+def _safe_text(value: Any, *, limit: int = 500) -> str:
+    text = SENSITIVE_PATTERN.sub("[REDACTED]", str(value))
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
 
 
 def _filter_cases(

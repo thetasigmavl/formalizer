@@ -267,6 +267,34 @@ class HardTheoremAuditTests(unittest.TestCase):
         self.assertTrue(signals["repair_error_report_compact"]["passed"])
         self.assertTrue(signals["repair_error_report_sanitized"]["passed"])
 
+    def test_p8b_runtime_contract_signals_are_recorded(self) -> None:
+        row = _row(self.rows, "topology_compact_image_continuous")
+
+        report = audit_hard_theorem_rows([row]).to_dict()
+        signals = _signals(report)
+
+        self.assertTrue(signals["p8b_import_strategy_metadata_contract"]["passed"])
+        self.assertGreater(
+            signals["p8b_import_strategy_metadata_contract"]["details"][
+                "narrow_plan_count"
+            ],
+            0,
+        )
+        self.assertTrue(signals["p8b_fallback_reason_contract"]["passed"])
+        self.assertTrue(signals["p8b_validation_policy_contract"]["passed"])
+        self.assertIn(
+            "fake_uninterpreted_predicate",
+            signals["p8b_validation_policy_contract"]["details"][
+                "hard_reject_categories"
+            ],
+        )
+        self.assertIn(
+            "roundtrip_uncertain",
+            signals["p8b_validation_policy_contract"]["details"][
+                "soft_review_warnings"
+            ],
+        )
+
 
 def _row(rows, row_id: str):
     return next(row for row in rows if row.id == row_id)

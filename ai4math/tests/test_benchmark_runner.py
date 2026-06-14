@@ -441,6 +441,29 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(report["metrics"]["semantic_false_reject_count"], 0)
         self.assertEqual(report["metrics"]["expected_validation_verdict_match_rate"], 1.0)
 
+    def test_runner_reports_import_strategy_metadata(self) -> None:
+        report = run_benchmark(
+            RunnerConfig(
+                dataset_path="benchmarks/datasets/number_theory_smoke.jsonl",
+                limit=1,
+                mock=True,
+            )
+        )
+
+        result = report["per_case_results"][0]
+        self.assertIn("lean_import_strategy", result)
+        self.assertIn("import_attempts", result)
+        self.assertEqual(result["import_attempt_count"], len(result["import_attempts"]))
+        self.assertTrue(result["import_attempts"])
+        self.assertIn("reason", result["import_attempts"][0])
+        self.assertIn("fallback_used", result["import_attempts"][0])
+        self.assertIn("full_mathlib", result["import_attempts"][0])
+        self.assertIn("import_fallback_reason", result)
+        self.assertIn("fallback_warning", result)
+        self.assertIn("import_attempt_count", report["metrics"])
+        self.assertIn("import_fallback_used_count", report["metrics"])
+        self.assertIn("full_mathlib_used_count", report["metrics"])
+
     def test_semantic_reliability_smoke_metrics_are_calibrated(self) -> None:
         report = run_benchmark(
             RunnerConfig(
