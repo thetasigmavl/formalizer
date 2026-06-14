@@ -349,7 +349,10 @@ class SemanticIRRetrievalTests(unittest.TestCase):
 
         text = _plan_text(plan).lower()
         self.assertIn("random walk", text)
+        self.assertIn("simple symmetric random walk", text)
         self.assertIn("lattice", text)
+        self.assertIn("integer lattice", text)
+        self.assertIn("z^d", text)
         self.assertIn("dimension", text)
         self.assertIn("recurrent", text)
         self.assertIn("transient", text)
@@ -357,6 +360,31 @@ class SemanticIRRetrievalTests(unittest.TestCase):
         self.assertIn("measuretheory", text)
         self.assertIn("probabilitytheory", text)
         self.assertIn("markovchain", text)
+        self.assertIn("kernel", text)
+        self.assertIn("ennreal", text)
+        self.assertIn("int", text)
+        self.assertIn("pi", text)
+
+    def test_random_walk_empty_candidate_result_keeps_planning_metadata(self) -> None:
+        ir = _row("prob_polya_random_walk_recurrence").expected_ir
+        service = RetrievalService(FakeRepository())
+
+        result = service.retrieve_for_semantic_ir(
+            semantic_ir=ir,
+            canonical_english=ir.canonical_statement,
+            top_k=5,
+        )
+
+        self.assertEqual(result.candidates, [])
+        metadata = result.to_dict()["metadata"]["semantic_retrieval_plan"]
+        self.assertEqual(metadata["theorem_id"], "prob_polya_random_walk_recurrence")
+        self.assertGreater(metadata["query_count"], 0)
+        self.assertIn("random_walk", metadata["domain_tags"])
+        metadata_text = str(metadata).lower()
+        self.assertIn("random", metadata_text)
+        self.assertIn("recurrence", metadata_text)
+        self.assertIn("dimension", metadata_text)
+        self.assertIn("probability", metadata_text)
 
     def test_pipeline_uses_semantic_ir_retrieval_and_persists_compact_metadata(self) -> None:
         from app.core.pipeline import FormalizationPipeline

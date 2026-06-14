@@ -114,6 +114,34 @@ Accept if the typeclass represents the original object:
 theorem foo {G : Type*} [Group G] : ...
 ```
 
+### Fake Predicate Abstraction
+
+P8A adds a deterministic hard-domain semantic guard for Lean-passing theorem
+statements that erase the theorem behind fresh predicate parameters. This is
+especially important for probability/random-walk, topology, measure theory,
+graph theory, and linear algebra statements where a fake abstraction can
+compile with `by sorry` while saying almost nothing concrete.
+
+Reject patterns such as:
+
+```lean
+theorem bad
+    (IsSimpleSymmetricRandomWalkOnIntLattice :
+      Nat -> (Nat -> Ω -> (Fin d -> Int)) -> Prop)
+    (IsRecurrent : (Nat -> Ω -> (Fin d -> Int)) -> Prop) :
+    IsRecurrent X ↔ d = 1 ∨ d = 2 := by
+  sorry
+```
+
+The validator reports categories including `fake_uninterpreted_predicate`,
+`erased_core_mathematical_content`, and
+`schematic_hard_domain_formalization`. These categories force rejection in the
+same way as other blocking semantic drift diagnostics. Legitimate Mathlib
+typeclasses and imported predicates remain allowed; the guard targets fresh
+theorem parameters of shape `... -> Prop` that stand in for core mathematical
+content, unless the original theorem explicitly asks about abstract
+predicates.
+
 ## Soft Checks
 
 ### Round-Trip Backtranslation

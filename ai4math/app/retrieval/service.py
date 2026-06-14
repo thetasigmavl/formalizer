@@ -180,7 +180,11 @@ class RetrievalService:
         candidates, semantic_warnings = self._retrieve_with_plan(plan)
         warnings.extend(semantic_warnings)
         reranked = self._dedupe_and_rerank(candidates, plan, top_k=top_k)
-        return RetrievalResult(candidates=reranked, warnings=warnings)
+        return RetrievalResult(
+            candidates=reranked,
+            warnings=warnings,
+            metadata=_semantic_plan_metadata(plan),
+        )
 
     def _external_top_k(self) -> int:
         hard_limit = min(
@@ -325,3 +329,26 @@ def _domain_from_intent(normalized_intent: Mapping[str, Any] | None) -> str | No
         return None
     domain = normalized_intent.get("domain")
     return str(domain) if domain is not None else None
+
+
+def _semantic_plan_metadata(plan: SemanticRetrievalPlan) -> dict[str, Any]:
+    return {
+        "semantic_retrieval_plan": {
+            "theorem_id": plan.semantic_ir.theorem_id,
+            "domain_tags": list(plan.semantic_ir.domain_tags),
+            "theorem_family": plan.semantic_ir.theorem_family,
+            "query_count": len(plan.queries),
+            "query_types": [query.query_type for query in plan.queries],
+            "query_terms": {
+                query.query_type: list(query.semantic_terms)
+                for query in plan.queries
+            },
+            "context": {
+                "imports": list(plan.context.imports),
+                "namespaces": list(plan.context.namespaces),
+                "api_names": list(plan.context.api_names),
+                "expression_hints": list(plan.context.expression_hints),
+                "conclusion_kind": plan.context.conclusion_kind,
+            },
+        }
+    }

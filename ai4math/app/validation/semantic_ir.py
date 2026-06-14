@@ -39,6 +39,77 @@ KNOWN_DOMAIN_TAGS = {
     "topology",
 }
 
+DOMAIN_TAG_ALIASES: dict[str, tuple[str, ...]] = {
+    "abstract_algebra": ("abstract_algebra",),
+    "algebra": ("abstract_algebra",),
+    "algebraic_structures": ("abstract_algebra",),
+    "analysis": ("analysis",),
+    "combinatorics": ("combinatorics",),
+    "combinatorial": ("combinatorics",),
+    "graph": ("graph_theory",),
+    "graphs": ("graph_theory",),
+    "graph_theory": ("graph_theory",),
+    "group": ("group_theory",),
+    "groups": ("group_theory",),
+    "group_theory": ("group_theory",),
+    "lattice": ("lattice_theory",),
+    "lattices": ("lattice_theory",),
+    "lattice_theory": ("lattice_theory",),
+    "linear_algebra": ("linear_algebra",),
+    "logic": ("logic",),
+    "measure": ("measure_theory",),
+    "measure_theory": ("measure_theory",),
+    "number": ("number_theory",),
+    "number_theory": ("number_theory",),
+    "order": ("order_theory",),
+    "orders": ("order_theory",),
+    "order_theory": ("order_theory",),
+    "probability": ("probability",),
+    "probability_theory": ("probability",),
+    "random_walk": ("random_walk", "probability"),
+    "random_walks": ("random_walk", "probability"),
+    "simple_random_walk": ("random_walk", "probability"),
+    "simple_random_walks": ("random_walk", "probability"),
+    "simple_symmetric_random_walk": ("random_walk", "probability"),
+    "simple_symmetric_random_walks": ("random_walk", "probability"),
+    "random_walk_on_lattice": ("random_walk", "lattice_theory", "probability"),
+    "random_walk_on_lattices": ("random_walk", "lattice_theory", "probability"),
+    "random_walks_on_lattice": ("random_walk", "lattice_theory", "probability"),
+    "random_walks_on_lattices": ("random_walk", "lattice_theory", "probability"),
+    "random_walk_on_integer_lattice": (
+        "random_walk",
+        "lattice_theory",
+        "probability",
+    ),
+    "random_walk_on_integer_lattices": (
+        "random_walk",
+        "lattice_theory",
+        "probability",
+    ),
+    "random_walks_on_integer_lattice": (
+        "random_walk",
+        "lattice_theory",
+        "probability",
+    ),
+    "random_walks_on_integer_lattices": (
+        "random_walk",
+        "lattice_theory",
+        "probability",
+    ),
+    "real_analysis": ("real_analysis",),
+    "ring": ("ring_theory",),
+    "rings": ("ring_theory",),
+    "ring_theory": ("ring_theory",),
+    "set": ("set_theory",),
+    "sets": ("set_theory",),
+    "set_theory": ("set_theory",),
+    "topological_space": ("topology",),
+    "topological_spaces": ("topology",),
+    "topology": ("topology",),
+}
+
+DOMAIN_TAG_SPLIT_PATTERN = re.compile(r"\s*(?:/|,|;|&|\band\b)\s*", re.IGNORECASE)
+
 ASSUMPTION_KIND_DIAGNOSTICS = {
     "positivity": "missing_positivity_assumption",
     "positive": "missing_positivity_assumption",
@@ -78,6 +149,18 @@ class IRDiagnostic:
 
     def to_dict(self) -> JsonDict:
         return _drop_empty(asdict(self))
+
+
+@dataclass(frozen=True)
+class DomainTagNormalizationResult:
+    domain_tags: list[str]
+    diagnostics: list[IRDiagnostic] = field(default_factory=list)
+
+    def to_dict(self) -> JsonDict:
+        return {
+            "domain_tags": list(self.domain_tags),
+            "diagnostics": [diagnostic.to_dict() for diagnostic in self.diagnostics],
+        }
 
 
 @dataclass(frozen=True)
@@ -335,7 +418,7 @@ class SemanticIR:
             theorem_id=_require_str(data, "theorem_id", path=path),
             source_text=_require_str(data, "source_text", path=path),
             canonical_statement=_require_str(data, "canonical_statement", path=path),
-            domain_tags=_require_str_list(data, "domain_tags", path=path),
+            domain_tags=_require_domain_tags(data, path=path),
             variables=[
                 IRVariable.from_dict(item, path=f"{path}.variables[{index}]")
                 for index, item in enumerate(_require_list(data, "variables", path=path))
@@ -649,7 +732,7 @@ def validate_ir_semantics(
             diagnostics.append(
                 IRDiagnostic(
                     category="unknown_domain_tag",
-                    severity="fail",
+                    severity="warning",
                     message="Semantic IR uses an unknown domain tag.",
                     path=f"{path}.domain_tags",
                     evidence={"domain_tag": tag},
@@ -974,6 +1057,80 @@ def _require_mapping_field(data: Mapping[str, Any], field_name: str, *, path: st
     if not isinstance(value, Mapping):
         raise SemanticIRValidationError(f"{path}.{field_name} must be a JSON object")
     return value
+
+
+def _require_domain_tags(data: Mapping[str, Any], *, path: str) -> list[str]:
+    value = data.get("domain_tags")
+    if isinstance(value, str):
+        raw_tags = [value]
+    elif isinstance(value, list):
+        if any(not isinstance(item, str) or not item.strip() for item in value):
+            raise SemanticIRValidationError(
+                f"{path}.domain_tags must be a list of non-empty strings"
+            )
+        raw_tags = list(value)
+    else:
+        raise SemanticIRValidationError(f"{path}.domain_tags must be a list")
+    return normalize_domain_tags(raw_tags, path=f"{path}.domain_tags").domain_tags
+
+
+def normalize_domain_tags(
+    raw_tags: Sequence[str],
+    *,
+    path: str = "domain_tags",
+) -> DomainTagNormalizationResult:
+    """Normalize natural-language or canonical domain tags.
+
+    Unknown residual fragments are retained as sanitized snake_case tags and
+    reported as warnings so a mostly valid Semantic IR remains usable.
+    """
+
+    domain_tags: list[str] = []
+    diagnostics: list[IRDiagnostic] = []
+    for index, raw_tag in enumerate(raw_tags):
+        if not isinstance(raw_tag, str) or not raw_tag.strip():
+            raise SemanticIRValidationError(f"{path}[{index}] must be a non-empty string")
+        for fragment in _split_domain_tag(raw_tag):
+            slug = _domain_slug(fragment)
+            if not slug:
+                continue
+            mapped_tags = DOMAIN_TAG_ALIASES.get(slug)
+            if mapped_tags is None and slug in KNOWN_DOMAIN_TAGS:
+                mapped_tags = (slug,)
+            if mapped_tags is None:
+                mapped_tags = (slug,)
+                diagnostics.append(
+                    IRDiagnostic(
+                        category="unknown_domain_tag",
+                        severity="warning",
+                        message="Semantic IR uses an unknown residual domain tag.",
+                        path=path,
+                        evidence={"domain_tag": slug, "raw_domain_tag": raw_tag},
+                    )
+                )
+            for mapped_tag in mapped_tags:
+                if mapped_tag not in domain_tags:
+                    domain_tags.append(mapped_tag)
+    return DomainTagNormalizationResult(
+        domain_tags=domain_tags,
+        diagnostics=_dedupe_diagnostics(diagnostics),
+    )
+
+
+def _split_domain_tag(raw_tag: str) -> list[str]:
+    return [
+        fragment.strip()
+        for fragment in DOMAIN_TAG_SPLIT_PATTERN.split(raw_tag)
+        if fragment.strip()
+    ]
+
+
+def _domain_slug(value: str) -> str:
+    text = value.strip().lower()
+    text = text.replace("ℤ", "z").replace("z^d", "z d")
+    text = re.sub(r"[^a-z0-9]+", "_", text)
+    text = re.sub(r"_+", "_", text).strip("_")
+    return text
 
 
 def _require_list(data: Mapping[str, Any], field_name: str, *, path: str) -> list[Any]:

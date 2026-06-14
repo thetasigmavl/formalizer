@@ -90,9 +90,13 @@ class RetrievalWarning:
 class RetrievalResult:
     candidates: list[RetrievedCandidate]
     warnings: list[RetrievalWarning] = field(default_factory=list)
+    metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> JsonDict:
-        return {
+        data = {
             "candidates": [candidate.to_dict() for candidate in self.candidates],
             "warnings": [warning.to_dict() for warning in self.warnings],
         }
+        if self.metadata:
+            data["metadata"] = dict(self.metadata)
+        return data

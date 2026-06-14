@@ -66,6 +66,22 @@ theorem int_eq_self (n : Int) : n = n := by
   sorry
 """
 
+BAD_RANDOM_WALK_FAKE_PREDICATE_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem simple_symmetric_random_walk_recurrent_iff_dimension_one_or_two
+    (d : Nat)
+    (Ω : Type*)
+    (X : Nat -> Ω -> (Fin d -> Int))
+    (IsSimpleSymmetricRandomWalkOnIntLattice : Nat -> (Nat -> Ω -> (Fin d -> Int)) -> Prop)
+    (IsRecurrent : (Nat -> Ω -> (Fin d -> Int)) -> Prop)
+    (hX : IsSimpleSymmetricRandomWalkOnIntLattice d X) :
+    IsRecurrent X ↔ d = 1 ∨ d = 2 := by
+  sorry
+"""
+
 
 def passing_lean_result(lean_code: str = ODD_SUM_LEAN) -> dict[str, object]:
     return {
@@ -1042,6 +1058,92 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
 
         self.assertEqual(result.verdict, "REJECTED")
         self.assertEqual(result.report["primary_rejection_reason"]["category"], "wrong_domain")
+
+    def test_fake_random_walk_predicate_formalization_is_rejected(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "A simple symmetric random walk on Z^d is recurrent "
+                        "if and only if d is 1 or 2."
+                    ),
+                    "variables": ["d", "X"],
+                    "assumptions": ["X is a simple symmetric random walk on Z^d"],
+                    "claim": "X is recurrent iff d = 1 or d = 2",
+                    "ambiguities": [],
+                    "confidence": 0.86,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.95,
+                    "issues": [],
+                    "reasoning": "The surface statement mentions random walk recurrence.",
+                    "confidence": 0.9,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="bad-random-walk-fake-predicate",
+                original_problem=(
+                    "A simple symmetric random walk on the integer lattice Z^d "
+                    "is recurrent if and only if d is 1 or 2."
+                ),
+                canonical_english=(
+                    "A simple symmetric random walk on the integer lattice Z^d "
+                    "is recurrent if and only if d is 1 or 2."
+                ),
+                normalized_intent={
+                    "domain": "probability",
+                    "variables": [
+                        {"name": "d", "type": "Nat", "role": "lattice_dimension"},
+                        {
+                            "name": "X",
+                            "type": "Nat -> Ω -> (Fin d -> Int)",
+                            "role": "random_walk",
+                        },
+                    ],
+                    "assumptions": [
+                        "There is a probability space.",
+                        "X has the simple symmetric random-walk transition law on Z^d.",
+                    ],
+                    "claim": "X is recurrent iff d = 1 or d = 2",
+                    "formal_choices": [
+                        "Use probability/measure context.",
+                        "Preserve random-walk law and recurrence notion.",
+                    ],
+                    "ambiguities": [
+                        "Mathlib representation of recurrence may require human mapping."
+                    ],
+                    "semantic_ir": {
+                        "domain_tags": ["probability", "random_walk", "lattice_theory"],
+                        "theorem_family": "polya_random_walk_recurrence",
+                        "conclusion": {
+                            "kind": "dimension_split_recurrence_transience",
+                            "statement": "recurrent iff d = 1 or d = 2",
+                        },
+                    },
+                },
+                lean_code=BAD_RANDOM_WALK_FAKE_PREDICATE_LEAN,
+                lean_check_result=passing_lean_result(BAD_RANDOM_WALK_FAKE_PREDICATE_LEAN),
+            )
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        categories = _issue_categories(result.report)
+        self.assertIn("fake_uninterpreted_predicate", categories)
+        self.assertIn("erased_core_mathematical_content", categories)
+        self.assertIn("schematic_hard_domain_formalization", categories)
+        diagnostic_categories = {
+            issue["category"]
+            for issue in result.report["semantic_diagnostics"]["diagnostic_issues"]
+        }
+        self.assertIn("fake_uninterpreted_predicate", diagnostic_categories)
+        self.assertEqual(
+            result.report["primary_rejection_reason"]["category"],
+            "fake_uninterpreted_predicate",
+        )
 
     def test_real_rat_statements_formalized_as_nat_still_reject(self) -> None:
         for domain_type, canonical in (

@@ -196,7 +196,7 @@ class LLMClientTests(unittest.TestCase):
         prompt = load_prompt("formalizer")
         normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v7")
+        self.assertEqual(prompt.version, "v8")
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
         self.assertIn("Prefer `Nat`", prompt.text)
@@ -220,6 +220,12 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("topology", prompt.text)
         self.assertIn("random walk", prompt.text)
         self.assertIn("The theorem body must be by sorry", prompt.text)
+        self.assertIn("uninterpreted predicate parameters", prompt.text)
+        self.assertIn("IsSimpleSymmetricRandomWalk", prompt.text)
+        self.assertIn("IsRecurrent", prompt.text)
+        self.assertIn("HasGraphProperty", prompt.text)
+        self.assertIn("low-confidence candidate", prompt.text)
+        self.assertIn("missing formalization context", prompt.text)
         self.assertIn('"lean_code"', prompt.text)
         self.assertNotIn("theorem sum_first_n_odd_numbers (n : Nat)", prompt.text)
 

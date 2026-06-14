@@ -21,6 +21,34 @@ JsonDict = dict[str, Any]
 SCORE_VERSION = "aria_scorer_v0"
 DOMAIN_TYPES = ("Nat", "Int", "Real", "Rat")
 TYPECLASSES = ("CommGroup", "Group", "Monoid", "Semigroup")
+FAKE_ABSTRACTION_HARD_DOMAINS = {
+    "graph_theory",
+    "lattice_theory",
+    "linear_algebra",
+    "measure_theory",
+    "order_theory",
+    "probability",
+    "random_walk",
+    "topology",
+}
+FAKE_PREDICATE_NAME_KEYWORDS = {
+    "compact",
+    "connected",
+    "graph",
+    "integrable",
+    "markov",
+    "measurable",
+    "measure",
+    "nullity",
+    "probability",
+    "random",
+    "randomwalk",
+    "rank",
+    "recurrent",
+    "recurrence",
+    "transient",
+    "walk",
+}
 
 
 @dataclass(frozen=True)
@@ -57,6 +85,7 @@ def run_semantic_diagnostics(
     issues.extend(_assumption_issues(features, lean_code, existing_categories, notes))
     issues.extend(_indexing_issues(features, lean_code, context))
     issues.extend(_surface_conclusion_issues(features, lean_code))
+    issues.extend(_fake_abstraction_issues(normalized_intent, features, lean_code))
     issues.extend(_ambiguity_issues(normalized_intent, grounded_context_summary, notes))
 
     issues = _dedupe_issues(issues)
@@ -369,6 +398,214 @@ def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> l
             )
         )
     return issues
+
+
+def _fake_abstraction_issues(
+    normalized_intent: Mapping[str, Any],
+    features: Mapping[str, Any],
+    lean_code: str,
+) -> list[SemanticIssue]:
+    if not _hard_domain_fake_abstraction_applies(normalized_intent, features):
+        return []
+    if _intent_explicitly_allows_abstract_predicates(normalized_intent):
+        return []
+
+    statement = _lean_statement_surface(lean_code)
+    suspicious: list[JsonDict] = []
+    expected_concepts = _expected_hard_concepts(normalized_intent, features)
+    for binder in extract_theorem_binders(lean_code):
+        type_expr = binder.type_expr or ""
+        if binder.bracket != "()" or not binder.names:
+            continue
+        if not _binder_type_is_predicate_parameter(type_expr):
+            continue
+        for name in binder.names:
+            if not _is_suspicious_predicate_parameter(
+                name=name,
+                type_expr=type_expr,
+                statement=statement,
+                expected_concepts=expected_concepts,
+            ):
+                continue
+            suspicious.append(
+                {
+                    "name": name,
+                    "type": type_expr,
+                    "binder": binder.raw,
+                    "used_in_statement": _name_occurs_in_statement(name, statement),
+                }
+            )
+
+    if not suspicious:
+        return []
+
+    evidence = {
+        "predicate_parameters": suspicious,
+        "domain_tags": _semantic_domain_tags(normalized_intent),
+        "expected_concepts": sorted(expected_concepts)[:16],
+    }
+    return [
+        SemanticIssue(
+            category="fake_uninterpreted_predicate",
+            severity="fail",
+            source="diagnostics",
+            message=(
+                "Lean candidate introduces arbitrary predicate parameters for "
+                "core hard-domain concepts."
+            ),
+            evidence=evidence,
+        ),
+        SemanticIssue(
+            category="erased_core_mathematical_content",
+            severity="fail",
+            source="diagnostics",
+            message=(
+                "Core theorem content appears erased behind uninterpreted "
+                "predicate parameters."
+            ),
+            evidence=evidence,
+        ),
+        SemanticIssue(
+            category="schematic_hard_domain_formalization",
+            severity="fail",
+            source="diagnostics",
+            message=(
+                "Hard-domain statement is schematic rather than grounded in "
+                "Mathlib structures or retrieved context."
+            ),
+            evidence=evidence,
+        ),
+    ]
+
+
+def _hard_domain_fake_abstraction_applies(
+    normalized_intent: Mapping[str, Any],
+    features: Mapping[str, Any],
+) -> bool:
+    domain_tags = set(_semantic_domain_tags(normalized_intent))
+    if domain_tags & FAKE_ABSTRACTION_HARD_DOMAINS:
+        return True
+    text = str(features.get("normalized_text") or "").lower()
+    return any(
+        marker in text
+        for marker in (
+            "compact",
+            "connected",
+            "graph",
+            "integrable",
+            "linear algebra",
+            "markov",
+            "measurable",
+            "measure",
+            "probability",
+            "random walk",
+            "rank-nullity",
+            "rank nullity",
+            "recurrent",
+            "topological",
+        )
+    )
+
+
+def _semantic_domain_tags(normalized_intent: Mapping[str, Any]) -> list[str]:
+    tags: list[str] = []
+    domain = normalized_intent.get("domain")
+    if isinstance(domain, str) and domain:
+        tags.append(domain)
+    semantic_ir = normalized_intent.get("semantic_ir") or normalized_intent.get("expected_ir")
+    if isinstance(semantic_ir, Mapping):
+        raw_tags = semantic_ir.get("domain_tags")
+        if isinstance(raw_tags, list):
+            tags.extend(str(item) for item in raw_tags if str(item).strip())
+    return _ordered_unique(tags)
+
+
+def _intent_explicitly_allows_abstract_predicates(
+    normalized_intent: Mapping[str, Any],
+) -> bool:
+    text = _normalized_text(normalized_intent).lower()
+    semantic_ir = normalized_intent.get("semantic_ir") or normalized_intent.get("expected_ir")
+    if isinstance(semantic_ir, Mapping):
+        text = f"{text} {semantic_ir}".lower()
+    return bool(
+        re.search(r"\b(?:abstract|arbitrary|uninterpreted)\s+predicate\b", text)
+        or re.search(r"\bpredicate\s+parameter\b", text)
+        or re.search(r"\bfor\s+(?:every|any|all)\s+predicate\b", text)
+        or re.search(r"\b[pq]\s*:\s*[^,\n;]+(?:->|→)\s*prop\b", text)
+    )
+
+
+def _binder_type_is_predicate_parameter(type_expr: str) -> bool:
+    return bool(re.search(r"(?:->|→)\s*Prop\b\s*$", type_expr.strip()))
+
+
+def _is_suspicious_predicate_parameter(
+    *,
+    name: str,
+    type_expr: str,
+    statement: str,
+    expected_concepts: set[str],
+) -> bool:
+    words = set(_identifier_words(name))
+    lowered = name.lower()
+    contains_core_keyword = bool(words & FAKE_PREDICATE_NAME_KEYWORDS) or any(
+        keyword in lowered for keyword in FAKE_PREDICATE_NAME_KEYWORDS
+    )
+    starts_like_predicate = bool(re.match(r"^(?:Is|Has)[A-Z_]", name))
+    if contains_core_keyword and _name_occurs_in_statement(name, statement):
+        return True
+    if starts_like_predicate and contains_core_keyword:
+        return True
+    if starts_like_predicate and expected_concepts and _name_occurs_in_statement(name, statement):
+        return True
+    type_words = set(_identifier_words(type_expr))
+    return bool(
+        contains_core_keyword
+        or (
+            starts_like_predicate
+            and bool(type_words & (expected_concepts | FAKE_PREDICATE_NAME_KEYWORDS))
+        )
+    )
+
+
+def _expected_hard_concepts(
+    normalized_intent: Mapping[str, Any],
+    features: Mapping[str, Any],
+) -> set[str]:
+    text_parts = [
+        str(features.get("normalized_text") or ""),
+        " ".join(_semantic_domain_tags(normalized_intent)),
+    ]
+    semantic_ir = normalized_intent.get("semantic_ir") or normalized_intent.get("expected_ir")
+    if isinstance(semantic_ir, Mapping):
+        for key in ("theorem_id", "canonical_statement", "theorem_family"):
+            value = semantic_ir.get(key)
+            if isinstance(value, str):
+                text_parts.append(value)
+        for key in ("variables", "assumptions", "ambiguity_notes", "target_lean_shape_hints"):
+            value = semantic_ir.get(key)
+            if isinstance(value, list):
+                text_parts.extend(str(item) for item in value)
+        conclusion = semantic_ir.get("conclusion")
+        if isinstance(conclusion, Mapping):
+            text_parts.extend(str(item) for item in conclusion.values())
+        hints = semantic_ir.get("mathlib_hints")
+        if isinstance(hints, Mapping):
+            text_parts.extend(str(item) for item in hints.values())
+    return set(_identifier_words(" ".join(text_parts)))
+
+
+def _identifier_words(text: str) -> list[str]:
+    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", str(text))
+    return [
+        token.lower()
+        for token in re.findall(r"[A-Za-z][A-Za-z0-9]*", spaced.replace("_", " "))
+        if len(token) > 2
+    ]
+
+
+def _name_occurs_in_statement(name: str, statement: str) -> bool:
+    return bool(re.search(rf"\b{re.escape(name)}\b", statement))
 
 
 def _ambiguity_issues(

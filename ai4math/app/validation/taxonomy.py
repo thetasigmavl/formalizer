@@ -22,6 +22,8 @@ DRIFT_CATEGORIES = {
 }
 
 ISSUE_CATEGORIES = DRIFT_CATEGORIES | {
+    "erased_core_mathematical_content",
+    "fake_uninterpreted_predicate",
     "lean_typecheck",
     "statement_shape",
     "auto_implicit",
@@ -32,6 +34,7 @@ ISSUE_CATEGORIES = DRIFT_CATEGORIES | {
     "import_strategy",
     "style_issue",
     "provider_validation_error",
+    "schematic_hard_domain_formalization",
 }
 
 SEVERITIES = {"fail", "warning", "info"}

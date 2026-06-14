@@ -141,6 +141,44 @@
   Documentation was updated in `docs/semantic-ir.md` and
   `benchmarks/README.md`. No live provider call, live Lean run, frontend work,
   performance optimization, proof generation, commit, or push was performed.
+- P8A hard-domain Semantic IR normalization and fake predicate guard is
+  implemented. `app/validation/semantic_ir.py` now normalizes natural domain
+  phrases before validation, including `probability theory / random walks on
+  lattices` -> `probability`, `random_walk`, and `lattice_theory`; it supports
+  `/`, `,`, `;`, `and`, and `&` delimiters. Unknown residual domain tags are
+  retained as sanitized warnings instead of nulling a structurally valid
+  `semantic_ir`; genuinely malformed structure is still dropped with sanitized
+  warnings. `app/retrieval/semantic_ir.py` adds stronger probability/random
+  walk/lattice query signals such as simple symmetric random walk, recurrence,
+  transience, integer lattice, `Z^d`, dimension, `ProbabilityTheory`,
+  `MeasureTheory`, `Measure`, `Kernel`, `Markov`, `ENNReal`, `Fin`, `Int`, and
+  `Pi`; `RetrievalResult` can now carry compact
+  `metadata.semantic_retrieval_plan` so an empty trusted-candidate result still
+  records non-empty planning metadata. The formalizer prompt was bumped to v8
+  and explicitly forbids fresh `Is...`/`Has... : ... -> Prop` predicate
+  parameters such as `IsSimpleSymmetricRandomWalk...` or `IsRecurrent` unless
+  the original theorem is about abstract predicates. Deterministic diagnostics
+  now reject hard-domain candidates that erase core content behind arbitrary
+  predicate parameters, reporting `fake_uninterpreted_predicate`,
+  `erased_core_mathematical_content`, and
+  `schematic_hard_domain_formalization`. The P7F audit now checks richer
+  Polya/random-walk retrieval signals. Documentation was updated in
+  `docs/semantic-ir.md` and `docs/validation.md`. Offline verification with
+  `.venv/bin/python3` passed: `-m unittest tests.test_semantic_ir`;
+  `-m unittest tests.test_semantic_ir_retrieval`;
+  `-m unittest tests.test_hard_theorem_audit`; `-m unittest
+  tests.test_semantic_validation tests.test_semantic_diagnostics`;
+  `-m unittest tests.test_llm_client`; `-m unittest tests.test_formalize_api
+  tests.test_repair_rerank`; `-m benchmarks.runner --dataset
+  benchmarks/datasets/hard_theorem_formalization.jsonl --validate-ir-only
+  --output /tmp/hard_theorem_ir_validation.json`; `-m benchmarks.runner
+  --dataset benchmarks/datasets/hard_theorem_formalization.jsonl
+  --audit-semantic-ir --output /tmp/hard_theorem_audit.json`; and `-m
+  unittest discover -s tests` passed 491 tests. The IR validation and audit
+  reports both covered 26 rows with 0 failures and 34 ambiguity warnings.
+  `git diff --check` passed. No live provider call, live Lean run, frontend
+  work, performance optimization, proof generation, commit, or push was
+  performed. Safe to commit after review: yes.
 - Production server-side LLM provider configuration hardening: backend OpenAI
   provider config supports optional OpenAI-compatible `base_url`, organization,
   and project settings without requiring end-user keys.

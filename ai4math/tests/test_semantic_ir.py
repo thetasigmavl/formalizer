@@ -233,6 +233,76 @@ class SemanticIRTests(unittest.TestCase):
         diagnostics = validate_ir_semantics(ir)
 
         self.assertIn("unknown_domain_tag", _diagnostic_categories(diagnostics))
+        self.assertEqual(
+            _diagnostic_severity(diagnostics, "unknown_domain_tag"),
+            "warning",
+        )
+
+    def test_domain_tag_normalization_accepts_observed_random_walk_phrase(self) -> None:
+        response = NormalizerResponse.from_dict(
+            {
+                "domain": "probability",
+                "variables": [{"name": "d", "type": "Nat", "role": "dimension"}],
+                "assumptions": [],
+                "claim": "simple symmetric random walk on Z^d is recurrent iff d = 1 or d = 2",
+                "formal_choices": [],
+                "ambiguities": [],
+                "confidence": 0.62,
+                "semantic_ir": _base_ir_dict(
+                    domain_tags=["probability theory / random walks on lattices"],
+                    theorem_family="polya_random_walk_recurrence",
+                    conclusion={
+                        "kind": "dimension_split_recurrence",
+                        "statement": "The walk is recurrent iff d = 1 or d = 2.",
+                        "strength": "equivalence",
+                        "variables": ["d"],
+                    },
+                    validation_expectations={
+                        "expected_conclusion_kinds": ["dimension_split_recurrence"]
+                    },
+                ),
+            }
+        )
+
+        self.assertIsNotNone(response.semantic_ir)
+        tags = set((response.semantic_ir or {}).get("domain_tags", []))
+        self.assertTrue({"probability", "random_walk", "lattice_theory"}.issubset(tags))
+        self.assertFalse(
+            any("unknown_domain_tag" in warning for warning in response.semantic_ir_warnings)
+        )
+
+    def test_domain_tag_normalization_supports_delimiters(self) -> None:
+        ir = SemanticIR.from_dict(
+            _base_ir_dict(domain_tags=["topological spaces, linear algebra and graph theory"])
+        )
+
+        self.assertEqual(
+            ir.domain_tags,
+            ["topology", "linear_algebra", "graph_theory"],
+        )
+
+    def test_unknown_residual_domain_warns_but_ir_is_retained(self) -> None:
+        response = NormalizerResponse.from_dict(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "n = n",
+                "formal_choices": [],
+                "ambiguities": [],
+                "confidence": 0.7,
+                "semantic_ir": _base_ir_dict(domain_tags=["number theory / mystery mathematics"]),
+            }
+        )
+
+        self.assertIsNotNone(response.semantic_ir)
+        tags = (response.semantic_ir or {}).get("domain_tags", [])
+        self.assertIn("number_theory", tags)
+        self.assertIn("mystery_mathematics", tags)
+        self.assertTrue(
+            any("unknown_domain_tag" in warning for warning in response.semantic_ir_warnings),
+            response.semantic_ir_warnings,
+        )
 
     def test_polya_random_walk_metadata_is_represented(self) -> None:
         rows = load_hard_theorem_benchmark_jsonl(HARD_DATASET)
@@ -344,6 +414,13 @@ def _categories(result) -> list[str]:
 
 def _diagnostic_categories(diagnostics) -> list[str]:
     return [diagnostic.category for diagnostic in diagnostics]
+
+
+def _diagnostic_severity(diagnostics, category: str) -> str | None:
+    for diagnostic in diagnostics:
+        if diagnostic.category == category:
+            return diagnostic.severity
+    return None
 
 
 if __name__ == "__main__":

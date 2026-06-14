@@ -449,11 +449,14 @@ def _actual_semantic_label(report: Mapping[str, Any], verdict: str) -> str:
         return "ambiguous_or_underspecified"
     if categories.intersection(
         {
+            "erased_core_mathematical_content",
             "extra_assumption",
+            "fake_uninterpreted_predicate",
             "missing_assumption",
             "wrong_domain",
             "wrong_quantifier",
             "off_by_one",
+            "schematic_hard_domain_formalization",
             "stronger_statement",
             "weaker_statement",
             "wrong_object_model",

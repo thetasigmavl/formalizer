@@ -243,6 +243,7 @@ class HardTheoremAuditTests(unittest.TestCase):
         self.assertTrue(signals["retrieval_dimension_signal"]["passed"])
         self.assertTrue(signals["retrieval_recurrence_transience_signal"]["passed"])
         self.assertTrue(signals["retrieval_probability_signal"]["passed"])
+        self.assertTrue(signals["retrieval_markov_signal"]["passed"])
 
     def test_formalizer_prompt_input_audit_includes_semantic_ir(self) -> None:
         row = _row(self.rows, "topology_connected_image_continuous")

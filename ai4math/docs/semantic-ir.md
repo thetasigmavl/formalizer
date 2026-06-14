@@ -48,6 +48,27 @@ combinatorics, graph theory, real analysis, topology, probability, random
 walks, measure theory, linear algebra, abstract algebra, group/ring theory,
 order theory, lattice theory, set theory, logic, and analysis.
 
+## Domain Tag Normalization
+
+P8A adds a normalization layer before Semantic IR validation rejects domain
+tags. The normalizer accepts canonical tags such as `probability` and
+`random_walk`, plus common natural phrases and delimited phrases such as:
+
+- `probability theory` -> `probability`
+- `probability theory / random walks on lattices` ->
+  `probability`, `random_walk`, `lattice_theory`
+- `measure theory` -> `measure_theory`
+- `topological spaces` -> `topology`
+- `graph theory`, `linear algebra`, `abstract algebra`, `order theory`,
+  `number theory`, `real analysis`, and `combinatorics`
+
+The accepted delimiters are `/`, `,`, `;`, `and`, and `&`. Unknown residual
+fragments are kept as sanitized snake_case tags and reported as
+`unknown_domain_tag` warnings. They no longer null the entire IR when the
+remaining structure is valid. The IR is still dropped for genuinely malformed
+structure, such as a missing `conclusion` object or non-list fields that
+cannot be interpreted safely.
+
 ## Diagnostics
 
 `compare_semantic_ir(...)` produces internal/test-facing diagnostics for
@@ -81,6 +102,8 @@ IR is normalized back to stable JSON before it is stored. Missing IR is
 accepted. Malformed or semantically incomplete IR does not fail an otherwise
 valid normalizer response; the field is ignored for Semantic-IR-aware stages
 and a sanitized `semantic_ir_warnings` entry is retained for debugging.
+Unknown natural-language domain fragments are nonfatal warnings; malformed
+object structure remains fatal for that optional IR payload.
 
 The formalizer prompt treats `normalized_intent.semantic_ir` as the primary
 statement contract when present. It should use the IR's objects, domains,
@@ -159,7 +182,8 @@ The audit checks deterministic hard-theorem drift risks:
 - missing random-walk state-space/lattice, dimension, probability/measure, and
   Polya recurrence/transience split signals
 - semantic retrieval plans that are empty, unbounded, or missing hard-domain
-  signals
+  signals, including random-walk/probability/dimension/recurrence terms for
+  Polya-style cases
 - formalizer request payloads that would drop `normalized_intent.semantic_ir`,
   legacy normalized-intent fields, retrieval context, ambiguity notes,
   Mathlib hints, or Lean shape hints
@@ -209,6 +233,15 @@ trusted DB retrieval and optional external Loogle retrieval remain the only
 retrieval mechanisms. External retrieval is still disabled unless
 `enable_external_retrieval=True`; tests use fake clients and do not call the
 network.
+
+For probability/random-walk/lattice IR, the plan includes bounded signals for
+random walk, simple symmetric random walk, recurrence/recurrent,
+transience/transient, integer lattice, `Z^d`, dimension, probability, measure,
+and Mathlib-facing terms such as `ProbabilityTheory`, `MeasureTheory`,
+`Measure`, `Kernel`, `Markov`, `ENNReal`, `Fin`, `Int`, and `Pi`. The plan is
+created even when the trusted database returns no candidates; in that case the
+retrieval result can have an empty `candidates` list with compact
+`metadata.semantic_retrieval_plan` explaining the attempted subqueries.
 
 Candidates from multiple subqueries are deduplicated by
 `source + name + lean_type + import_module`, then reranked deterministically.

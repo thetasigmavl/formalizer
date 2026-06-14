@@ -775,10 +775,38 @@ def _audit_retrieval_plan(
             ["polya", "dimension_split_recurrence_transience"],
         )
         for signal_name, category, terms in (
-            ("retrieval_random_walk_signal", "missing_retrieval_random_walk_signal", ["random walk", "random_walk"]),
-            ("retrieval_state_space_signal", "missing_retrieval_state_space_signal", ["lattice", "state space", "fin d", "fin 3"]),
-            ("retrieval_dimension_signal", "missing_retrieval_dimension_signal", ["dimension", "lattice_dimension", "fin d", "fin 3"]),
-            ("retrieval_probability_signal", "missing_retrieval_probability_signal", ["probability", "measuretheory", "measure"]),
+            (
+                "retrieval_random_walk_signal",
+                "missing_retrieval_random_walk_signal",
+                ["random walk", "simple symmetric random walk", "random_walk"],
+            ),
+            (
+                "retrieval_state_space_signal",
+                "missing_retrieval_state_space_signal",
+                ["lattice", "integer lattice", "z^d", "state space", "fin d", "fin 3"],
+            ),
+            (
+                "retrieval_dimension_signal",
+                "missing_retrieval_dimension_signal",
+                ["dimension", "lattice_dimension", "fin d", "fin 3"],
+            ),
+            (
+                "retrieval_probability_signal",
+                "missing_retrieval_probability_signal",
+                [
+                    "probability",
+                    "measuretheory",
+                    "probabilitytheory",
+                    "measure",
+                    "kernel",
+                    "ennreal",
+                ],
+            ),
+            (
+                "retrieval_markov_signal",
+                "missing_retrieval_markov_signal",
+                ["markov", "markovchain", "transition law"],
+            ),
         ):
             present = any(term in plan_text for term in terms)
             _require_signal(

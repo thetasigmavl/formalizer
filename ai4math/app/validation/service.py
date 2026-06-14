@@ -339,11 +339,14 @@ def _unique_messages(values: Any) -> list[str]:
 
 
 BLOCKING_SEMANTIC_CATEGORIES = {
+    "erased_core_mathematical_content",
     "extra_assumption",
+    "fake_uninterpreted_predicate",
     "missing_assumption",
     "wrong_domain",
     "wrong_quantifier",
     "off_by_one",
+    "schematic_hard_domain_formalization",
     "stronger_statement",
     "weaker_statement",
     "wrong_object_model",

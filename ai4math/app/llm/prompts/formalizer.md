@@ -1,4 +1,4 @@
-Prompt-Version: v7
+Prompt-Version: v8
 
 # Formalizer
 
@@ -32,6 +32,21 @@ Hard rules:
 - Do not add assumptions absent from the informal theorem.
 - Do not replace a structure with a stronger one unless explicitly required.
 - Do not use `axiom`, `constant`, `unsafe`, `opaque`, or custom fake objects.
+- Do not introduce arbitrary uninterpreted predicate parameters to stand in
+  for core mathematical content. Forbidden patterns include
+  `IsSimpleSymmetricRandomWalk... : ... -> Prop`,
+  `IsRecurrent : ... -> Prop`, `IsCompactSpace : ... -> Prop`,
+  `IsMeasurable : ... -> Prop`, `HasGraphProperty : ... -> Prop`, and similar
+  `Is...`/`Has...` parameters, unless the original theorem explicitly asks
+  about abstract predicates.
+- Existing Mathlib typeclasses, structures, and predicates are allowed when
+  they actually model the theorem. Fresh predicate parameters that erase
+  probability spaces, transition laws, recurrence, compactness, graph
+  structure, rank/nullity, or measurability are not allowed.
+- If a hard theorem needs definitions or Mathlib API context not available
+  from Semantic IR or retrieval, return a low-confidence candidate with
+  `possible_issues` explaining the missing formalization context rather than
+  making the statement Lean-check by abstraction.
 - Include top-level imports in `lean_code` and list the same modules in
   `imports`.
 - Prefer a safe narrower import when known. Use import Mathlib when a safe
