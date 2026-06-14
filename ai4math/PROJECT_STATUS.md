@@ -100,6 +100,27 @@
   semantic reliability calibration remains stable. Documentation was updated
   in `docs/pipeline.md`. No live provider call, live Lean run, frontend work,
   performance optimization, proof generation, commit, or push was performed.
+- P7E semantic IR prompt/schema wiring is implemented. `NormalizerResponse`
+  now accepts optional `semantic_ir` plus sanitized `semantic_ir_warnings`,
+  validates valid IR through `app.validation.semantic_ir`, normalizes it to
+  stable JSON, and remains compatible with older normalizer responses that omit
+  the field. Malformed or semantically incomplete IR does not fail an otherwise
+  valid normalizer response; it is ignored for IR-aware stages with a sanitized
+  warning so retrieval falls back safely. The normalizer prompt was bumped to
+  v4 and now asks for Semantic IR with objects/domains, quantifier order,
+  assumptions, conclusion, ambiguity notes, Mathlib hints, theorem family, and
+  Lean shape hints. The formalizer prompt was bumped to v7 and treats
+  `normalized_intent.semantic_ir` as the primary statement contract while
+  preserving old normalized-intent fallback behavior and existing theorem-only
+  safety rules. The mock provider emits a small valid odd-sum Semantic IR by
+  default. Persisted normalized intent exposes `semantic_ir` compactly while
+  retaining raw normalized intent for compatibility; retrieval, formalization,
+  and P7D repair all receive the same `normalized_intent.semantic_ir`. Tests
+  cover old responses without Semantic IR, valid/invalid IR roundtrips,
+  benchmark expected IR compatibility, prompt contract text, pipeline
+  persistence, semantic retrieval dispatch, formalizer prompt input, and repair
+  prompt input. No live provider call, live Lean run, frontend work,
+  performance optimization, proof generation, commit, or push was performed.
 - Production server-side LLM provider configuration hardening: backend OpenAI
   provider config supports optional OpenAI-compatible `base_url`, organization,
   and project settings without requiring end-user keys.

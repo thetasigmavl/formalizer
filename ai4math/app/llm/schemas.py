@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field, is_dataclass
 from typing import Any, Mapping
 
@@ -77,10 +78,13 @@ class NormalizerResponse:
     formal_choices: list[str]
     ambiguities: list[str]
     confidence: float
+    semantic_ir: Mapping[str, Any] | None = None
+    semantic_ir_warnings: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "NormalizerResponse":
         data = _require_mapping(data, cls.__name__)
+        semantic_ir, semantic_ir_warnings = _optional_semantic_ir(data)
         return cls(
             domain=_require_str(data, "domain"),
             variables=[
@@ -92,10 +96,17 @@ class NormalizerResponse:
             formal_choices=_require_str_list(data, "formal_choices"),
             ambiguities=_require_str_list(data, "ambiguities"),
             confidence=_require_confidence(data, "confidence"),
+            semantic_ir=semantic_ir,
+            semantic_ir_warnings=semantic_ir_warnings,
         )
 
     def to_dict(self) -> JsonDict:
-        return asdict(self)
+        data = asdict(self)
+        if self.semantic_ir is None:
+            data.pop("semantic_ir", None)
+        if not self.semantic_ir_warnings:
+            data.pop("semantic_ir_warnings", None)
+        return data
 
 
 @dataclass(frozen=True)
@@ -367,3 +378,74 @@ def _require_mapping_list(data: Mapping[str, Any], field_name: str) -> list[Mapp
         if not isinstance(item, Mapping):
             raise SchemaValidationError(f"{field_name} must be a list of objects")
     return list(value)
+
+
+def _optional_semantic_ir(data: Mapping[str, Any]) -> tuple[JsonDict | None, list[str]]:
+    if "semantic_ir" not in data or data.get("semantic_ir") is None:
+        return None, _optional_semantic_ir_warnings(data)
+
+    raw_ir = data.get("semantic_ir")
+    warnings = _optional_semantic_ir_warnings(data)
+    if not isinstance(raw_ir, Mapping):
+        return None, [
+            *warnings,
+            "semantic_ir ignored: semantic_ir must be a JSON object",
+        ]
+
+    raw_dict = dict(raw_ir)
+    from app.validation.semantic_ir import (
+        SemanticIR,
+        SemanticIRValidationError,
+        validate_ir_semantics,
+    )
+
+    try:
+        semantic_ir = SemanticIR.from_dict(raw_dict, path="semantic_ir")
+    except SemanticIRValidationError as exc:
+        return None, [
+            *warnings,
+            f"semantic_ir validation warning: {_sanitize_semantic_ir_error(str(exc))}",
+        ]
+    diagnostics = validate_ir_semantics(semantic_ir, path="semantic_ir")
+    for diagnostic in diagnostics:
+        warnings.append(
+            "semantic_ir validation "
+            f"{diagnostic.severity}: "
+            f"{_sanitize_semantic_ir_error(diagnostic.category)}"
+        )
+    if any(diagnostic.severity == "fail" for diagnostic in diagnostics):
+        return None, warnings
+    return semantic_ir.to_dict(), warnings
+
+
+def _optional_semantic_ir_warnings(data: Mapping[str, Any]) -> list[str]:
+    if "semantic_ir_warnings" not in data or data.get("semantic_ir_warnings") is None:
+        return []
+    value = data.get("semantic_ir_warnings")
+    if isinstance(value, str):
+        return [_sanitize_semantic_ir_error(value)]
+    if not isinstance(value, list):
+        return ["semantic_ir_warnings ignored: expected a string list"]
+    warnings: list[str] = []
+    for item in value:
+        if isinstance(item, str):
+            warnings.append(_sanitize_semantic_ir_error(item))
+        else:
+            warnings.append("semantic_ir_warnings item ignored: expected a string")
+    return warnings
+
+
+def _sanitize_semantic_ir_error(message: str) -> str:
+    cleaned = " ".join(str(message).split())
+    regex_replacements = (
+        (r"https?://\S+", "[redacted_url]"),
+        (r"sk-[A-Za-z0-9_-]+", "[redacted_key]"),
+        (
+            r"\b[A-Z0-9_]*(?:API_KEY|BASE_URL|TOKEN|SECRET)[A-Z0-9_]*\b",
+            "[redacted_env]",
+        ),
+        (r"(?i)api[_-]?key\s*=\s*\S+", "[redacted_key_field]"),
+    )
+    for pattern, replacement in regex_replacements:
+        cleaned = re.sub(pattern, replacement, cleaned)
+    return cleaned[:240]

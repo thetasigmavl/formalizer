@@ -69,7 +69,7 @@ sequenceDiagram
     Pipe->>DB: save canonicalization
 
     Pipe->>LLM: normalize mathematical intent
-    LLM-->>Pipe: variables + assumptions + claim + formal choices
+    LLM-->>Pipe: variables + assumptions + claim + Semantic IR
     Pipe->>DB: save normalized_intent
 
     Pipe->>Ret: retrieve related examples and declarations
@@ -245,9 +245,43 @@ Output:
     "The kth odd number is 2*k + 1"
   ],
   "ambiguities": [],
-  "confidence": 0.91
+  "confidence": 0.91,
+  "semantic_ir": {
+    "theorem_id": "number_theory_sum_first_n_odd_numbers",
+    "source_text": "For every natural number n, the sum of the first n odd numbers is n squared.",
+    "canonical_statement": "For every natural number n, the sum of the first n odd numbers is n squared.",
+    "domain_tags": ["number_theory"],
+    "variables": [{"name": "n", "type": "Nat", "role": "count", "domain": "number_theory"}],
+    "quantifiers": [{"kind": "forall", "variables": ["n"], "scope": "natural numbers", "order": 1}],
+    "assumptions": [],
+    "conclusion": {
+      "kind": "finite_sum_identity",
+      "statement": "sum over k in Finset.range n of 2*k + 1 equals n^2",
+      "strength": "exact",
+      "variables": ["n"],
+      "expression_hints": ["(Finset.range n).sum", "2 * k + 1", "n ^ 2"]
+    },
+    "theorem_family": "finite_sum_odd_numbers",
+    "ambiguity_notes": [],
+    "mathlib_hints": {
+      "imports": ["Mathlib"],
+      "namespaces": ["Finset", "Nat"],
+      "api_names": ["Finset.range", "Finset.sum"]
+    },
+    "target_lean_shape_hints": ["Bind n : Nat", "Use parser-stable Finset.sum syntax"],
+    "validation_expectations": {"expected_conclusion_kinds": ["finite_sum_identity"]},
+    "version": "semantic_ir_v1"
+  }
 }
 ```
+
+`semantic_ir` is optional for backward compatibility. When present and valid,
+it is stored in `normalized_intent`, used by semantic-IR-aware retrieval, and
+passed to formalizer and repair prompts as the primary structured statement
+contract. If it is missing or malformed, the pipeline keeps the old
+`domain`/`variables`/`assumptions`/`claim`/`formal_choices` path and records at
+most sanitized internal warnings; the task does not fail solely because
+Semantic IR is absent.
 
 ### 3. Retrieval
 
@@ -287,7 +321,7 @@ Input:
 {
   "original_problem": "前 n 个奇数之和等于 n 的平方。",
   "canonical_english": "For every natural number n, ...",
-  "normalized_intent": {},
+  "normalized_intent": {"semantic_ir": "... optional semantic_ir_v1 object ..."},
   "retrieved_candidates": []
 }
 ```
@@ -321,6 +355,12 @@ Production now recommends
 tries safe generated imports first and accepts only `PASS_WITH_SORRY`, then
 falls back to full `Mathlib` on any generated-import failure. Operators can
 roll back with `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+
+The formalizer treats `normalized_intent.semantic_ir` as the primary semantic
+contract when it exists: objects/domains, quantifier order, assumptions,
+conclusion, ambiguity notes, Mathlib hints, and target Lean shape hints take
+precedence over shallow lexical fields. Retrieved candidates remain evidence
+for Mathlib names and shapes, not proof of equivalence.
 
 ### 5. Lean Check
 
@@ -426,8 +466,9 @@ the semantic score is extremely low and likely indicates the wrong theorem
 family.
 
 The repair request is compact and sanitized. It includes the original problem,
-canonical English, normalized intent, previous Lean code, compressed retrieved
-context, the Lean status/message/stderr prefix when relevant, validation
+canonical English, normalized intent including `semantic_ir` when present,
+previous Lean code, compressed retrieved context, the Lean status/message/stderr
+prefix when relevant, validation
 verdict/score, compact issue categories, semantic diagnostics when already
 available, and the deterministic reason repair was triggered. It excludes raw
 provider payloads, provider URLs, environment values, API keys, and massive raw

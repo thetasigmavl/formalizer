@@ -1152,7 +1152,7 @@ def _base_task_record(task: Mapping[str, Any]) -> JsonDict:
 
 
 def _intent_record(intent: Mapping[str, Any]) -> JsonDict:
-    return {
+    record = {
         "domain": intent.get("domain"),
         "variables": copy.deepcopy(list(intent.get("variables") or [])),
         "assumptions": copy.deepcopy(list(intent.get("assumptions") or [])),
@@ -1162,6 +1162,10 @@ def _intent_record(intent: Mapping[str, Any]) -> JsonDict:
         "confidence": intent.get("confidence"),
         "raw_intent": copy.deepcopy(dict(intent)),
     }
+    for key in ("semantic_ir", "semantic_ir_warnings"):
+        if key in intent:
+            record[key] = copy.deepcopy(intent[key])
+    return record
 
 
 def _candidate_record(
@@ -1259,7 +1263,20 @@ def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
 def _normalized_intent_model_to_record(intent: NormalizedIntentModel) -> JsonDict:
     raw = dict(intent.raw_intent or {})
     if raw:
-        return raw
+        record = {
+            "domain": intent.domain,
+            "variables": copy.deepcopy(intent.variables or []),
+            "assumptions": copy.deepcopy(intent.assumptions or []),
+            "claim": intent.claim,
+            "formal_choices": copy.deepcopy(intent.formal_choices or []),
+            "ambiguities": copy.deepcopy(intent.ambiguities or []),
+            "confidence": intent.confidence,
+            "raw_intent": copy.deepcopy(raw),
+        }
+        for key in ("semantic_ir", "semantic_ir_warnings"):
+            if key in raw:
+                record[key] = copy.deepcopy(raw[key])
+        return record
     return {
         "domain": intent.domain,
         "variables": copy.deepcopy(intent.variables or []),

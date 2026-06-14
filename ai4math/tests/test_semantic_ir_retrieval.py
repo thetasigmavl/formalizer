@@ -5,7 +5,12 @@ from typing import Any, Mapping
 
 from app.core.pipeline import FormalizationTask
 from app.core.status import TaskStatus
-from app.retrieval.models import LOOGLE_SOURCE, RetrievedCandidate, RetrievalRequest
+from app.retrieval.models import (
+    LOOGLE_SOURCE,
+    RetrievedCandidate,
+    RetrievalRequest,
+    RetrievalResult,
+)
 from app.retrieval.semantic_ir import (
     DEFAULT_MAX_SEMANTIC_SUBQUERIES,
     SemanticRetrievalPlanError,
@@ -70,6 +75,36 @@ class FakeStore(FakeRepository):
         record["saved_for_task"] = task_id
         self.saved.append(record)
         return f"retrieved-{len(self.saved)}"
+
+
+class CapturingSemanticRetrievalService:
+    def __init__(self) -> None:
+        self.semantic_calls: list[dict[str, Any]] = []
+        self.retrieve_calls: list[RetrievalRequest] = []
+
+    def retrieve_for_semantic_ir(
+        self,
+        *,
+        semantic_ir: Mapping[str, Any],
+        canonical_english: str,
+        normalized_intent: Mapping[str, Any],
+        domain: str | None = None,
+        top_k: int = 5,
+    ) -> RetrievalResult:
+        self.semantic_calls.append(
+            {
+                "semantic_ir": dict(semantic_ir),
+                "canonical_english": canonical_english,
+                "normalized_intent": dict(normalized_intent),
+                "domain": domain,
+                "top_k": top_k,
+            }
+        )
+        return RetrievalResult(candidates=[])
+
+    def retrieve(self, request: RetrievalRequest) -> RetrievalResult:
+        self.retrieve_calls.append(request)
+        return RetrievalResult(candidates=[])
 
 
 class SemanticIRRetrievalTests(unittest.TestCase):
@@ -360,6 +395,41 @@ class SemanticIRRetrievalTests(unittest.TestCase):
         self.assertEqual(len(task.retrieved_candidates), 1)
         self.assertEqual(store.saved[0]["raw_result"]["semantic_retrieval"]["theorem_id"], ir.theorem_id)
         self.assertEqual(len(client.calls), DEFAULT_MAX_SEMANTIC_SUBQUERIES)
+
+    def test_pipeline_dispatches_normalized_semantic_ir_to_retrieval_service(self) -> None:
+        from app.core.pipeline import FormalizationPipeline
+
+        ir = _row("linear_rank_nullity_finite_dimensional").expected_ir
+        store = FakeStore()
+        service = CapturingSemanticRetrievalService()
+        pipeline = FormalizationPipeline(
+            repository=store,  # type: ignore[arg-type]
+            llm_client=object(),  # type: ignore[arg-type]
+            lean_checker=lambda code: {},  # type: ignore[arg-type]
+            retrieval_service=service,  # type: ignore[arg-type]
+        )
+        task = FormalizationTask(
+            task_id="task-normalizer-ir",
+            status=TaskStatus.NORMALIZED,
+            original_problem=ir.source_text,
+            canonical_english=ir.canonical_statement,
+            normalized_intent={
+                "domain": "linear_algebra",
+                "claim": ir.conclusion.statement,
+                "variables": [],
+                "assumptions": [],
+                "semantic_ir": ir.to_dict(),
+            },
+        )
+
+        pipeline.retrieve_context(task, persist=False)
+
+        self.assertEqual(
+            service.semantic_calls[0]["semantic_ir"]["theorem_id"],
+            ir.theorem_id,
+        )
+        self.assertEqual(service.semantic_calls[0]["domain"], "linear_algebra")
+        self.assertEqual(service.retrieve_calls, [])
 
 
 def _row(row_id: str):

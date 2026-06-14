@@ -96,6 +96,78 @@ def _default_responses() -> dict[str, MockResponse]:
         ],
         "ambiguities": [],
         "confidence": 0.91,
+        "semantic_ir": {
+            "theorem_id": "number_theory_sum_first_n_odd_numbers",
+            "source_text": (
+                "For every natural number n, the sum of the first n odd numbers "
+                "is n squared."
+            ),
+            "canonical_statement": (
+                "For every natural number n, the sum of the first n odd numbers "
+                "is n squared."
+            ),
+            "domain_tags": ["number_theory"],
+            "variables": [
+                {
+                    "name": "n",
+                    "type": "Nat",
+                    "role": "count",
+                    "domain": "number_theory",
+                    "description": "number of odd terms in the finite sum",
+                },
+                {
+                    "name": "k",
+                    "type": "Nat",
+                    "role": "finite_sum_index",
+                    "domain": "number_theory",
+                    "depends_on": ["n"],
+                },
+            ],
+            "quantifiers": [
+                {
+                    "kind": "forall",
+                    "variables": ["n"],
+                    "scope": "natural numbers",
+                    "order": 1,
+                }
+            ],
+            "assumptions": [],
+            "conclusion": {
+                "kind": "finite_sum_identity",
+                "statement": "sum over k in Finset.range n of 2*k + 1 equals n^2",
+                "strength": "exact",
+                "variables": ["n"],
+                "expression_hints": [
+                    "(Finset.range n).sum",
+                    "2 * k + 1",
+                    "n ^ 2",
+                ],
+            },
+            "theorem_family": "finite_sum_odd_numbers",
+            "ambiguity_notes": [],
+            "mathlib_hints": {
+                "imports": ["Mathlib"],
+                "namespaces": ["Finset", "Nat"],
+                "structures": ["Finset"],
+                "theorem_names": [],
+                "api_names": ["Finset.range", "Finset.sum"],
+                "expression_hints": [
+                    "(Finset.range n).sum (fun k => 2 * k + 1)",
+                    "n ^ 2",
+                ],
+            },
+            "target_lean_shape_hints": [
+                "Bind n : Nat",
+                "Use (Finset.range n).sum (fun k => 2 * k + 1)",
+                "Use theorem statement with by sorry body",
+            ],
+            "validation_expectations": {
+                "expected_conclusion_kinds": ["finite_sum_identity"],
+                "forbidden_strengthenings": ["adding n > 0"],
+            },
+            "version": "semantic_ir_v1",
+            "metadata": {"origin": "mock_provider"},
+        },
     }
     return {
         "canonicalizer": {

@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import unittest
 
+from app.llm.schemas import NormalizerResponse
 from app.validation.semantic_ir import (
     SemanticIR,
     SemanticIRValidationError,
@@ -75,6 +76,40 @@ class SemanticIRTests(unittest.TestCase):
             and "random walk" in row.natural_language.lower()
         ]
         self.assertGreaterEqual(len(random_walk_cases), 3)
+
+    def test_hard_benchmark_ir_rows_fit_normalizer_semantic_ir_field(self) -> None:
+        rows = load_hard_theorem_benchmark_jsonl(HARD_DATASET)
+
+        for row in rows:
+            with self.subTest(row=row.id):
+                normalized = NormalizerResponse.from_dict(
+                    {
+                        "domain": row.domain,
+                        "variables": [
+                            {
+                                "name": variable.name,
+                                "type": variable.type,
+                                "role": variable.role,
+                            }
+                            for variable in row.expected_ir.variables
+                        ],
+                        "assumptions": [
+                            assumption.statement
+                            for assumption in row.expected_ir.assumptions
+                        ],
+                        "claim": row.expected_ir.conclusion.statement,
+                        "formal_choices": list(row.lean_shape_hints),
+                        "ambiguities": list(row.ambiguity_notes),
+                        "confidence": 0.7,
+                        "semantic_ir": row.expected_ir.to_dict(),
+                    }
+                )
+
+                self.assertIsNotNone(normalized.semantic_ir)
+                self.assertEqual(
+                    normalized.to_dict()["semantic_ir"]["theorem_id"],
+                    row.id,
+                )
 
     def test_missing_domain_diagnostic(self) -> None:
         expected = SemanticIR.from_dict(_base_ir_dict())

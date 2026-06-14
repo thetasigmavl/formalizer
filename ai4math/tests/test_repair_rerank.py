@@ -474,6 +474,8 @@ class RepairRerankTests(unittest.TestCase):
         prompt = repair_prompts[0]
         self.assertIn("repair_trigger", prompt)
         self.assertIn("stderr_prefix", prompt)
+        self.assertIn('"semantic_ir"', prompt)
+        self.assertIn('"theorem_family": "finite_sum_odd_numbers"', prompt)
         self.assertLess(len(prompt), 20000)
         self.assertNotIn("provider_config", prompt)
         self.assertNotIn("AI4MATH_OPENAI_BASE_URL", prompt)

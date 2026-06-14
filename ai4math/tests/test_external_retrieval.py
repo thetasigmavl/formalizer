@@ -31,6 +31,26 @@ theorem number_theory_sum_first_n_odd_numbers (n : Nat) :
 """
 
 
+def legacy_normalizer_response() -> dict[str, Any]:
+    return {
+        "domain": "number_theory",
+        "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+        "assumptions": [],
+        "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+        "formal_choices": [
+            "Use Nat for n",
+            "Use zero-based indexing",
+            "Use Finset.range n",
+        ],
+        "ambiguities": [],
+        "confidence": 0.91,
+    }
+
+
+def legacy_mock_provider() -> MockLLMProvider:
+    return MockLLMProvider(responses={"normalizer": legacy_normalizer_response()})
+
+
 def passing_lean_checker(lean_code: str) -> LeanCheckResult:
     return LeanCheckResult(
         status=LeanCheckStatus.PASS_WITH_SORRY,
@@ -93,7 +113,7 @@ class ExternalRetrievalTests(unittest.TestCase):
         enable_external: bool = False,
         external_top_k: int = 5,
     ) -> tuple[FormalizationPipeline, MockLLMProvider]:
-        provider = provider or MockLLMProvider()
+        provider = provider or legacy_mock_provider()
         settings = RetrievalServiceSettings(
             enable_external_retrieval=enable_external,
             external_retrieval_top_k=external_top_k,
@@ -297,7 +317,7 @@ class ExternalRetrievalTests(unittest.TestCase):
             )
             pipeline = FormalizationPipeline(
                 repository=repository,
-                llm_client=LLMClient(MockLLMProvider()),
+                llm_client=LLMClient(legacy_mock_provider()),
                 lean_checker=passing_lean_checker,
                 retrieval_service=retrieval_service,
             )

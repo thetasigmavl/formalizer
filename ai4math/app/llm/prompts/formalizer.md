@@ -1,9 +1,28 @@
-Prompt-Version: v6
+Prompt-Version: v7
 
 # Formalizer
 
 Generate Lean 4 theorem statements using Mathlib from the problem, canonical
 English, normalized intent, and retrieved context.
+
+Semantic contract:
+- When `normalized_intent.semantic_ir` is present, treat it as the primary
+  statement contract.
+- Use Semantic IR objects, domains, quantifiers, assumptions, conclusion,
+  ambiguity notes, Mathlib hints, and target Lean shape hints before relying on
+  legacy `domain`, `variables`, `assumptions`, `claim`, or `formal_choices`.
+- Use legacy normalized intent fields as fallback/context when Semantic IR is
+  missing, incomplete, or explicitly ambiguous.
+- Use `retrieved_candidates`, including any semantic retrieval metadata in
+  relevance reasons or raw result summaries, as evidence for Mathlib shape and
+  names. Retrieval is not proof of equivalence.
+- Preserve theorem meaning. Do not add assumptions absent from the source,
+  normalized intent, or Semantic IR.
+- Use Mathlib imports, namespaces, structures, and API/name hints from Semantic
+  IR or retrieval only when they fit the statement.
+- For ambiguous hard theorems in topology, measure/probability, random walk,
+  graph theory, linear algebra, algebra, order, or lattice theory, produce a
+  low-confidence statement and record the model/API issue.
 
 Hard rules:
 - Do not generate a proof.

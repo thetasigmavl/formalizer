@@ -68,6 +68,37 @@ structural drift:
 These diagnostics are benchmark/debug metadata. They are not public reviewer
 explanations and do not promote candidates to trusted data.
 
+## LLM Prompt Use
+
+P7E wires Semantic IR into the LLM boundary. The normalizer prompt now asks for
+the legacy normalized-intent fields plus an optional `semantic_ir` object in
+the shape above. `NormalizerResponse` remains backward-compatible with older
+provider and mock outputs that omit `semantic_ir`.
+
+When `semantic_ir` is present, the schema layer attempts to parse it with
+`SemanticIR.from_dict(...)` and runs deterministic semantic diagnostics. Valid
+IR is normalized back to stable JSON before it is stored. Missing IR is
+accepted. Malformed or semantically incomplete IR does not fail an otherwise
+valid normalizer response; the field is ignored for Semantic-IR-aware stages
+and a sanitized `semantic_ir_warnings` entry is retained for debugging.
+
+The formalizer prompt treats `normalized_intent.semantic_ir` as the primary
+statement contract when present. It should use the IR's objects, domains,
+quantifier order, assumptions, conclusion, ambiguity notes, Mathlib hints, and
+target Lean shape hints before falling back to legacy `domain`, `variables`,
+`assumptions`, `claim`, and `formal_choices`. Retrieved candidates, including
+semantic retrieval metadata, are evidence for Lean shape and Mathlib names, not
+proof of equivalence.
+
+The repair prompt receives the same `normalized_intent`, so repair uses the
+same Semantic IR contract as retrieval and first-pass formalization. Repair
+still remains bounded and judged only by Lean checking plus semantic
+validation.
+
+This does not add proof generation, does not hard-code benchmark answers into
+runtime logic, and does not change Lean checker gates, semantic validation
+thresholds, human review, or trusted-write rules.
+
 ## Hard-Theorem Dataset
 
 `benchmarks/datasets/hard_theorem_formalization.jsonl` stores broad-domain

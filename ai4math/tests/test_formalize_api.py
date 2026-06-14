@@ -234,6 +234,11 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(final_payload["status"], TaskStatus.HUMAN_REVIEW.value)
         self.assertIn("natural number n", final_payload["canonical_english"])
         self.assertEqual(final_payload["normalized_intent"]["domain"], "number_theory")
+        self.assertIn("semantic_ir", final_payload["normalized_intent"])
+        self.assertEqual(
+            final_payload["normalized_intent"]["semantic_ir"]["theorem_family"],
+            "finite_sum_odd_numbers",
+        )
         self.assertEqual(len(final_payload["candidates"]), 1)
         self.assertIsNotNone(final_payload["best_candidate"])
         self.assertIn("theorem ", final_payload["best_candidate"]["lean_code"])
@@ -248,6 +253,11 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(final_payload["validation_verdict"], "HIGH_CONFIDENCE")
         self.assertGreaterEqual(final_payload["validation_score"], 0.88)
         self.assertIn("roundtrip", final_payload["validation_report"])
+        formalizer_prompt = next(
+            call.prompt for call in _provider.calls if call.prompt_name == "formalizer"
+        )
+        self.assertIn('"semantic_ir"', formalizer_prompt)
+        self.assertIn('"theorem_family": "finite_sum_odd_numbers"', formalizer_prompt)
         self.assert_timing_trace(
             final_payload["timings"],
             [
@@ -282,6 +292,37 @@ class FormalizeApiTests(unittest.TestCase):
         fetched = response.json()
         self.assertEqual(fetched["task_id"], created["task_id"])
         self.assertEqual(fetched["best_candidate"], final_created["best_candidate"])
+
+    def test_old_normalizer_response_without_semantic_ir_still_completes(self) -> None:
+        asyncio.run(self._test_old_normalizer_response_without_semantic_ir_still_completes())
+
+    async def _test_old_normalizer_response_without_semantic_ir_still_completes(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "normalizer": {
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                    "ambiguities": [],
+                    "confidence": 0.88,
+                }
+            }
+        )
+        client, _provider = build_test_client(provider=provider)
+
+        async with client:
+            response = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+            payload = await wait_for_terminal_task(client, response.json()["task_id"])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload["status"], TaskStatus.HUMAN_REVIEW.value)
+        self.assertNotIn("semantic_ir", payload["normalized_intent"])
+        self.assertIsNotNone(payload["best_candidate"])
 
     def test_get_candidate_returns_candidate_with_validation(self) -> None:
         asyncio.run(self._test_get_candidate_returns_candidate_with_validation())

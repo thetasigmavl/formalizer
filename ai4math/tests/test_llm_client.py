@@ -16,7 +16,12 @@ from app.llm.schemas import (
     CanonicalizerRequest,
     FormalizerRequest,
     NormalizerRequest,
+    NormalizerResponse,
 )
+from app.validation.semantic_ir import load_hard_theorem_benchmark_jsonl
+
+
+HARD_DATASET = "benchmarks/datasets/hard_theorem_formalization.jsonl"
 
 
 class LLMClientTests(unittest.TestCase):
@@ -54,6 +59,93 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(result.data.assumptions, [])
         self.assertIn("n^2", result.data.claim)
         self.assertIn("Use Finset.range n", result.data.formal_choices)
+        self.assertIsNotNone(result.data.semantic_ir)
+        semantic_ir = result.data.semantic_ir or {}
+        self.assertEqual(
+            semantic_ir.get("theorem_id"),
+            "number_theory_sum_first_n_odd_numbers",
+        )
+        self.assertIn("number_theory", semantic_ir.get("domain_tags", []))
+        self.assertFalse(result.data.semantic_ir_warnings)
+
+    def test_normalizer_response_parses_old_response_without_semantic_ir(self) -> None:
+        response = NormalizerResponse.from_dict(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "n = n",
+                "formal_choices": ["Use Nat for n"],
+                "ambiguities": [],
+                "confidence": 0.9,
+            }
+        )
+
+        serialized = response.to_dict()
+
+        self.assertIsNone(response.semantic_ir)
+        self.assertEqual(response.semantic_ir_warnings, [])
+        self.assertNotIn("semantic_ir", serialized)
+        self.assertNotIn("semantic_ir_warnings", serialized)
+
+    def test_normalizer_response_roundtrips_valid_semantic_ir(self) -> None:
+        row = load_hard_theorem_benchmark_jsonl(HARD_DATASET)[0]
+        response = NormalizerResponse.from_dict(
+            {
+                "domain": row.domain,
+                "variables": [
+                    {"name": item.name, "type": item.type, "role": item.role}
+                    for item in row.expected_ir.variables
+                ],
+                "assumptions": [
+                    assumption.statement for assumption in row.expected_ir.assumptions
+                ],
+                "claim": row.expected_ir.conclusion.statement,
+                "formal_choices": list(row.lean_shape_hints),
+                "ambiguities": list(row.ambiguity_notes),
+                "confidence": 0.77,
+                "semantic_ir": row.expected_ir.to_dict(),
+            }
+        )
+
+        serialized = response.to_dict()
+
+        self.assertEqual(
+            serialized["semantic_ir"]["theorem_id"],
+            row.expected_ir.theorem_id,
+        )
+        self.assertEqual(serialized["semantic_ir"]["version"], "semantic_ir_v1")
+        self.assertNotIn("semantic_ir_warnings", serialized)
+
+    def test_normalizer_response_keeps_invalid_semantic_ir_as_warning(self) -> None:
+        response = NormalizerResponse.from_dict(
+            {
+                "domain": "number_theory",
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": [],
+                "claim": "n = n",
+                "formal_choices": [],
+                "ambiguities": [],
+                "confidence": 0.7,
+                "semantic_ir": {
+                    "theorem_id": "bad",
+                    "source_text": "failed at https://api.example.test/v1 sk-secret",
+                },
+                "semantic_ir_warnings": [
+                    "OPENAI_API_KEY at https://api.example.test api_key=sk-secret"
+                ],
+            }
+        )
+
+        serialized = str(response.to_dict())
+
+        self.assertIsNone(response.semantic_ir)
+        self.assertTrue(response.semantic_ir_warnings)
+        self.assertIn("semantic_ir validation warning", serialized)
+        self.assertNotIn("https://api.example.test", serialized)
+        self.assertNotIn("OPENAI_API_KEY", serialized)
+        self.assertNotIn("api_key=sk-secret", serialized)
+        self.assertNotIn("sk-secret", serialized)
 
     def test_mock_formalizer_returns_theorem_candidate(self) -> None:
         provider = MockLLMProvider()
@@ -94,12 +186,17 @@ class LLMClientTests(unittest.TestCase):
                 for note in candidate.formalization_notes
             )
         )
+        formalizer_prompt = next(
+            call.prompt for call in provider.calls if call.prompt_name == "formalizer"
+        )
+        self.assertIn('"semantic_ir"', formalizer_prompt)
+        self.assertIn('"theorem_family": "finite_sum_odd_numbers"', formalizer_prompt)
 
     def test_formalizer_prompt_guides_parser_stable_finset_sum_syntax(self) -> None:
         prompt = load_prompt("formalizer")
         normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v6")
+        self.assertEqual(prompt.version, "v7")
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
         self.assertIn("Prefer `Nat`", prompt.text)
@@ -117,6 +214,11 @@ class LLMClientTests(unittest.TestCase):
             normalized_text,
         )
         self.assertIn("Do not generate a proof", prompt.text)
+        self.assertIn("normalized_intent.semantic_ir", prompt.text)
+        self.assertIn("primary statement contract", normalized_text)
+        self.assertIn("retrieved_candidates", prompt.text)
+        self.assertIn("topology", prompt.text)
+        self.assertIn("random walk", prompt.text)
         self.assertIn("The theorem body must be by sorry", prompt.text)
         self.assertIn('"lean_code"', prompt.text)
         self.assertNotIn("theorem sum_first_n_odd_numbers (n : Nat)", prompt.text)
@@ -144,12 +246,20 @@ class LLMClientTests(unittest.TestCase):
         repair = load_prompt("repair")
 
         self.assertEqual(canonicalizer.version, "v3")
-        self.assertEqual(normalizer.version, "v3")
+        self.assertEqual(normalizer.version, "v4")
         self.assertEqual(repair.version, "v3")
         for prompt in (canonicalizer, normalizer):
             self.assertIn("Return JSON only", prompt.text)
             self.assertIn('"confidence"', prompt.text)
             self.assertIn("do not", prompt.text.lower())
+        self.assertIn('"semantic_ir"', normalizer.text)
+        self.assertIn('"domain_tags"', normalizer.text)
+        self.assertIn('"quantifiers"', normalizer.text)
+        self.assertIn('"theorem_family"', normalizer.text)
+        self.assertIn('"mathlib_hints"', normalizer.text)
+        self.assertIn("preserve quantifier order", normalizer.text.lower())
+        self.assertIn("random walks", normalizer.text)
+        self.assertIn("linear algebra", normalizer.text)
         self.assertIn("The theorem body must be by sorry", repair.text)
         self.assertIn("Do not add assumptions", repair.text)
         self.assertIn('"candidates"', repair.text)
