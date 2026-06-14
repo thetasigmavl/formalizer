@@ -1136,19 +1136,33 @@ class FormalizationPipeline:
 
     def retrieve_context(self, task: FormalizationTask, *, persist: bool = True) -> None:
         try:
-            result = self.retrieval_service.retrieve(
-                RetrievalRequest(
-                    canonical_english=task.canonical_english or "",
-                    domain=(
-                        str(task.normalized_intent.get("domain"))
-                        if isinstance(task.normalized_intent, Mapping)
-                        and task.normalized_intent.get("domain") is not None
-                        else task.domain_hint
-                    ),
-                    normalized_intent=task.normalized_intent or {},
-                    top_k=5,
-                )
+            retrieval_request = RetrievalRequest(
+                canonical_english=task.canonical_english or "",
+                domain=(
+                    str(task.normalized_intent.get("domain"))
+                    if isinstance(task.normalized_intent, Mapping)
+                    and task.normalized_intent.get("domain") is not None
+                    else task.domain_hint
+                ),
+                normalized_intent=task.normalized_intent or {},
+                top_k=5,
             )
+            semantic_ir = _semantic_ir_payload(task.normalized_intent)
+            semantic_retrieve = getattr(
+                self.retrieval_service,
+                "retrieve_for_semantic_ir",
+                None,
+            )
+            if semantic_ir is not None and callable(semantic_retrieve):
+                result = semantic_retrieve(
+                    semantic_ir=semantic_ir,
+                    canonical_english=task.canonical_english or "",
+                    normalized_intent=task.normalized_intent or {},
+                    domain=retrieval_request.domain,
+                    top_k=retrieval_request.top_k,
+                )
+            else:
+                result = self.retrieval_service.retrieve(retrieval_request)
             task.retrieved_candidates = [
                 candidate.to_dict() for candidate in result.candidates
             ]
@@ -1584,6 +1598,22 @@ def _compress_retrieved_candidates(candidates: list[Mapping[str, Any]]) -> list[
             }
         )
     return compressed
+
+
+def _semantic_ir_payload(normalized_intent: Mapping[str, Any] | None) -> Any | None:
+    if not isinstance(normalized_intent, Mapping):
+        return None
+    for key in ("semantic_ir", "expected_ir", "semantic_ir_v1"):
+        value = normalized_intent.get(key)
+        if value:
+            return value
+    raw_intent = normalized_intent.get("raw_intent")
+    if isinstance(raw_intent, Mapping):
+        for key in ("semantic_ir", "expected_ir", "semantic_ir_v1"):
+            value = raw_intent.get(key)
+            if value:
+                return value
+    return None
 
 
 def _llm_cache_key(prompt_name: str, request: Any) -> str:

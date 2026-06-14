@@ -14,9 +14,18 @@ from app.retrieval.service import (
     RetrievalService,
     RetrievalServiceSettings,
 )
+from app.retrieval.semantic_ir import (
+    DEFAULT_MAX_SEMANTIC_SUBQUERIES,
+    SemanticRetrievalContext,
+    SemanticRetrievalPlan,
+    SemanticRetrievalPlanError,
+    SemanticRetrievalQuery,
+    build_semantic_retrieval_plan,
+)
 from app.retrieval.trusted_db import TrustedDBRetriever
 
 __all__ = (
+    "DEFAULT_MAX_SEMANTIC_SUBQUERIES",
     "ExternalSearchClient",
     "ExternalSearchError",
     "ExternalSearchTimeout",
@@ -29,5 +38,10 @@ __all__ = (
     "RetrievalService",
     "RetrievalServiceSettings",
     "RetrievedCandidate",
+    "SemanticRetrievalContext",
+    "SemanticRetrievalPlan",
+    "SemanticRetrievalPlanError",
+    "SemanticRetrievalQuery",
     "TrustedDBRetriever",
+    "build_semantic_retrieval_plan",
 )

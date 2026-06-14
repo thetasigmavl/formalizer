@@ -94,3 +94,56 @@ The dataset is validated offline:
 
 This command only parses JSONL and validates semantic IR records. It does not
 run the formalization pipeline, Lean, retrieval, or any provider.
+
+## Retrieval Use
+
+P7C adds semantic-IR-aware retrieval planning in
+`app.retrieval.semantic_ir`. This is still retrieval evidence only. It does
+not replace the trusted accepted-example database, does not make unreviewed
+results trusted, and does not change Lean checking, semantic validation, score
+thresholds, or human-review requirements.
+
+When a normalized intent includes a valid `semantic_ir`, `expected_ir`, or
+`semantic_ir_v1` object, the pipeline asks
+`RetrievalService.retrieve_for_semantic_ir(...)` for context. If the field is
+missing, malformed, or cannot produce a plan, retrieval falls back to the
+existing `RetrievalService.retrieve(...)` path and records at most a retrieval
+warning.
+
+The semantic planner builds a bounded deterministic plan, with at most four
+subqueries by default:
+
+- `canonical`: canonical English plus assumption, conclusion, and ambiguity
+  text.
+- `lean_shape`: variable/object types, quantifiers, assumptions, conclusion
+  expression hints, and target Lean-shape hints.
+- `mathlib_hints`: imports, namespaces, structures, theorem names, API names,
+  expression hints, plus table-driven domain hints.
+- `theorem_family`: theorem family/category, domain tags, object roles,
+  assumption kinds, and conclusion kind/strength.
+
+Each subquery is converted back into the existing `RetrievalRequest` schema, so
+trusted DB retrieval and optional external Loogle retrieval remain the only
+retrieval mechanisms. External retrieval is still disabled unless
+`enable_external_retrieval=True`; tests use fake clients and do not call the
+network.
+
+Candidates from multiple subqueries are deduplicated by
+`source + name + lean_type + import_module`, then reranked deterministically.
+The reranker combines the original candidate score with transparent semantic
+signals:
+
+- domain tag and theorem-family matches
+- object/type and variable-role overlap
+- assumption and conclusion token overlap
+- import/namespace compatibility
+- Mathlib theorem/API/name hints
+- source priority, with trusted accepted examples stronger than external
+  hints
+
+The persisted `raw_result.semantic_retrieval` metadata is compact and
+JSON-serializable: theorem id, domain tags, family, matched query types,
+original scores, score breakdown, and compact Mathlib context. Prompt-facing
+context remains compressed to source, name, Lean type, import module, score,
+and relevance reason; raw external payloads, URLs, provider endpoints, env
+values, and secrets are not included.

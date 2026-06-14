@@ -72,6 +72,28 @@ Do not pass large raw search results into prompts. Compress each result to:
 - relevance reason
 - score
 
+## Semantic IR Planning
+
+P7C keeps the same retrieval sources and adds a semantic-IR-aware planning and
+reranking layer. If normalized intent carries a valid Semantic IR object, the
+retriever builds up to four deterministic subqueries from the IR's canonical
+statement, Lean-shape hints, Mathlib/import/namespace/API hints, theorem
+family, domains, variables, quantifiers, assumptions, conclusion, and ambiguity
+notes.
+
+Each subquery is executed through the existing trusted DB retriever and, only
+when enabled by configuration, the existing external retriever. Results are
+deduplicated by source/name/type/import and reranked with transparent semantic
+signals such as domain match, theorem-family match, object/type overlap,
+assumption and conclusion overlap, import/namespace compatibility, Mathlib API
+name matches, and source priority. Trusted accepted examples remain stronger
+evidence than external hints.
+
+If Semantic IR is missing or invalid, retrieval falls back to the old
+`RetrievalRequest` path and records at most a warning. Semantic retrieval
+does not certify theorem equivalence and does not weaken Lean checking,
+semantic validation, or human review.
+
 ## LeanSearch and Loogle
 
 External search clients should:

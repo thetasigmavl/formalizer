@@ -57,6 +57,30 @@
   so the project virtualenv Python was used. No live provider call, live Lean
   run, frontend change, performance optimization, proof generation, commit, or
   push was performed. Safe to commit after review: yes.
+- P7C semantic-IR-aware retrieval is implemented on top of the existing
+  retrieval stack. New code in `app/retrieval/semantic_ir.py` builds bounded,
+  deterministic semantic retrieval plans from Semantic IR domain tags,
+  theorem families, variables/objects, quantifiers, assumptions, conclusions,
+  ambiguity notes, Mathlib hints, namespace/import/API hints, and target Lean
+  shape hints. `RetrievalService.retrieve_for_semantic_ir(...)` reuses the
+  existing trusted DB retriever and optional external retriever, deduplicates
+  by source/name/type/import, reranks with transparent semantic signals, and
+  stores compact JSON metadata under `raw_result.semantic_retrieval`.
+  `RetrievalService.retrieve(...)` remains backward-compatible. Pipeline
+  integration is conservative: tasks only use semantic retrieval when
+  normalized intent carries valid `semantic_ir`/`expected_ir` metadata; missing
+  or invalid IR falls back to the old retrieval path with a warning. External
+  retrieval remains disabled unless explicitly configured. Documentation was
+  updated in `docs/semantic-ir.md` and `docs/retrieval.md`. Offline tests run
+  with `.venv/bin/python3`: `-m unittest tests.test_semantic_ir_retrieval`
+  passed 12 tests; `-m unittest tests.test_trusted_retrieval
+  tests.test_loogle_client` passed 13 tests; `-m unittest
+  tests.test_external_retrieval` passed 7 tests; `-m unittest
+  tests.test_benchmark_runner tests.test_semantic_ir` passed 51 tests; the
+  hard theorem `--validate-ir-only` runner wrote
+  `/tmp/hard_theorem_ir_validation.json`. No live provider call, live Lean
+  run, frontend work, performance optimization, proof generation, commit, or
+  push was performed.
 - Production server-side LLM provider configuration hardening: backend OpenAI
   provider config supports optional OpenAI-compatible `base_url`, organization,
   and project settings without requiring end-user keys.
