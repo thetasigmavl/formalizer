@@ -1240,12 +1240,17 @@ def _validation_has_failed_hard_gate(
         return True
     if validation.get("hard_gates_passed") is False:
         return True
+    if validation.get("hidden_assumption_passed") is False:
+        return True
     hard_gates = report.get("hard_gates")
     if isinstance(hard_gates, Mapping):
         if hard_gates.get("lean_typecheck_passed") is False:
             return True
         if hard_gates.get("passed") is False:
             return True
+    hidden = report.get("hidden_assumption_check")
+    if isinstance(hidden, Mapping) and hidden.get("passed") is False:
+        return True
     lean_check = report.get("lean_check_result")
     if isinstance(lean_check, Mapping) and lean_check.get("passed") is False:
         return True
@@ -1267,8 +1272,6 @@ def _consistent_validation_verdict(
     if (
         verdict == "REJECTED"
         and scoring_verdict in {"HIGH_CONFIDENCE", "HUMAN_REVIEW", "NEEDS_REPAIR"}
-        and isinstance(normalized_score, (int, float))
-        and float(normalized_score) >= 0.75
         and _report_has_no_blocking_validation_issue(report)
     ):
         return scoring_verdict
@@ -1283,8 +1286,11 @@ def _consistent_validation_verdict(
 
 def _report_has_no_blocking_validation_issue(report: Mapping[str, Any]) -> bool:
     policy = report.get("policy_calibration")
-    if isinstance(policy, Mapping) and policy.get("blocking_semantic_drift") is True:
-        return False
+    if isinstance(policy, Mapping):
+        if policy.get("hard_reject") is True:
+            return False
+        if policy.get("blocking_semantic_drift") is True:
+            return False
     hard_gates = report.get("hard_gates")
     if isinstance(hard_gates, Mapping) and hard_gates.get("passed") is False:
         return False

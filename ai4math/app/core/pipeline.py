@@ -334,9 +334,19 @@ class FormalizationTask:
             else None
         )
         selected_candidate = best_candidate or best_candidate_for_final_status(candidates)
+        resolved_status = str(data["status"])
+        resolved_errors = [dict(item) for item in data.get("errors") or []]
+        if (
+            best_candidate is not None
+            and candidate_is_reviewable(best_candidate)
+            and resolved_status in {TaskStatus.VALIDATED.value, TaskStatus.REJECTED.value}
+            and not _has_terminal_human_review(data.get("human_reviews") or [])
+        ):
+            resolved_status = TaskStatus.HUMAN_REVIEW.value
+            resolved_errors = _clear_candidate_selection_errors(resolved_errors)
         return cls(
             task_id=str(data["task_id"]),
-            status=TaskStatus(str(data["status"])),
+            status=TaskStatus(resolved_status),
             original_problem=str(data["original_problem"]),
             language_hint=data.get("language_hint"),
             domain_hint=data.get("domain_hint"),
@@ -380,7 +390,7 @@ class FormalizationTask:
                 else data.get("validation_verdict")
             ),
             llm_calls=[dict(item) for item in data.get("llm_calls") or []],
-            errors=[dict(item) for item in data.get("errors") or []],
+            errors=resolved_errors,
             timings=_coerce_timings(data.get("timings")),
             created_at=float(data.get("created_at") or time.time()),
             updated_at=float(data.get("updated_at") or time.time()),
@@ -1685,6 +1695,10 @@ class FormalizationPipeline:
                     if task.best_candidate is not None
                     else None
                 ),
+                "lean_check_result": task.lean_check_result,
+                "validation_report": task.validation_report,
+                "validation_score": task.validation_score,
+                "validation_verdict": task.validation_verdict,
                 "errors": task.errors,
                 "llm_calls": task.llm_calls,
                 "timings": task.timings,
@@ -2015,12 +2029,17 @@ def _validation_run_has_failed_hard_gate(
         return True
     if validation_run.get("hard_gates_passed") is False:
         return True
+    if validation_run.get("hidden_assumption_passed") is False:
+        return True
     hard_gates = report.get("hard_gates")
     if isinstance(hard_gates, Mapping):
         if hard_gates.get("lean_typecheck_passed") is False:
             return True
         if hard_gates.get("passed") is False:
             return True
+    hidden = report.get("hidden_assumption_check")
+    if isinstance(hidden, Mapping) and hidden.get("passed") is False:
+        return True
     lean_check = report.get("lean_check_result")
     return bool(isinstance(lean_check, Mapping) and lean_check.get("passed") is False)
 
@@ -2069,8 +2088,11 @@ def _sync_validation_report_scoring(
 
 def _validation_report_has_no_blocking_issue(report: Mapping[str, Any]) -> bool:
     policy = report.get("policy_calibration")
-    if isinstance(policy, Mapping) and policy.get("blocking_semantic_drift") is True:
-        return False
+    if isinstance(policy, Mapping):
+        if policy.get("hard_reject") is True:
+            return False
+        if policy.get("blocking_semantic_drift") is True:
+            return False
     hard_gates = report.get("hard_gates")
     if isinstance(hard_gates, Mapping) and hard_gates.get("passed") is False:
         return False
@@ -2106,6 +2128,16 @@ def _is_candidate_selection_failure_error(error: Mapping[str, Any]) -> bool:
     if "No generated Lean candidate passed" not in message:
         return False
     return str(error.get("stage") or "") in {"lean_check", "validation"}
+
+
+def _has_terminal_human_review(reviews: Any) -> bool:
+    if not isinstance(reviews, Sequence):
+        return False
+    return any(
+        isinstance(review, Mapping)
+        and str(review.get("decision")) in {"REJECTED", "ACCEPTED"}
+        for review in reviews
+    )
 
 
 def _safe_llm_record(

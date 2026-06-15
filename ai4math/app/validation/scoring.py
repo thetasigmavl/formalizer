@@ -12,6 +12,7 @@ CRITIC_POINTS = 25.0
 STYLE_POINTS = 10.0
 IMPLEMENTED_MAX_POINTS = ROUNDTRIP_POINTS + CRITIC_POINTS + STYLE_POINTS
 REJECTED_SCORE_CAP = 0.54
+REVIEWABLE_SCORE_FLOOR = 0.75
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,8 @@ class ScoreBreakdown:
     implemented_max_points: float = IMPLEMENTED_MAX_POINTS
     earned_points: float = 0.0
     normalized_score: float = 0.0
+    raw_earned_points: float = 0.0
+    raw_normalized_score: float = 0.0
     not_run: list[str] = field(default_factory=lambda: ["retrieval_consistency", "small_instance_tests"])
 
     def to_dict(self) -> JsonDict:
@@ -36,12 +39,18 @@ class ScoringResult:
     normalized_score: float
     verdict: str
     breakdown: ScoreBreakdown
+    raw_score: float
+    raw_normalized_score: float
+    score_adjustments: list[JsonDict] = field(default_factory=list)
 
     def to_dict(self) -> JsonDict:
         return {
             "score": self.score,
             "normalized_score": self.normalized_score,
             "verdict": self.verdict,
+            "raw_score": self.raw_score,
+            "raw_normalized_score": self.raw_normalized_score,
+            "score_adjustments": list(self.score_adjustments),
             "breakdown": self.breakdown.to_dict(),
         }
 
@@ -65,12 +74,22 @@ def score_validation(
             style_import_quality=0.0,
             earned_points=0.0,
             normalized_score=0.0,
+            raw_earned_points=0.0,
+            raw_normalized_score=0.0,
         )
         return ScoringResult(
             score=0.0,
             normalized_score=0.0,
             verdict="REJECTED",
             breakdown=breakdown,
+            raw_score=0.0,
+            raw_normalized_score=0.0,
+            score_adjustments=[
+                {
+                    "kind": "hard_gate_reject",
+                    "reason": "Lean hard gates or hidden-assumption checks failed.",
+                }
+            ],
         )
 
     roundtrip_points = _roundtrip_points(roundtrip_verdict, roundtrip_confidence)
@@ -78,13 +97,42 @@ def score_validation(
     style_points = _style_points(lean_code)
     earned = roundtrip_points + critic_points + style_points
     normalized = earned / IMPLEMENTED_MAX_POINTS
+    raw_earned = earned
+    raw_normalized = normalized
+    adjustments: list[JsonDict] = []
     verdict = _verdict_for_score(normalized)
     if blocking_semantic_drift:
         verdict = "REJECTED"
         normalized = min(normalized, REJECTED_SCORE_CAP)
         earned = normalized * IMPLEMENTED_MAX_POINTS
-    elif soft_warning_review_floor and verdict in {"REJECTED", "NEEDS_REPAIR"}:
-        verdict = "HUMAN_REVIEW"
+        adjustments.append(
+            {
+                "kind": "hard_reject_cap",
+                "floor_or_cap": REJECTED_SCORE_CAP,
+                "raw_normalized_score": raw_normalized,
+                "reason": "Blocking semantic drift forces rejection regardless of soft score.",
+            }
+        )
+    elif soft_warning_review_floor:
+        if normalized < REVIEWABLE_SCORE_FLOOR:
+            normalized = REVIEWABLE_SCORE_FLOOR
+            earned = normalized * IMPLEMENTED_MAX_POINTS
+            adjustments.append(
+                {
+                    "kind": "reviewable_floor",
+                    "floor_or_cap": REVIEWABLE_SCORE_FLOOR,
+                    "raw_normalized_score": raw_normalized,
+                    "reason": (
+                        "Lean and semantic hard gates were clean; low soft score "
+                        "only requires human review."
+                    ),
+                }
+            )
+        floored_verdict = _verdict_for_score(normalized)
+        if _verdict_rank(floored_verdict) > _verdict_rank(verdict):
+            verdict = floored_verdict
+        if verdict in {"REJECTED", "NEEDS_REPAIR"}:
+            verdict = "HUMAN_REVIEW"
     if critic_verdict == "FAIL" and verdict == "HIGH_CONFIDENCE":
         verdict = "HUMAN_REVIEW"
     breakdown = ScoreBreakdown(
@@ -93,12 +141,17 @@ def score_validation(
         style_import_quality=style_points,
         earned_points=earned,
         normalized_score=normalized,
+        raw_earned_points=raw_earned,
+        raw_normalized_score=raw_normalized,
     )
     return ScoringResult(
         score=normalized,
         normalized_score=normalized,
         verdict=verdict,
         breakdown=breakdown,
+        raw_score=raw_normalized,
+        raw_normalized_score=raw_normalized,
+        score_adjustments=adjustments,
     )
 
 
@@ -156,6 +209,15 @@ def _verdict_for_score(normalized_score: float) -> str:
     if normalized_score < 0.88:
         return "HUMAN_REVIEW"
     return "HIGH_CONFIDENCE"
+
+
+def _verdict_rank(verdict: str) -> int:
+    return {
+        "REJECTED": 0,
+        "NEEDS_REPAIR": 1,
+        "HUMAN_REVIEW": 2,
+        "HIGH_CONFIDENCE": 3,
+    }.get(verdict, 0)
 
 
 def _clamp(value: float | None) -> float:

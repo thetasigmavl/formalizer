@@ -217,6 +217,11 @@ class SemanticValidator:
             diagnostics=diagnostics,
             concept_diagnostics=concept_diagnostics,
             policy_calibration={
+                "hard_reject": bool(
+                    not hard_gates.passed
+                    or not assumption_check.passed
+                    or blocking_semantic_drift
+                ),
                 "soft_warning_review_floor": soft_warning_review_floor,
                 "blocking_semantic_drift": blocking_semantic_drift,
             },
@@ -273,6 +278,13 @@ def _build_report(
         for issue in issue_taxonomy
         if issue.severity == "warning"
     )
+    if roundtrip is not None and roundtrip.verdict == "UNCERTAIN":
+        warnings = _unique_messages(
+            [
+                *warnings,
+                "Round-trip backtranslation was uncertain; candidate requires human review.",
+            ]
+        )
     return {
         "hard_gates": hard_gates.to_dict(),
         "hidden_assumption_check": assumption_check.to_dict(),
@@ -592,6 +604,13 @@ def _normalize_math_text(value: str) -> str:
         " equal to ": " equals ",
         " equals ": " equals ",
         " for all ": " for every ",
+        " hausdorff topological space ": " t2space topological space ",
+        " hausdorff space ": " t2space space ",
+        " compact topological space ": " compactspace topological space ",
+        " compact space ": " compactspace ",
+        " set.range ": " image ",
+        " range of f ": " image of f ",
+        " image f(x) ": " image of f ",
     }
     text = f" {text} "
     for old, new in replacements.items():
@@ -687,7 +706,7 @@ def _soft_warning_review_floor_applies(
         return False
     if blocking_semantic_drift:
         return False
-    if effective_critic_verdict != "PASS":
+    if effective_critic_verdict not in {"PASS", "UNCERTAIN"}:
         return False
     if critic is not None and _drift_categories(critic.detected_drifts):
         return False

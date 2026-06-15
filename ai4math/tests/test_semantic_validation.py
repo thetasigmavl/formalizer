@@ -98,6 +98,21 @@ theorem topology_compact_image_continuous {X : Type u} {Y : Type v}
   sorry
 """
 
+TOPOLOGY_COMPACT_SPACE_RANGE_LEAN = """\
+import Mathlib.Topology.Compactness.Compact
+import Mathlib.Topology.Separation.Hausdorff
+
+set_option autoImplicit false
+
+universe u v
+
+theorem continuous_image_of_compact_space_is_compact
+    {X : Type u} {Y : Type v} [TopologicalSpace X] [TopologicalSpace Y]
+    [CompactSpace X] [T2Space Y] (f : X -> Y) (hf : Continuous f) :
+    IsCompact (Set.range f) := by
+  sorry
+"""
+
 
 def passing_lean_result(lean_code: str = ODD_SUM_LEAN) -> dict[str, object]:
     return {
@@ -1055,6 +1070,143 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertIsNone(result.report["primary_rejection_reason"])
         self.assertIn("ambiguous_original", _issue_categories(result.report))
 
+    def test_topology_compact_space_range_roundtrip_pass_is_high_confidence(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "For every continuous function f from a compact topological "
+                        "space X to a Hausdorff topological space Y, the image or "
+                        "range Set.range f is compact."
+                    ),
+                    "variables": ["X", "Y", "f"],
+                    "assumptions": ["X is compact", "Y is Hausdorff", "f is continuous"],
+                    "claim": "The image/range of f is compact.",
+                    "ambiguities": ["Set.range f is the Mathlib form of the image f(X)."],
+                    "confidence": 0.995,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.995,
+                    "issues": [],
+                    "reasoning": (
+                        "The Lean theorem faithfully preserves CompactSpace X, "
+                        "T2Space Y, continuity, and compactness of Set.range f."
+                    ),
+                    "confidence": 0.98,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="topology-compact-space-range-pass",
+                original_problem=(
+                    "Every continuous function from a compact topological space "
+                    "to a Hausdorff topological space has compact image."
+                ),
+                canonical_english=(
+                    "Every continuous function from a compact topological space "
+                    "to a Hausdorff topological space has compact image."
+                ),
+                normalized_intent={
+                    "domain": "topology",
+                    "variables": [
+                        {"name": "X", "type": "Type", "role": "compact_topological_space"},
+                        {"name": "Y", "type": "Type", "role": "hausdorff_topological_space"},
+                        {"name": "f", "type": "X -> Y", "role": "continuous_function"},
+                    ],
+                    "assumptions": ["CompactSpace X", "T2Space Y", "Continuous f"],
+                    "claim": "IsCompact (Set.range f)",
+                    "formal_choices": [
+                        "Use [CompactSpace X] for compact topological space.",
+                        "Use [T2Space Y] for Hausdorff topological space.",
+                        "Use Set.range f for the image f(X).",
+                    ],
+                    "ambiguities": [],
+                },
+                lean_code=TOPOLOGY_COMPACT_SPACE_RANGE_LEAN,
+                lean_check_result=passing_lean_result(TOPOLOGY_COMPACT_SPACE_RANGE_LEAN),
+            )
+        )
+
+        self.assertEqual(result.report["roundtrip"]["verdict"], "PASS")
+        self.assertTrue(result.roundtrip_passed)
+        self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertGreaterEqual(result.normalized_score, 0.9)
+        self.assertEqual(result.report["critic"]["effective_verdict"], "PASS")
+        self.assertIsNone(result.report["primary_rejection_reason"])
+
+    def test_topology_compact_space_range_roundtrip_uncertain_is_human_review(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": "The range of f is compact.",
+                    "variables": ["f"],
+                    "assumptions": [],
+                    "claim": "The range of f is compact.",
+                    "ambiguities": [
+                        "The backtranslation is terse and needs reviewer confirmation."
+                    ],
+                    "confidence": 0.55,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.35,
+                    "issues": [],
+                    "reasoning": (
+                        "Despite terse backtranslation, the Lean statement preserves "
+                        "the compact image theorem without semantic drift."
+                    ),
+                    "confidence": 0.9,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="topology-compact-space-range-uncertain",
+                original_problem=(
+                    "Every continuous function from a compact topological space "
+                    "to a Hausdorff topological space has compact image."
+                ),
+                canonical_english=(
+                    "Every continuous function from a compact topological space "
+                    "to a Hausdorff topological space has compact image."
+                ),
+                normalized_intent={
+                    "domain": "topology",
+                    "variables": [
+                        {"name": "X", "type": "Type", "role": "compact_topological_space"},
+                        {"name": "Y", "type": "Type", "role": "hausdorff_topological_space"},
+                        {"name": "f", "type": "X -> Y", "role": "continuous_function"},
+                    ],
+                    "assumptions": ["CompactSpace X", "T2Space Y", "Continuous f"],
+                    "claim": "IsCompact (Set.range f)",
+                    "formal_choices": [
+                        "Use [CompactSpace X] for compact topological space.",
+                        "Use [T2Space Y] for Hausdorff topological space.",
+                        "Use Set.range f for the image f(X).",
+                    ],
+                    "ambiguities": [],
+                },
+                lean_code=TOPOLOGY_COMPACT_SPACE_RANGE_LEAN,
+                lean_check_result=passing_lean_result(TOPOLOGY_COMPACT_SPACE_RANGE_LEAN),
+            )
+        )
+
+        self.assertEqual(result.report["roundtrip"]["verdict"], "UNCERTAIN")
+        self.assertEqual(result.report["critic"]["effective_verdict"], "PASS")
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertGreaterEqual(result.normalized_score, 0.75)
+        self.assertLess(result.report["scoring"]["raw_normalized_score"], 0.55)
+        self.assertTrue(result.report["policy_calibration"]["soft_warning_review_floor"])
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertIn(
+            "Round-trip backtranslation was uncertain; candidate requires human review.",
+            result.report["warnings"],
+        )
+
     def test_critic_fail_ambiguous_original_is_warning_not_blocking(self) -> None:
         provider = MockLLMProvider(
             responses={
@@ -1476,6 +1628,23 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertEqual(result.breakdown.not_run, ["retrieval_consistency", "small_instance_tests"])
         self.assertEqual(result.normalized_score, 1.0)
         self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
+
+    def test_hard_gate_failed_high_soft_score_is_rejected_with_zero_score(self) -> None:
+        result = score_validation(
+            hard_gates_passed=False,
+            hidden_assumption_passed=True,
+            roundtrip_verdict="PASS",
+            roundtrip_confidence=1.0,
+            critic_verdict="PASS",
+            critic_score=1.0,
+            lean_code=ODD_SUM_LEAN,
+            soft_warning_review_floor=True,
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        self.assertEqual(result.normalized_score, 0.0)
+        self.assertEqual(result.score, 0.0)
+        self.assertEqual(result.breakdown.normalized_score, 0.0)
 
     def test_passed_topology_validation_with_warning_is_not_rejected(self) -> None:
         provider = MockLLMProvider(
