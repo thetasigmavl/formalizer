@@ -62,6 +62,53 @@ def failing_lean_checker(lean_code: str) -> LeanCheckResult:
     )
 
 
+PASSING_TOPOLOGY_LEAN = """\
+import Mathlib.Topology.Defs.Filter
+import Mathlib.Topology.Separation.Hausdorff
+import Mathlib.Data.Set.Basic
+import Mathlib.Logic.Function.Basic
+
+universe u v
+
+set_option autoImplicit false
+
+theorem compact_image_pass {X : Type u} {Y : Type v}
+    [TopologicalSpace X] [CompactSpace X] [TopologicalSpace Y] [T2Space Y]
+    (f : X -> Y) (hf : Continuous f) :
+    IsCompact (Set.range f) := by
+  sorry
+"""
+
+FAILING_TOPOLOGY_LEAN = """\
+import Mathlib.Topology.Compactness.Compact
+import Mathlib.Topology.Separation.Basic
+
+set_option autoImplicit false
+
+theorem compact_image_fail {X : Type u} {Y : Type v}
+    [TopologicalSpace X] [CompactSpace X] [TopologicalSpace Y] [T2Space Y]
+    (f : X -> Y) (hf : Continuous f) :
+    IsCompact (Set.range f) := by
+  sorry
+"""
+
+
+def _lean_result_dict(
+    *,
+    passed: bool,
+    status: LeanCheckStatus,
+    lean_code: str,
+) -> dict[str, object]:
+    return {
+        "status": status.value,
+        "classification": status.value,
+        "passed": passed,
+        "stdout": "",
+        "stderr": "" if passed else "unknown universe level `u`\nUnknown identifier `T2Space`",
+        "sanitized_code": lean_code,
+    }
+
+
 class DatabasePersistenceTests(unittest.TestCase):
     def make_repository(
         self,
@@ -295,6 +342,162 @@ class DatabasePersistenceTests(unittest.TestCase):
             fetched_task = repository.get_task(task.task_id)
             assert fetched_task is not None
             self.assertEqual(fetched_task["validation_verdict"], "HIGH_CONFIDENCE")
+
+    def test_task_summary_uses_passing_best_candidate_without_mixing_failed_score(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, _session_factory = self.make_repository(tmp_dir)
+            pipeline = self.make_pipeline(repository)
+            task = pipeline.create_task(
+                FormalizationInput(
+                    problem=(
+                        "Every continuous function from a compact topological space "
+                        "to a Hausdorff topological space has compact image."
+                    ),
+                    domain_hint="topology",
+                ),
+                status=TaskStatus.VALIDATED,
+            )
+            task.canonical_english = task.original_problem
+            pipeline.persist_task(task)
+
+            failed_candidate = {
+                "candidate_id": "failed-topology-candidate",
+                "theorem_name": "compact_image_fail",
+                "lean_code": FAILING_TOPOLOGY_LEAN,
+                "imports": [
+                    "Mathlib.Topology.Compactness.Compact",
+                    "Mathlib.Topology.Separation.Basic",
+                ],
+                "formalization_notes": [],
+                "possible_issues": [],
+                "confidence": 0.95,
+            }
+            passed_candidate = {
+                "candidate_id": "passed-topology-candidate",
+                "theorem_name": "compact_image_pass",
+                "lean_code": PASSING_TOPOLOGY_LEAN,
+                "imports": [
+                    "Mathlib.Topology.Defs.Filter",
+                    "Mathlib.Topology.Separation.Hausdorff",
+                    "Mathlib.Data.Set.Basic",
+                    "Mathlib.Logic.Function.Basic",
+                ],
+                "formalization_notes": [],
+                "possible_issues": [],
+                "confidence": 0.9,
+            }
+            repository.save_lean_candidate(task.task_id, failed_candidate)
+            repository.save_lean_candidate(task.task_id, passed_candidate)
+            repository.save_validation_run(
+                failed_candidate["candidate_id"],
+                {
+                    "validation_run_id": "failed-topology-run",
+                    "candidate_id": failed_candidate["candidate_id"],
+                    "lean_typecheck_passed": False,
+                    "hard_gates_passed": False,
+                    "hidden_assumption_passed": False,
+                    "roundtrip_passed": True,
+                    "critic_passed": True,
+                    "small_test_passed": None,
+                    "retrieval_consistency_passed": None,
+                    "score": 1.0,
+                    "normalized_score": 1.0,
+                    "verdict": "HIGH_CONFIDENCE",
+                    "report": {
+                        "lean_check_result": _lean_result_dict(
+                            passed=False,
+                            status=LeanCheckStatus.OTHER_ERROR,
+                            lean_code=FAILING_TOPOLOGY_LEAN,
+                        ),
+                        "hard_gates": {
+                            "passed": False,
+                            "lean_typecheck_passed": False,
+                        },
+                        "scoring": {
+                            "score": 1.0,
+                            "normalized_score": 1.0,
+                            "verdict": "HIGH_CONFIDENCE",
+                        },
+                    },
+                },
+            )
+            repository.save_validation_run(
+                passed_candidate["candidate_id"],
+                {
+                    "validation_run_id": "passed-topology-run",
+                    "candidate_id": passed_candidate["candidate_id"],
+                    "lean_typecheck_passed": True,
+                    "hard_gates_passed": True,
+                    "hidden_assumption_passed": True,
+                    "roundtrip_passed": True,
+                    "critic_passed": True,
+                    "small_test_passed": None,
+                    "retrieval_consistency_passed": None,
+                    "score": 1.0,
+                    "normalized_score": 1.0,
+                    "verdict": "HIGH_CONFIDENCE",
+                    "report": {
+                        "lean_check_result": _lean_result_dict(
+                            passed=True,
+                            status=LeanCheckStatus.PASS_WITH_SORRY,
+                            lean_code=PASSING_TOPOLOGY_LEAN,
+                        ),
+                        "hard_gates": {
+                            "passed": True,
+                            "lean_typecheck_passed": True,
+                        },
+                        "hidden_assumption_check": {"passed": True},
+                        "scoring": {
+                            "score": 1.0,
+                            "normalized_score": 1.0,
+                            "verdict": "HIGH_CONFIDENCE",
+                        },
+                    },
+                },
+            )
+            repository.update_task(
+                task.task_id,
+                {
+                    "status": TaskStatus.REJECTED.value,
+                    "best_candidate_id": failed_candidate["candidate_id"],
+                },
+            )
+
+            fetched_task_record = repository.get_task(task.task_id)
+            assert fetched_task_record is not None
+            self.assertEqual(fetched_task_record["status"], TaskStatus.HUMAN_REVIEW.value)
+            self.assertEqual(
+                fetched_task_record["best_candidate_id"],
+                passed_candidate["candidate_id"],
+            )
+            self.assertEqual(
+                fetched_task_record["lean_check_result"]["classification"],
+                LeanCheckStatus.PASS_WITH_SORRY.value,
+            )
+            self.assertEqual(fetched_task_record["validation_verdict"], "HIGH_CONFIDENCE")
+            self.assertEqual(fetched_task_record["validation_score"], 1.0)
+            failed_record = next(
+                candidate
+                for candidate in fetched_task_record["candidates"]
+                if candidate["candidate_id"] == failed_candidate["candidate_id"]
+            )
+            self.assertEqual(failed_record["validation_score"], 0.0)
+            self.assertEqual(failed_record["validation_verdict"], "REJECTED")
+
+            fetched_task = pipeline.get_task(task.task_id)
+            assert fetched_task is not None
+            self.assertEqual(fetched_task.status, TaskStatus.HUMAN_REVIEW)
+            self.assertIsNotNone(fetched_task.best_candidate)
+            assert fetched_task.best_candidate is not None
+            self.assertEqual(
+                fetched_task.best_candidate.candidate_id,
+                passed_candidate["candidate_id"],
+            )
+            self.assertEqual(fetched_task.validation_score, 1.0)
+            self.assertEqual(fetched_task.validation_verdict, "HIGH_CONFIDENCE")
+            self.assertTrue(fetched_task.lean_check_result["passed"])
 
     def test_sqlite_task_round_trips_timing_trace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

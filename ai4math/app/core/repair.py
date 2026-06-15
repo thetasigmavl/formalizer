@@ -203,6 +203,13 @@ def best_candidate_for_final_status(candidates: Sequence[Any]) -> Any | None:
     return max(candidates, key=_candidate_quality_key)
 
 
+def best_reviewable_candidate(candidates: Sequence[Any]) -> Any | None:
+    reviewable = [candidate for candidate in candidates if candidate_is_reviewable(candidate)]
+    if reviewable:
+        return max(reviewable, key=_candidate_quality_key)
+    return None
+
+
 def candidate_is_reviewable(candidate: Any) -> bool:
     return _passed_lean(candidate) and _validation_verdict(candidate) in ACCEPTABLE_REVIEW_VERDICTS
 

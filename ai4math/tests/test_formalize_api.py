@@ -11,7 +11,7 @@ from unittest.mock import patch
 import httpx
 
 from app.core.config import AppSettings
-from app.core.pipeline import FormalizationPipeline, InMemoryTaskStore
+from app.core.pipeline import FormalizationInput, FormalizationPipeline, InMemoryTaskStore
 from app.core.status import TaskStatus
 from app.lean.checker import LeanCheckResult
 from app.lean.parser import LeanCheckStatus
@@ -25,6 +25,37 @@ from app.llm.errors import (
 )
 from app.llm.mock_provider import MockLLMProvider
 from app.main import create_app
+
+
+PASSING_TOPOLOGY_LEAN = """\
+import Mathlib.Topology.Defs.Filter
+import Mathlib.Topology.Separation.Hausdorff
+import Mathlib.Data.Set.Basic
+import Mathlib.Logic.Function.Basic
+
+universe u v
+
+set_option autoImplicit false
+
+theorem compact_image_pass {X : Type u} {Y : Type v}
+    [TopologicalSpace X] [CompactSpace X] [TopologicalSpace Y] [T2Space Y]
+    (f : X -> Y) (hf : Continuous f) :
+    IsCompact (Set.range f) := by
+  sorry
+"""
+
+FAILING_TOPOLOGY_LEAN = """\
+import Mathlib.Topology.Compactness.Compact
+import Mathlib.Topology.Separation.Basic
+
+set_option autoImplicit false
+
+theorem compact_image_fail {X : Type u} {Y : Type v}
+    [TopologicalSpace X] [CompactSpace X] [TopologicalSpace Y] [T2Space Y]
+    (f : X -> Y) (hf : Continuous f) :
+    IsCompact (Set.range f) := by
+  sorry
+"""
 
 
 def passing_lean_checker(lean_code: str) -> LeanCheckResult:
@@ -110,6 +141,22 @@ def nonzero_lean_checker(lean_code: str) -> LeanCheckResult:
         sanitized_code=lean_code,
         message=LeanCheckStatus.OTHER_ERROR.value,
     )
+
+
+def lean_result_dict(
+    *,
+    passed: bool,
+    status: LeanCheckStatus,
+    lean_code: str,
+) -> dict[str, object]:
+    return {
+        "status": status.value,
+        "classification": status.value,
+        "passed": passed,
+        "stdout": "",
+        "stderr": "" if passed else "unknown universe level `u`\nUnknown identifier `T2Space`",
+        "sanitized_code": lean_code,
+    }
 
 
 def build_test_client(
@@ -292,6 +339,160 @@ class FormalizeApiTests(unittest.TestCase):
         fetched = response.json()
         self.assertEqual(fetched["task_id"], created["task_id"])
         self.assertEqual(fetched["best_candidate"], final_created["best_candidate"])
+
+    def test_get_formalize_summary_uses_one_passing_best_candidate(self) -> None:
+        asyncio.run(self._test_get_formalize_summary_uses_one_passing_best_candidate())
+
+    async def _test_get_formalize_summary_uses_one_passing_best_candidate(self) -> None:
+        pipeline = FormalizationPipeline(
+            store=InMemoryTaskStore(),
+            llm_client=LLMClient(MockLLMProvider()),
+            lean_checker=passing_lean_checker,
+        )
+        task = pipeline.create_task(
+            FormalizationInput(
+                problem=(
+                    "Every continuous function from a compact topological space "
+                    "to a Hausdorff topological space has compact image."
+                ),
+                domain_hint="topology",
+            ),
+            status=TaskStatus.VALIDATED,
+        )
+        task.canonical_english = task.original_problem
+        pipeline.persist_task(task)
+        failed_candidate = {
+            "candidate_id": "api-failed-topology-candidate",
+            "theorem_name": "compact_image_fail",
+            "lean_code": FAILING_TOPOLOGY_LEAN,
+            "imports": [
+                "Mathlib.Topology.Compactness.Compact",
+                "Mathlib.Topology.Separation.Basic",
+            ],
+            "formalization_notes": [],
+            "possible_issues": [],
+            "confidence": 0.95,
+        }
+        passed_candidate = {
+            "candidate_id": "api-passed-topology-candidate",
+            "theorem_name": "compact_image_pass",
+            "lean_code": PASSING_TOPOLOGY_LEAN,
+            "imports": [
+                "Mathlib.Topology.Defs.Filter",
+                "Mathlib.Topology.Separation.Hausdorff",
+                "Mathlib.Data.Set.Basic",
+                "Mathlib.Logic.Function.Basic",
+            ],
+            "formalization_notes": [],
+            "possible_issues": [],
+            "confidence": 0.9,
+        }
+        pipeline.store.save_lean_candidate(task.task_id, failed_candidate)
+        pipeline.store.save_lean_candidate(task.task_id, passed_candidate)
+        pipeline.store.save_validation_run(
+            failed_candidate["candidate_id"],
+            {
+                "validation_run_id": "api-failed-topology-run",
+                "candidate_id": failed_candidate["candidate_id"],
+                "lean_typecheck_passed": False,
+                "hard_gates_passed": False,
+                "hidden_assumption_passed": False,
+                "roundtrip_passed": True,
+                "critic_passed": True,
+                "small_test_passed": None,
+                "retrieval_consistency_passed": None,
+                "score": 1.0,
+                "normalized_score": 1.0,
+                "verdict": "HIGH_CONFIDENCE",
+                "report": {
+                    "lean_check_result": lean_result_dict(
+                        passed=False,
+                        status=LeanCheckStatus.OTHER_ERROR,
+                        lean_code=FAILING_TOPOLOGY_LEAN,
+                    ),
+                    "hard_gates": {
+                        "passed": False,
+                        "lean_typecheck_passed": False,
+                    },
+                    "scoring": {
+                        "score": 1.0,
+                        "normalized_score": 1.0,
+                        "verdict": "HIGH_CONFIDENCE",
+                    },
+                },
+            },
+        )
+        pipeline.store.save_validation_run(
+            passed_candidate["candidate_id"],
+            {
+                "validation_run_id": "api-passed-topology-run",
+                "candidate_id": passed_candidate["candidate_id"],
+                "lean_typecheck_passed": True,
+                "hard_gates_passed": True,
+                "hidden_assumption_passed": True,
+                "roundtrip_passed": True,
+                "critic_passed": True,
+                "small_test_passed": None,
+                "retrieval_consistency_passed": None,
+                "score": 1.0,
+                "normalized_score": 1.0,
+                "verdict": "HIGH_CONFIDENCE",
+                "report": {
+                    "lean_check_result": lean_result_dict(
+                        passed=True,
+                        status=LeanCheckStatus.PASS_WITH_SORRY,
+                        lean_code=PASSING_TOPOLOGY_LEAN,
+                    ),
+                    "hard_gates": {
+                        "passed": True,
+                        "lean_typecheck_passed": True,
+                    },
+                    "hidden_assumption_check": {"passed": True},
+                    "scoring": {
+                        "score": 1.0,
+                        "normalized_score": 1.0,
+                        "verdict": "HIGH_CONFIDENCE",
+                    },
+                },
+            },
+        )
+        pipeline.store.update_task(
+            task.task_id,
+            {
+                "status": TaskStatus.REJECTED.value,
+                "best_candidate_id": failed_candidate["candidate_id"],
+            },
+        )
+
+        app = create_app(pipeline=pipeline, settings=AppSettings())
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+        ) as client:
+            response = await client.get(f"/formalize/{task.task_id}")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["status"], TaskStatus.HUMAN_REVIEW.value)
+        self.assertEqual(
+            payload["best_candidate"]["candidate_id"],
+            passed_candidate["candidate_id"],
+        )
+        self.assertTrue(payload["lean_check_result"]["passed"])
+        self.assertEqual(
+            payload["lean_check_result"]["classification"],
+            LeanCheckStatus.PASS_WITH_SORRY.value,
+        )
+        self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
+        self.assertEqual(payload["validation_score"], 1.0)
+        failed_payload = next(
+            candidate
+            for candidate in payload["candidates"]
+            if candidate["candidate_id"] == failed_candidate["candidate_id"]
+        )
+        self.assertEqual(failed_payload["validation_verdict"], "REJECTED")
+        self.assertEqual(failed_payload["validation_score"], 0.0)
 
     def test_old_normalizer_response_without_semantic_ir_still_completes(self) -> None:
         asyncio.run(self._test_old_normalizer_response_without_semantic_ir_still_completes())

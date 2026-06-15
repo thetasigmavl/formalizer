@@ -109,6 +109,11 @@ def sanitize_lean_candidate(code: str) -> SanitizedCandidate:
     if not re.search(r"\bset_option\s+autoImplicit\s+(?:=|:=)?\s*false\b", scrubbed):
         normalized = _insert_auto_implicit_false(normalized)
         auto_implicit_inserted = True
+        scrubbed = strip_comments_and_strings(normalized)
+
+    missing_universes = _missing_universe_variables(scrubbed)
+    if missing_universes:
+        normalized = _insert_universe_declaration(normalized, missing_universes)
 
     if not normalized.endswith("\n"):
         normalized += "\n"
@@ -241,3 +246,43 @@ def _insert_auto_implicit_false(code: str) -> str:
 
     lines.insert(insert_at, "set_option autoImplicit false\n\n")
     return "".join(lines)
+
+
+def _missing_universe_variables(source: str) -> tuple[str, ...]:
+    declared = _declared_universe_variables(source)
+    used = _used_universe_variables(source)
+    return tuple(name for name in used if name not in declared)
+
+
+def _declared_universe_variables(source: str) -> set[str]:
+    variables: set[str] = set()
+    for command in re.findall(r"(?m)^\s*universe\s+(.+)$", source):
+        variables.update(re.findall(r"\b[A-Za-z][A-Za-z0-9_']*\b", command))
+    return variables
+
+
+def _used_universe_variables(source: str) -> tuple[str, ...]:
+    variables: list[str] = []
+    for match in re.finditer(
+        r"\b(?:Type|Sort)\s+(?:\((?P<expr>[^)\n]+)\)|(?P<name>[A-Za-z][A-Za-z0-9_']*))",
+        source,
+    ):
+        expression = match.group("expr") or match.group("name") or ""
+        if expression in {"_", "*"}:
+            continue
+        for token in re.findall(r"\b[A-Za-z][A-Za-z0-9_']*\b", expression):
+            if token in {"max", "imax", "succ"}:
+                continue
+            if token not in variables:
+                variables.append(token)
+    return tuple(variables)
+
+
+def _insert_universe_declaration(code: str, variables: tuple[str, ...]) -> str:
+    declaration = f"universe {' '.join(variables)}\n\n"
+    lines = code.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if re.match(r"\s*theorem\b", line):
+            lines.insert(index, declaration)
+            return "".join(lines)
+    return declaration + code

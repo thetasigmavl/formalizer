@@ -54,6 +54,31 @@ theorem topology_compact_image_continuous {X : Type u} {Y : Type v}
   sorry
 """
 
+TOPOLOGY_COMPACT_IMAGE_THEOREM_WITHOUT_UNIVERSES = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem topology_compact_image_continuous {X : Type u} {Y : Type v}
+    [TopologicalSpace X] [CompactSpace X] [TopologicalSpace Y] [T2Space Y]
+    (f : X -> Y) (hf : Continuous f) :
+    IsCompact (Set.range f) := by
+  sorry
+"""
+
+TOPOLOGY_COMPACT_IMAGE_THEOREM_WITH_BAD_BASIC_IMPORT = """\
+import Mathlib.Topology.Compactness.Compact
+import Mathlib.Topology.Separation.Basic
+
+set_option autoImplicit false
+
+theorem topology_compact_image_bad_basic_import {X : Type u} {Y : Type v}
+    [TopologicalSpace X] [CompactSpace X] [TopologicalSpace Y] [T2Space Y]
+    (f : X -> Y) (hf : Continuous f) :
+    IsCompact (Set.range f) := by
+  sorry
+"""
+
 
 def write_minimal_lake_project(project_dir: str | Path) -> None:
     path = Path(project_dir)
@@ -177,6 +202,17 @@ class FakeLeanRunner:
                 1,
                 stdout="",
                 stderr="Candidate.lean:1:0: error: full Mathlib should not be needed in this fixture",
+            )
+
+        if (
+            "topology_compact_image_bad_basic_import" in candidate
+            and "import Mathlib.Topology.Separation.Basic" in candidate
+        ):
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:2:0: error: unknown identifier 'T2Space'",
             )
 
         if "generated_timeout_then_fallback" in candidate and candidate.startswith(
@@ -661,6 +697,50 @@ theorem generated_import_success : True := by
         self.assertEqual(result.import_attempts[0]["attempt"], "catalog_minimized")
         self.assertEqual(result.import_attempts[0]["full_mathlib"], False)
         self.assertIn("topology", result.import_attempts[0]["reason"])
+
+    def test_missing_universe_declarations_are_inserted_before_lean_check(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            TOPOLOGY_COMPACT_IMAGE_THEOREM_WITHOUT_UNIVERSES,
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertFalse(result.full_mathlib_used)
+        self.assertIn("universe u v", runner.candidates[0])
+        self.assertLess(
+            runner.candidates[0].index("universe u v"),
+            runner.candidates[0].index("theorem topology_compact_image_continuous"),
+        )
+        self.assertIn("Mathlib.Topology.Separation.Hausdorff", result.checked_imports)
+
+    def test_bad_topology_basic_import_falls_back_to_hausdorff_catalog(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            TOPOLOGY_COMPACT_IMAGE_THEOREM_WITH_BAD_BASIC_IMPORT,
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertFalse(result.full_mathlib_used)
+        self.assertEqual(
+            [attempt["attempt"] for attempt in result.import_attempts],
+            ["generated", "catalog_minimized"],
+        )
+        self.assertEqual(
+            result.import_attempts[1]["imports"],
+            [
+                "Mathlib.Topology.Defs.Filter",
+                "Mathlib.Topology.Separation.Hausdorff",
+                "Mathlib.Data.Set.Basic",
+                "Mathlib.Logic.Function.Basic",
+            ],
+        )
+        self.assertIn("universe u v", runner.candidates[-1])
+        self.assertIn("Mathlib.Topology.Separation.Hausdorff", runner.candidates[-1])
+        self.assertNotIn("Mathlib.Topology.Separation.Basic", runner.candidates[-1])
 
     def test_real_lean_topology_import_benchmark_uses_narrow_imports(self) -> None:
         self._require_responsive_lake_project()

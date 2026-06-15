@@ -18,6 +18,7 @@ from app.core.observability import log_event
 from app.core.repair import (
     RepairPolicy,
     best_candidate_for_final_status,
+    best_reviewable_candidate,
     build_repair_decision,
     build_repair_error_report,
     candidate_is_reviewable,
@@ -313,13 +314,26 @@ class FormalizationTask:
             for candidate in data.get("candidates") or []
         ]
         best_candidate_id = data.get("best_candidate_id")
-        best_candidate = next(
+        stored_best_candidate = next(
             (candidate for candidate in candidates if candidate.candidate_id == best_candidate_id),
             None,
         )
-        if best_candidate is None and data.get("best_candidate") is not None:
-            best_candidate = CandidateResult.from_dict(data["best_candidate"])
-        diagnostic_candidate = best_candidate or best_candidate_for_final_status(candidates)
+        if (
+            stored_best_candidate is None
+            and data.get("best_candidate") is not None
+        ):
+            stored_best_candidate = CandidateResult.from_dict(data["best_candidate"])
+        reviewable_candidate = best_reviewable_candidate(candidates)
+        best_candidate = (
+            stored_best_candidate
+            if stored_best_candidate is not None
+            and candidate_is_reviewable(stored_best_candidate)
+            else reviewable_candidate
+            if reviewable_candidate is not None
+            and candidate_is_reviewable(reviewable_candidate)
+            else None
+        )
+        selected_candidate = best_candidate or best_candidate_for_final_status(candidates)
         return cls(
             task_id=str(data["task_id"]),
             status=TaskStatus(str(data["status"])),
@@ -339,52 +353,31 @@ class FormalizationTask:
             candidates=candidates,
             best_candidate=best_candidate,
             lean_check_result=(
-                dict(data["lean_check_result"])
+                dict(selected_candidate.lean_check_result)
+                if selected_candidate is not None
+                and selected_candidate.lean_check_result is not None
+                else dict(data["lean_check_result"])
                 if data.get("lean_check_result") is not None
-                else (
-                    dict(diagnostic_candidate.lean_check_result)
-                    if diagnostic_candidate is not None
-                    and diagnostic_candidate.lean_check_result is not None
-                    else None
-                )
+                else None
             ),
             validation_report=(
-                dict(data["validation_report"])
+                selected_candidate.validation_report
+                if selected_candidate is not None
+                else dict(data["validation_report"])
                 if data.get("validation_report") is not None
-                else (
-                    best_candidate.validation_report
-                    if best_candidate is not None
-                    else (
-                        diagnostic_candidate.validation_report
-                        if diagnostic_candidate is not None
-                        else None
-                    )
-                )
+                else None
             ),
             validation_score=_optional_float(
-                data.get("validation_score")
+                selected_candidate.validation_score
+                if selected_candidate is not None
+                else data.get("validation_score")
                 if data.get("validation_score") is not None
-                else (
-                    best_candidate.validation_score
-                    if best_candidate is not None
-                    else (
-                        diagnostic_candidate.validation_score
-                        if diagnostic_candidate is not None
-                        else None
-                    )
-                )
+                else None
             ),
             validation_verdict=(
-                data.get("validation_verdict")
-                or (
-                    best_candidate.validation_verdict
-                    if best_candidate is not None
-                    else (
-                        diagnostic_candidate.validation_verdict
-                        if diagnostic_candidate is not None
-                        else None
-                    )
-                )
+                selected_candidate.validation_verdict
+                if selected_candidate is not None
+                else data.get("validation_verdict")
             ),
             llm_calls=[dict(item) for item in data.get("llm_calls") or []],
             errors=[dict(item) for item in data.get("errors") or []],
@@ -1619,18 +1612,9 @@ class FormalizationPipeline:
         }
 
     def rank_candidates(self, task: FormalizationTask, *, persist: bool = True) -> None:
-        reviewable = [
-            candidate for candidate in task.candidates if candidate_is_reviewable(candidate)
-        ]
-        if reviewable:
-            task.best_candidate = max(
-                reviewable,
-                key=lambda candidate: (
-                    1 if candidate.validation_verdict == "HIGH_CONFIDENCE" else 0,
-                    candidate.validation_score if candidate.validation_score is not None else 0.0,
-                    candidate.confidence,
-                ),
-            )
+        selected_candidate = best_reviewable_candidate(task.candidates)
+        if selected_candidate is not None and candidate_is_reviewable(selected_candidate):
+            task.best_candidate = selected_candidate
             task.lean_check_result = task.best_candidate.lean_check_result
             task.validation_report = task.best_candidate.validation_report
             task.validation_score = task.best_candidate.validation_score
@@ -1673,9 +1657,7 @@ class FormalizationPipeline:
                     {
                         "best_attempt_candidate_id": diagnostic_candidate.candidate_id,
                         "best_attempt_validation_score": diagnostic_candidate.validation_score,
-                        "best_attempt_validation_verdict": (
-                            diagnostic_candidate.validation_verdict
-                        ),
+                        "best_attempt_validation_verdict": diagnostic_candidate.validation_verdict,
                     }
                     if diagnostic_candidate is not None
                     else {}

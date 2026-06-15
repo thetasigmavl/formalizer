@@ -125,7 +125,7 @@ class InMemoryFormalizationRepository:
                 task, candidate = self._find_candidate(candidate_id)
             except RepositoryError:
                 return None
-            record = copy.deepcopy(candidate)
+            record = _candidate_record_for_summary(candidate)
             record["task_id"] = task["task_id"]
             record["task_status"] = task["status"]
             return record
@@ -270,7 +270,7 @@ class InMemoryFormalizationRepository:
     def get_task(self, task_id: str) -> JsonDict | None:
         with self._lock:
             task = self._tasks.get(task_id)
-            return copy.deepcopy(task) if task is not None else None
+            return _task_record_for_summary(task) if task is not None else None
 
     def enqueue_formalize_task(self, task_id: str) -> JsonDict:
         with self._lock:
@@ -817,6 +817,7 @@ class SqlAlchemyFormalizationRepository:
                 .options(
                     selectinload(FormalizationTaskModel.normalized_intent),
                     selectinload(FormalizationTaskModel.retrieved_candidates),
+                    selectinload(FormalizationTaskModel.human_reviews),
                     selectinload(FormalizationTaskModel.candidates).selectinload(
                         LeanCandidateModel.validation_runs
                     ),
@@ -1201,6 +1202,11 @@ def _validation_record(validation: Mapping[str, Any]) -> JsonDict:
         if isinstance(scoring, Mapping):
             normalized_score = scoring.get("normalized_score") or scoring.get("score")
     verdict = _consistent_validation_verdict(validation.get("verdict"), report)
+    score = validation.get("score")
+    if _validation_has_failed_hard_gate(validation, report):
+        score = 0.0
+        normalized_score = 0.0
+        verdict = "REJECTED"
     return {
         "validation_run_id": str(validation.get("validation_run_id") or _new_uuid()),
         "candidate_id": validation.get("candidate_id"),
@@ -1211,11 +1217,31 @@ def _validation_record(validation: Mapping[str, Any]) -> JsonDict:
         "critic_passed": validation.get("critic_passed"),
         "small_test_passed": validation.get("small_test_passed"),
         "retrieval_consistency_passed": validation.get("retrieval_consistency_passed"),
-        "score": validation.get("score"),
+        "score": score,
         "normalized_score": normalized_score,
         "verdict": verdict,
         "report": report,
     }
+
+
+def _validation_has_failed_hard_gate(
+    validation: Mapping[str, Any],
+    report: Mapping[str, Any],
+) -> bool:
+    if validation.get("lean_typecheck_passed") is False:
+        return True
+    if validation.get("hard_gates_passed") is False:
+        return True
+    hard_gates = report.get("hard_gates")
+    if isinstance(hard_gates, Mapping):
+        if hard_gates.get("lean_typecheck_passed") is False:
+            return True
+        if hard_gates.get("passed") is False:
+            return True
+    lean_check = report.get("lean_check_result")
+    if isinstance(lean_check, Mapping) and lean_check.get("passed") is False:
+        return True
+    return False
 
 
 def _consistent_validation_verdict(
@@ -1258,42 +1284,49 @@ def _report_has_no_blocking_validation_issue(report: Mapping[str, Any]) -> bool:
 
 def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
     candidates = [_candidate_model_to_record(candidate) for candidate in task.candidates]
-    best_candidate = next(
+    stored_best_candidate = next(
         (candidate for candidate in candidates if candidate["candidate_id"] == task.best_candidate_id),
         None,
     )
+    reviewable_candidate = _best_reviewable_candidate_record(candidates)
+    best_candidate = (
+        stored_best_candidate
+        if stored_best_candidate is not None and _candidate_record_is_reviewable(stored_best_candidate)
+        else reviewable_candidate
+        if reviewable_candidate is not None
+        and _candidate_record_is_reviewable(reviewable_candidate)
+        else None
+    )
     diagnostic_candidate = best_candidate or _best_candidate_record_for_status(candidates)
-    lean_check_result = (
-        best_candidate.get("lean_check_result")
-        if best_candidate is not None
-        else diagnostic_candidate.get("lean_check_result")
-        if diagnostic_candidate is not None
-        else None
-    )
-    validation_report = (
-        best_candidate.get("validation_report")
-        if best_candidate
-        else diagnostic_candidate.get("validation_report")
-        if diagnostic_candidate is not None
-        else None
-    )
-    validation_score = (
-        best_candidate.get("validation_score")
-        if best_candidate
-        else diagnostic_candidate.get("validation_score")
-        if diagnostic_candidate is not None
-        else None
-    )
-    validation_verdict = (
-        best_candidate.get("validation_verdict")
-        if best_candidate
-        else diagnostic_candidate.get("validation_verdict")
-        if diagnostic_candidate is not None
-        else None
+    if best_candidate is not None:
+        best_candidate_id = best_candidate.get("candidate_id")
+        lean_check_result = best_candidate.get("lean_check_result")
+        validation_report = best_candidate.get("validation_report")
+        validation_score = best_candidate.get("validation_score")
+        validation_verdict = best_candidate.get("validation_verdict")
+    elif diagnostic_candidate is not None:
+        best_candidate_id = None
+        lean_check_result = diagnostic_candidate.get("lean_check_result")
+        validation_report = diagnostic_candidate.get("validation_report")
+        validation_score = diagnostic_candidate.get("validation_score")
+        validation_verdict = diagnostic_candidate.get("validation_verdict")
+    else:
+        best_candidate_id = None
+        lean_check_result = None
+        validation_report = None
+        validation_score = None
+        validation_verdict = None
+    human_reviews = [
+        _human_review_model_to_record(review) for review in task.human_reviews
+    ]
+    status = _summary_status(
+        task.status,
+        best_candidate=best_candidate,
+        human_reviews=human_reviews,
     )
     return {
         "task_id": task.id,
-        "status": task.status,
+        "status": status,
         "original_problem": task.original_problem,
         "original_language": task.original_language,
         "language_hint": task.language_hint,
@@ -1311,17 +1344,90 @@ def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
             for candidate in task.retrieved_candidates
         ],
         "candidates": candidates,
-        "best_candidate_id": task.best_candidate_id,
+        "best_candidate_id": best_candidate_id,
         "lean_check_result": lean_check_result,
         "validation_report": validation_report,
         "validation_score": validation_score,
         "validation_verdict": validation_verdict,
+        "human_reviews": human_reviews,
         "errors": copy.deepcopy(task.errors or []),
         "llm_calls": copy.deepcopy(task.llm_calls or []),
         "timings": copy.deepcopy(task.timings or {}),
         "created_at": _datetime_to_timestamp(task.created_at),
         "updated_at": _datetime_to_timestamp(task.updated_at),
     }
+
+
+def _task_record_for_summary(task: Mapping[str, Any]) -> JsonDict:
+    record = copy.deepcopy(dict(task))
+    candidates = [
+        _candidate_record_for_summary(candidate)
+        for candidate in record.get("candidates") or []
+        if isinstance(candidate, Mapping)
+    ]
+    record["candidates"] = candidates
+    stored_best_candidate = next(
+        (
+            candidate
+            for candidate in candidates
+            if candidate.get("candidate_id") == record.get("best_candidate_id")
+        ),
+        None,
+    )
+    reviewable_candidate = _best_reviewable_candidate_record(candidates)
+    best_candidate = (
+        stored_best_candidate
+        if stored_best_candidate is not None
+        and _candidate_record_is_reviewable(stored_best_candidate)
+        else reviewable_candidate
+        if reviewable_candidate is not None
+        and _candidate_record_is_reviewable(reviewable_candidate)
+        else None
+    )
+    diagnostic_candidate = best_candidate or _best_candidate_record_for_status(candidates)
+    if best_candidate is not None:
+        record["best_candidate_id"] = best_candidate.get("candidate_id")
+        record["lean_check_result"] = copy.deepcopy(best_candidate.get("lean_check_result"))
+        record["validation_report"] = copy.deepcopy(best_candidate.get("validation_report"))
+        record["validation_score"] = best_candidate.get("validation_score")
+        record["validation_verdict"] = best_candidate.get("validation_verdict")
+    elif diagnostic_candidate is not None:
+        record["best_candidate_id"] = None
+        record["lean_check_result"] = copy.deepcopy(diagnostic_candidate.get("lean_check_result"))
+        record["validation_report"] = copy.deepcopy(diagnostic_candidate.get("validation_report"))
+        record["validation_score"] = diagnostic_candidate.get("validation_score")
+        record["validation_verdict"] = diagnostic_candidate.get("validation_verdict")
+    else:
+        record["best_candidate_id"] = None
+        record["lean_check_result"] = None
+        record["validation_report"] = None
+        record["validation_score"] = None
+        record["validation_verdict"] = None
+    record["status"] = _summary_status(
+        record.get("status"),
+        best_candidate=best_candidate,
+        human_reviews=record.get("human_reviews") or [],
+    )
+    return record
+
+
+def _candidate_record_for_summary(candidate: Mapping[str, Any]) -> JsonDict:
+    record = copy.deepcopy(dict(candidate))
+    runs = [
+        _normalize_validation_record_for_summary(run)
+        for run in record.get("validation_runs") or []
+        if isinstance(run, Mapping)
+    ]
+    record["validation_runs"] = runs
+    latest_run = runs[-1] if runs else None
+    if latest_run is not None:
+        lean_check_result = latest_run.get("report", {}).get("lean_check_result")
+        if lean_check_result is not None:
+            record["lean_check_result"] = copy.deepcopy(lean_check_result)
+        record["validation_report"] = copy.deepcopy(latest_run.get("report"))
+        record["validation_score"] = latest_run.get("normalized_score")
+        record["validation_verdict"] = latest_run.get("verdict")
+    return record
 
 
 def _normalized_intent_model_to_record(intent: NormalizedIntentModel) -> JsonDict:
@@ -1393,6 +1499,15 @@ def _best_candidate_record_for_status(candidates: Sequence[Mapping[str, Any]]) -
     return dict(max(candidates, key=_candidate_record_quality_key))
 
 
+def _best_reviewable_candidate_record(
+    candidates: Sequence[Mapping[str, Any]],
+) -> JsonDict | None:
+    reviewable = [candidate for candidate in candidates if _candidate_record_is_reviewable(candidate)]
+    if reviewable:
+        return dict(max(reviewable, key=_candidate_record_quality_key))
+    return None
+
+
 def _candidate_record_quality_key(candidate: Mapping[str, Any]) -> tuple[float, float, float, float, float]:
     verdict = candidate.get("validation_verdict")
     lean = candidate.get("lean_check_result")
@@ -1421,6 +1536,12 @@ def _candidate_record_quality_key(candidate: Mapping[str, Any]) -> tuple[float, 
     )
 
 
+def _candidate_record_is_reviewable(candidate: Mapping[str, Any]) -> bool:
+    lean = candidate.get("lean_check_result")
+    passed_lean = bool(isinstance(lean, Mapping) and lean.get("passed"))
+    return passed_lean and candidate.get("validation_verdict") in {"HUMAN_REVIEW", "HIGH_CONFIDENCE"}
+
+
 def _retrieved_candidate_model_to_record(candidate: RetrievedCandidateModel) -> JsonDict:
     return {
         "id": candidate.id,
@@ -1438,7 +1559,7 @@ def _retrieved_candidate_model_to_record(candidate: RetrievedCandidateModel) -> 
 
 
 def _validation_model_to_record(run: ValidationRunModel) -> JsonDict:
-    return {
+    return _normalize_validation_record_for_summary({
         "validation_run_id": run.id,
         "candidate_id": run.candidate_id,
         "lean_typecheck_passed": run.lean_typecheck_passed,
@@ -1453,7 +1574,60 @@ def _validation_model_to_record(run: ValidationRunModel) -> JsonDict:
         "verdict": run.verdict,
         "report": copy.deepcopy(run.report or {}),
         "created_at": _datetime_to_timestamp(run.created_at),
+    })
+
+
+def _human_review_model_to_record(review: HumanReviewModel) -> JsonDict:
+    return {
+        "review_id": review.id,
+        "task_id": review.task_id,
+        "candidate_id": review.candidate_id,
+        "reviewer": review.reviewer,
+        "decision": review.decision,
+        "notes": review.notes,
+        "reviewed_at": _datetime_to_timestamp(review.reviewed_at),
     }
+
+
+def _summary_status(
+    status: Any,
+    *,
+    best_candidate: Mapping[str, Any] | None,
+    human_reviews: Sequence[Mapping[str, Any]],
+) -> str:
+    current = str(status)
+    if current in {"HUMAN_ACCEPTED", "PENDING", "RUNNING"}:
+        return current
+    if any(
+        isinstance(review, Mapping)
+        and str(review.get("decision")) in {"REJECTED", "ACCEPTED"}
+        for review in human_reviews
+    ):
+        return current
+    if (
+        best_candidate is not None
+        and _candidate_record_is_reviewable(best_candidate)
+        and current in {"VALIDATED", "REJECTED"}
+    ):
+        return "HUMAN_REVIEW"
+    return current
+
+
+def _normalize_validation_record_for_summary(record: Mapping[str, Any]) -> JsonDict:
+    normalized = copy.deepcopy(dict(record))
+    report = normalized.get("report")
+    if not isinstance(report, Mapping):
+        return normalized
+    if _validation_has_failed_hard_gate(normalized, report):
+        normalized["score"] = 0.0
+        normalized["normalized_score"] = 0.0
+        normalized["verdict"] = "REJECTED"
+    else:
+        normalized["verdict"] = _consistent_validation_verdict(
+            normalized.get("verdict"),
+            report,
+        )
+    return normalized
 
 
 def _accepted_formalization_model_to_record(
