@@ -204,6 +204,12 @@ async def wait_for_terminal_task(
             queue = getattr(client._transport.app.state, "formalize_queue", None)
             if wait_for_queue_idle and queue is not None:
                 await queue.wait_until_idle()
+                response = await client.get(f"/formalize/{task_id}", headers=headers)
+                if response.status_code != 200:
+                    raise AssertionError(
+                        f"GET /formalize/{task_id} returned {response.status_code}: {response.text}"
+                    )
+                last_payload = response.json()
             return last_payload
         await asyncio.sleep(0.01)
     raise AssertionError(f"Task {task_id} did not finish; last payload={last_payload}")
@@ -461,6 +467,18 @@ class FormalizeApiTests(unittest.TestCase):
             {
                 "status": TaskStatus.REJECTED.value,
                 "best_candidate_id": failed_candidate["candidate_id"],
+                "errors": [
+                    {
+                        "stage": "validation",
+                        "message": "No generated Lean candidate passed semantic validation",
+                        "details": {
+                            "best_attempt_candidate_id": failed_candidate["candidate_id"],
+                            "best_attempt_validation_score": 1.0,
+                            "best_attempt_validation_verdict": "REJECTED",
+                        },
+                        "retryable": False,
+                    }
+                ],
             },
         )
 
@@ -486,6 +504,7 @@ class FormalizeApiTests(unittest.TestCase):
         )
         self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
         self.assertEqual(payload["validation_score"], 1.0)
+        self.assertEqual(payload["errors"], [])
         failed_payload = next(
             candidate
             for candidate in payload["candidates"]
@@ -493,6 +512,14 @@ class FormalizeApiTests(unittest.TestCase):
         )
         self.assertEqual(failed_payload["validation_verdict"], "REJECTED")
         self.assertEqual(failed_payload["validation_score"], 0.0)
+        self.assertEqual(
+            failed_payload["validation_report"]["scoring"]["verdict"],
+            "REJECTED",
+        )
+        self.assertEqual(
+            failed_payload["validation_report"]["scoring"]["normalized_score"],
+            0.0,
+        )
 
     def test_old_normalizer_response_without_semantic_ir_still_completes(self) -> None:
         asyncio.run(self._test_old_normalizer_response_without_semantic_ir_still_completes())

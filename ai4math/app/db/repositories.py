@@ -1203,10 +1203,18 @@ def _validation_record(validation: Mapping[str, Any]) -> JsonDict:
             normalized_score = scoring.get("normalized_score") or scoring.get("score")
     verdict = _consistent_validation_verdict(validation.get("verdict"), report)
     score = validation.get("score")
+    if score is None:
+        score = normalized_score
     if _validation_has_failed_hard_gate(validation, report):
         score = 0.0
         normalized_score = 0.0
         verdict = "REJECTED"
+    report = _sync_validation_report_scoring(
+        report,
+        score=score,
+        normalized_score=normalized_score,
+        verdict=verdict,
+    )
     return {
         "validation_run_id": str(validation.get("validation_run_id") or _new_uuid()),
         "candidate_id": validation.get("candidate_id"),
@@ -1253,6 +1261,9 @@ def _consistent_validation_verdict(
         return verdict
     scoring_verdict = scoring.get("verdict")
     normalized_score = scoring.get("normalized_score")
+    if normalized_score is None:
+        normalized_score = scoring.get("score")
+    inferred_verdict = _validation_verdict_for_score(normalized_score)
     if (
         verdict == "REJECTED"
         and scoring_verdict in {"HIGH_CONFIDENCE", "HUMAN_REVIEW", "NEEDS_REPAIR"}
@@ -1261,10 +1272,19 @@ def _consistent_validation_verdict(
         and _report_has_no_blocking_validation_issue(report)
     ):
         return scoring_verdict
-    return verdict or scoring_verdict
+    if (
+        (verdict == "REJECTED" or (verdict is None and scoring_verdict == "REJECTED"))
+        and inferred_verdict in {"HIGH_CONFIDENCE", "HUMAN_REVIEW", "NEEDS_REPAIR"}
+        and _report_has_no_blocking_validation_issue(report)
+    ):
+        return inferred_verdict
+    return verdict or scoring_verdict or inferred_verdict
 
 
 def _report_has_no_blocking_validation_issue(report: Mapping[str, Any]) -> bool:
+    policy = report.get("policy_calibration")
+    if isinstance(policy, Mapping) and policy.get("blocking_semantic_drift") is True:
+        return False
     hard_gates = report.get("hard_gates")
     if isinstance(hard_gates, Mapping) and hard_gates.get("passed") is False:
         return False
@@ -1324,6 +1344,7 @@ def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
         best_candidate=best_candidate,
         human_reviews=human_reviews,
     )
+    errors = _summary_errors(task.errors or [], best_candidate=best_candidate)
     return {
         "task_id": task.id,
         "status": status,
@@ -1350,7 +1371,7 @@ def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
         "validation_score": validation_score,
         "validation_verdict": validation_verdict,
         "human_reviews": human_reviews,
-        "errors": copy.deepcopy(task.errors or []),
+        "errors": errors,
         "llm_calls": copy.deepcopy(task.llm_calls or []),
         "timings": copy.deepcopy(task.timings or {}),
         "created_at": _datetime_to_timestamp(task.created_at),
@@ -1407,6 +1428,10 @@ def _task_record_for_summary(task: Mapping[str, Any]) -> JsonDict:
         record.get("status"),
         best_candidate=best_candidate,
         human_reviews=record.get("human_reviews") or [],
+    )
+    record["errors"] = _summary_errors(
+        record.get("errors") or [],
+        best_candidate=best_candidate,
     )
     return record
 
@@ -1627,7 +1652,85 @@ def _normalize_validation_record_for_summary(record: Mapping[str, Any]) -> JsonD
             normalized.get("verdict"),
             report,
         )
+        if normalized.get("normalized_score") is None:
+            scoring = report.get("scoring")
+            if isinstance(scoring, Mapping):
+                normalized["normalized_score"] = (
+                    scoring.get("normalized_score") or scoring.get("score")
+                )
+        if normalized.get("score") is None:
+            normalized["score"] = normalized.get("normalized_score")
+    normalized["report"] = _sync_validation_report_scoring(
+        report,
+        score=normalized.get("score"),
+        normalized_score=normalized.get("normalized_score"),
+        verdict=normalized.get("verdict"),
+    )
     return normalized
+
+
+def _validation_verdict_for_score(value: Any) -> str | None:
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return None
+    if score < 0.55:
+        return "REJECTED"
+    if score < 0.75:
+        return "NEEDS_REPAIR"
+    if score < 0.88:
+        return "HUMAN_REVIEW"
+    return "HIGH_CONFIDENCE"
+
+
+def _summary_errors(
+    errors: Sequence[Mapping[str, Any]],
+    *,
+    best_candidate: Mapping[str, Any] | None,
+) -> list[JsonDict]:
+    if best_candidate is None or not _candidate_record_is_reviewable(best_candidate):
+        return copy.deepcopy(list(errors or []))
+    return [
+        copy.deepcopy(dict(error))
+        for error in errors
+        if isinstance(error, Mapping)
+        and not _is_candidate_selection_failure_error(error)
+    ]
+
+
+def _is_candidate_selection_failure_error(error: Mapping[str, Any]) -> bool:
+    message = str(error.get("message") or "")
+    if "No generated Lean candidate passed" not in message:
+        return False
+    return str(error.get("stage") or "") in {"lean_check", "validation"}
+
+
+def _sync_validation_report_scoring(
+    report: Mapping[str, Any],
+    *,
+    score: Any,
+    normalized_score: Any,
+    verdict: Any,
+) -> JsonDict:
+    synced = copy.deepcopy(dict(report))
+    scoring = synced.get("scoring")
+    if not isinstance(scoring, Mapping):
+        return synced
+    scoring_record = dict(scoring)
+    if score is not None:
+        scoring_record["score"] = score
+    if normalized_score is not None:
+        scoring_record["normalized_score"] = normalized_score
+        breakdown = scoring_record.get("breakdown")
+        if isinstance(breakdown, Mapping):
+            scoring_record["breakdown"] = {
+                **dict(breakdown),
+                "normalized_score": normalized_score,
+            }
+    if verdict is not None:
+        scoring_record["verdict"] = verdict
+    synced["scoring"] = scoring_record
+    return synced
 
 
 def _accepted_formalization_model_to_record(

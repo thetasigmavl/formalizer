@@ -11,6 +11,7 @@ ROUNDTRIP_POINTS = 30.0
 CRITIC_POINTS = 25.0
 STYLE_POINTS = 10.0
 IMPLEMENTED_MAX_POINTS = ROUNDTRIP_POINTS + CRITIC_POINTS + STYLE_POINTS
+REJECTED_SCORE_CAP = 0.54
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,8 @@ def score_validation(
     verdict = _verdict_for_score(normalized)
     if blocking_semantic_drift:
         verdict = "REJECTED"
+        normalized = min(normalized, REJECTED_SCORE_CAP)
+        earned = normalized * IMPLEMENTED_MAX_POINTS
     elif soft_warning_review_floor and verdict in {"REJECTED", "NEEDS_REPAIR"}:
         verdict = "HUMAN_REVIEW"
     if critic_verdict == "FAIL" and verdict == "HIGH_CONFIDENCE":

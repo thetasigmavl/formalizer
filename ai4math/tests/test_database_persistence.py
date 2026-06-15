@@ -342,6 +342,47 @@ class DatabasePersistenceTests(unittest.TestCase):
             fetched_task = repository.get_task(task.task_id)
             assert fetched_task is not None
             self.assertEqual(fetched_task["validation_verdict"], "HIGH_CONFIDENCE")
+            self.assertEqual(
+                fetched_task["validation_report"]["scoring"]["verdict"],
+                "HIGH_CONFIDENCE",
+            )
+
+            repository.save_validation_run(
+                candidate_id,
+                {
+                    "validation_run_id": "validation-run-nested-stale-rejected",
+                    "candidate_id": candidate_id,
+                    "lean_typecheck_passed": True,
+                    "hard_gates_passed": True,
+                    "hidden_assumption_passed": True,
+                    "roundtrip_passed": True,
+                    "critic_passed": True,
+                    "small_test_passed": True,
+                    "retrieval_consistency_passed": True,
+                    "score": 1.0,
+                    "normalized_score": 1.0,
+                    "verdict": None,
+                    "report": {
+                        "hard_gates": {"passed": True},
+                        "hidden_assumption_check": {"passed": True},
+                        "primary_rejection_reason": None,
+                        "issue_taxonomy": [],
+                        "scoring": {
+                            "score": 1.0,
+                            "normalized_score": 1.0,
+                            "verdict": "REJECTED",
+                        },
+                    },
+                },
+            )
+
+            fetched_candidate = repository.get_candidate(candidate_id)
+            assert fetched_candidate is not None
+            self.assertEqual(fetched_candidate["validation_verdict"], "HIGH_CONFIDENCE")
+            self.assertEqual(
+                fetched_candidate["validation_report"]["scoring"]["verdict"],
+                "HIGH_CONFIDENCE",
+            )
 
     def test_task_summary_uses_passing_best_candidate_without_mixing_failed_score(
         self,
@@ -462,6 +503,18 @@ class DatabasePersistenceTests(unittest.TestCase):
                 {
                     "status": TaskStatus.REJECTED.value,
                     "best_candidate_id": failed_candidate["candidate_id"],
+                    "errors": [
+                        {
+                            "stage": "validation",
+                            "message": "No generated Lean candidate passed semantic validation",
+                            "details": {
+                                "best_attempt_candidate_id": failed_candidate["candidate_id"],
+                                "best_attempt_validation_score": 1.0,
+                                "best_attempt_validation_verdict": "REJECTED",
+                            },
+                            "retryable": False,
+                        }
+                    ],
                 },
             )
 
@@ -478,6 +531,7 @@ class DatabasePersistenceTests(unittest.TestCase):
             )
             self.assertEqual(fetched_task_record["validation_verdict"], "HIGH_CONFIDENCE")
             self.assertEqual(fetched_task_record["validation_score"], 1.0)
+            self.assertEqual(fetched_task_record["errors"], [])
             failed_record = next(
                 candidate
                 for candidate in fetched_task_record["candidates"]
@@ -485,6 +539,14 @@ class DatabasePersistenceTests(unittest.TestCase):
             )
             self.assertEqual(failed_record["validation_score"], 0.0)
             self.assertEqual(failed_record["validation_verdict"], "REJECTED")
+            self.assertEqual(
+                failed_record["validation_report"]["scoring"]["verdict"],
+                "REJECTED",
+            )
+            self.assertEqual(
+                failed_record["validation_report"]["scoring"]["normalized_score"],
+                0.0,
+            )
 
             fetched_task = pipeline.get_task(task.task_id)
             assert fetched_task is not None
@@ -498,6 +560,7 @@ class DatabasePersistenceTests(unittest.TestCase):
             self.assertEqual(fetched_task.validation_score, 1.0)
             self.assertEqual(fetched_task.validation_verdict, "HIGH_CONFIDENCE")
             self.assertTrue(fetched_task.lean_check_result["passed"])
+            self.assertEqual(fetched_task.errors, [])
 
     def test_sqlite_task_round_trips_timing_trace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
