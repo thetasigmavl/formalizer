@@ -1477,6 +1477,65 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertEqual(result.normalized_score, 1.0)
         self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
 
+    def test_passed_topology_validation_with_warning_is_not_rejected(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "A continuous image of a compact set in a topological space is compact."
+                    ),
+                    "variables": ["X", "Y", "f", "s"],
+                    "assumptions": ["f is continuous", "s is compact"],
+                    "claim": "The image of s under f is compact.",
+                    "ambiguities": [],
+                    "confidence": 1.0,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 1.0,
+                    "issues": [],
+                    "reasoning": "No semantic drift; only API presentation may vary.",
+                    "confidence": 0.95,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="topology-pass-warning",
+                original_problem=(
+                    "The continuous image of a compact set is compact."
+                ),
+                canonical_english=(
+                    "For topological spaces X and Y, a continuous function f maps "
+                    "every compact set s to a compact image f '' s."
+                ),
+                normalized_intent={
+                    "domain": "topology",
+                    "variables": [
+                        {"name": "X", "type": "Type", "role": "topological_space"},
+                        {"name": "Y", "type": "Type", "role": "topological_space"},
+                        {"name": "f", "type": "X -> Y", "role": "continuous_map"},
+                        {"name": "s", "type": "Set X", "role": "compact_set"},
+                    ],
+                    "assumptions": ["Continuous f", "IsCompact s"],
+                    "claim": "IsCompact (f '' s)",
+                    "formal_choices": ["Use TopologicalSpace, Continuous, IsCompact, Set.image."],
+                    "ambiguities": ["Equivalent Mathlib APIs may express compact image differently."],
+                },
+                lean_code=TOPOLOGY_COMPACT_IMAGE_LEAN,
+                lean_check_result=passing_lean_result(TOPOLOGY_COMPACT_IMAGE_LEAN),
+            )
+        )
+
+        self.assertIn(result.verdict, {"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertTrue(result.hard_gates_passed)
+        self.assertTrue(result.roundtrip_passed)
+        self.assertTrue(result.critic_passed)
+        self.assertGreaterEqual(result.normalized_score, 0.88)
+        self.assertIsNone(result.report["primary_rejection_reason"])
+
 
 def _issue_categories(report: dict[str, object]) -> set[str]:
     issues = report.get("issue_taxonomy")

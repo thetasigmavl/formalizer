@@ -241,6 +241,61 @@ class DatabasePersistenceTests(unittest.TestCase):
                     "TYPE_MISMATCH",
                 )
 
+    def test_validation_report_scoring_verdict_overrides_stale_rejected_top_level_verdict(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, session_factory = self.make_repository(tmp_dir)
+            pipeline = self.make_pipeline(repository)
+            task = pipeline.run(
+                FormalizationInput(problem="The sum of the first n odd numbers is n squared.")
+            )
+            assert task.best_candidate is not None
+            candidate_id = task.best_candidate.candidate_id
+
+            with session_factory() as session:
+                candidate_row = session.get(LeanCandidateModel, candidate_id)
+                assert candidate_row is not None
+                candidate_row.validation_runs.clear()
+                session.commit()
+
+            repository.save_validation_run(
+                candidate_id,
+                {
+                    "validation_run_id": "validation-run-consistency",
+                    "candidate_id": candidate_id,
+                    "lean_typecheck_passed": True,
+                    "hard_gates_passed": True,
+                    "hidden_assumption_passed": True,
+                    "roundtrip_passed": True,
+                    "critic_passed": True,
+                    "small_test_passed": True,
+                    "retrieval_consistency_passed": True,
+                    "score": 1.0,
+                    "normalized_score": 1.0,
+                    "verdict": "REJECTED",
+                    "report": {
+                        "hard_gates": {"passed": True},
+                        "hidden_assumption_check": {"passed": True},
+                        "primary_rejection_reason": None,
+                        "issue_taxonomy": [],
+                        "scoring": {
+                            "score": 1.0,
+                            "normalized_score": 1.0,
+                            "verdict": "HIGH_CONFIDENCE",
+                        },
+                    },
+                },
+            )
+
+            fetched_candidate = repository.get_candidate(candidate_id)
+            assert fetched_candidate is not None
+            self.assertEqual(fetched_candidate["validation_verdict"], "HIGH_CONFIDENCE")
+
+            fetched_task = repository.get_task(task.task_id)
+            assert fetched_task is not None
+            self.assertEqual(fetched_task["validation_verdict"], "HIGH_CONFIDENCE")
+
     def test_sqlite_task_round_trips_timing_trace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             repository, _session_factory = self.make_repository(tmp_dir)

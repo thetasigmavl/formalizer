@@ -196,16 +196,22 @@ class LLMClientTests(unittest.TestCase):
         prompt = load_prompt("formalizer")
         normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v8")
+        self.assertEqual(prompt.version, "v9")
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
         self.assertIn("Prefer `Nat`", prompt.text)
         self.assertIn("Unicode alias `ℕ`", prompt.text)
-        self.assertIn("Prefer a safe narrower import", prompt.text)
-        self.assertIn("Use import Mathlib when a safe", prompt.text)
+        self.assertIn("Prefer safe narrower Mathlib imports", prompt.text)
+        self.assertIn(
+            "Do not output `import Mathlib` for common domains",
+            normalized_text,
+        )
+        self.assertIn("`import Mathlib` is allowed", normalized_text)
         self.assertIn("Mathlib.Algebra.BigOperators.Ring.Finset", prompt.text)
         self.assertIn("Mathlib.Data.Finset.Range", prompt.text)
         self.assertIn("Mathlib.Data.Nat.Basic", prompt.text)
+        self.assertIn("Mathlib.Topology.Compactness.Compact", prompt.text)
+        self.assertIn("Mathlib.Logic.Function.Basic", prompt.text)
         self.assertIn("Mathlib.Algebra.Ring.Basic", prompt.text)
         self.assertIn("Mathlib.Order.Basic", prompt.text)
         self.assertIn("Imports are suggestions for the checker", prompt.text)

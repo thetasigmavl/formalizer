@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ from typing import Sequence
 from unittest.mock import patch
 
 from app.lean.checker import (
+    PROJECT_DIR,
     LeanCheckResult,
     LeanChecker,
     SubprocessLeanCheckerBackend,
@@ -46,9 +48,9 @@ universe u v
 set_option autoImplicit false
 
 theorem topology_compact_image_continuous {X : Type u} {Y : Type v}
-    [TopologicalSpace X] [TopologicalSpace Y] (f : X -> Y) (s : Set X)
-    (hf : Continuous f) (hs : IsCompact s) :
-    IsCompact (f '' s) := by
+    [TopologicalSpace X] [CompactSpace X] [TopologicalSpace Y] [T2Space Y]
+    (f : X -> Y) (hf : Continuous f) :
+    IsCompact (Set.range f) := by
   sorry
 """
 
@@ -258,6 +260,7 @@ class LeanCheckerTests(unittest.TestCase):
         import_strategy: str | None = None,
         fast_path_enabled: bool | None = False,
         fast_path_fallback_enabled: bool | None = None,
+        full_mathlib_fallback_timeout_seconds: float | None = None,
     ) -> tuple[LeanCheckResult, FakeLeanRunner]:
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
@@ -268,6 +271,9 @@ class LeanCheckerTests(unittest.TestCase):
                 import_strategy=import_strategy,
                 fast_path_enabled=fast_path_enabled,
                 fast_path_fallback_enabled=fast_path_fallback_enabled,
+                full_mathlib_fallback_timeout_seconds=(
+                    full_mathlib_fallback_timeout_seconds
+                ),
             ).check(lean_code)
         return result, runner
 
@@ -638,9 +644,8 @@ theorem generated_import_success : True := by
         )
 
         expected_imports = (
-            "Mathlib.Topology.Basic",
-            "Mathlib.Topology.Continuous",
-            "Mathlib.Topology.Compactness.Compact",
+            "Mathlib.Topology.Defs.Filter",
+            "Mathlib.Topology.Separation.Hausdorff",
             "Mathlib.Data.Set.Basic",
             "Mathlib.Logic.Function.Basic",
         )
@@ -656,6 +661,81 @@ theorem generated_import_success : True := by
         self.assertEqual(result.import_attempts[0]["attempt"], "catalog_minimized")
         self.assertEqual(result.import_attempts[0]["full_mathlib"], False)
         self.assertIn("topology", result.import_attempts[0]["reason"])
+
+    def test_real_lean_topology_import_benchmark_uses_narrow_imports(self) -> None:
+        self._require_responsive_lake_project()
+
+        result = LeanChecker(
+            project_dir=PROJECT_DIR,
+            timeout_seconds=float(
+                os.environ.get("AI4MATH_REAL_LEAN_TOPOLOGY_TIMEOUT_SECONDS", "60")
+            ),
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+            full_mathlib_fallback_timeout_seconds=0.0,
+        ).check(TOPOLOGY_COMPACT_IMAGE_THEOREM)
+
+        self.assertTrue(result.passed, result.stderr)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertFalse(result.import_fallback_used)
+        self.assertFalse(result.full_mathlib_used)
+        self.assertEqual(result.import_attempts[0]["attempt"], "catalog_minimized")
+        self.assertFalse(result.import_attempts[0]["full_mathlib"])
+        self.assertIn("Mathlib.Topology.Defs.Filter", result.checked_imports)
+        self.assertIn("Mathlib.Topology.Separation.Hausdorff", result.checked_imports)
+        self.assertIn("Mathlib.Data.Set.Basic", result.checked_imports)
+        self.assertGreaterEqual(result.elapsed_seconds, 0.0)
+
+    def test_universe_and_open_commands_do_not_block_catalog_inference(self) -> None:
+        lean_code = """\
+import Mathlib
+
+universe u
+open Set
+open scoped BigOperators
+
+set_option autoImplicit false
+
+theorem topology_open_commands_do_not_block {X : Type u} [TopologicalSpace X]
+    (s : Set X) (hs : IsCompact s) :
+    IsCompact s := by
+  sorry
+"""
+        result, runner = self.check_with_fake_runner(
+            lean_code,
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertFalse(result.import_fallback_used)
+        self.assertFalse(result.full_mathlib_used)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(result.import_attempts[0]["attempt"], "catalog_minimized")
+        self.assertIn("Mathlib.Topology.Defs.Filter", result.checked_imports)
+        self.assertIn("Mathlib.Data.Set.Basic", result.checked_imports)
+        self.assertIn("open Set", runner.candidates[0])
+        self.assertIn("open scoped BigOperators", runner.candidates[0])
+
+    def _require_responsive_lake_project(self) -> None:
+        try:
+            completed = subprocess.run(
+                ("lake", "env", "lean", "--version"),
+                cwd=PROJECT_DIR,
+                timeout=10,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError:
+            self.skipTest("lake executable is not available for the real Lean benchmark")
+        except subprocess.TimeoutExpired:
+            self.skipTest("lake env lean --version did not return within 10 seconds")
+        if completed.returncode != 0:
+            self.skipTest(
+                "lake env lean is not available for the real Lean benchmark: "
+                + (completed.stderr or completed.stdout).strip()
+            )
 
     def test_mathlib_common_symbols_infer_narrow_imports_without_full_mathlib(self) -> None:
         cases = {
@@ -766,6 +846,32 @@ theorem mathlib_inferred_import_fail_then_fallback (n : Nat) :
             result.import_attempts[1]["status"],
             LeanCheckStatus.PASS_WITH_SORRY.value,
         )
+
+    def test_full_mathlib_fallback_can_be_skipped_by_budget(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem mathlib_inferred_import_fail_then_fallback (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+            full_mathlib_fallback_timeout_seconds=0.0,
+        )
+
+        self.assertFalse(result.passed)
+        self.assertFalse(result.import_fallback_used)
+        self.assertFalse(result.full_mathlib_used)
+        self.assertTrue(result.fallback_skipped_due_budget)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertFalse(runner.candidates[0].startswith("import Mathlib\n\n"))
+        self.assertEqual(result.import_attempts[-1]["status"], "SKIPPED")
+        self.assertTrue(result.import_attempts[-1]["fallback_skipped_due_budget"])
+        self.assertEqual(result.import_attempts[-1]["attempt"], "mathlib_fallback")
 
     def test_mathlib_inferred_import_and_fallback_failure_remains_failed(self) -> None:
         result, runner = self.check_with_fake_runner(

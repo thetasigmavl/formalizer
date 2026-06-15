@@ -1,4 +1,4 @@
-Prompt-Version: v8
+Prompt-Version: v9
 
 # Formalizer
 
@@ -49,8 +49,10 @@ Hard rules:
   making the statement Lean-check by abstraction.
 - Include top-level imports in `lean_code` and list the same modules in
   `imports`.
-- Prefer a safe narrower import when known. Use import Mathlib when a safe
-  narrower import is not known.
+- Prefer safe narrower Mathlib imports by default. Do not output `import
+  Mathlib` for common domains when suitable narrower modules are known.
+- If no safe narrower import is known, `import Mathlib` is allowed, but it is
+  a fallback for backend import planning, not the preferred output.
 - Imports are suggestions for the checker. Import strategy is not part of the
   theorem semantics; specific Mathlib imports vs import Mathlib is not drift.
 
@@ -63,6 +65,12 @@ Useful imports when known:
   `Mathlib.Algebra.BigOperators.Ring.Finset`, plus the domain module
 - List/Set/Function: `Mathlib.Data.List.Basic`, `Mathlib.Data.Set.Basic`,
   `Mathlib.Logic.Function.Basic`
+- topology compactness/continuity: `Mathlib.Topology.Basic`,
+  `Mathlib.Topology.Continuous`, `Mathlib.Topology.Compactness.Compact`,
+  plus `Mathlib.Topology.Separation.Hausdorff` when using `T2Space` or
+  Hausdorff assumptions, and `Mathlib.Data.Set.Basic` /
+  `Mathlib.Logic.Function.Basic` when using `Set`, image notation, or function
+  APIs
 - algebra/order: `Mathlib.Algebra.Group.Basic`,
   `Mathlib.Algebra.Ring.Basic`, `Mathlib.Order.Basic`
 

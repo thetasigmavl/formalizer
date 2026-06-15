@@ -319,7 +319,7 @@ class FormalizationTask:
         )
         if best_candidate is None and data.get("best_candidate") is not None:
             best_candidate = CandidateResult.from_dict(data["best_candidate"])
-        diagnostic_candidate = best_candidate or (candidates[0] if candidates else None)
+        diagnostic_candidate = best_candidate or best_candidate_for_final_status(candidates)
         return cls(
             task_id=str(data["task_id"]),
             status=TaskStatus(str(data["status"])),
@@ -828,6 +828,9 @@ class FormalizationPipeline:
                 ),
                 fast_path_fallback_enabled=(
                     resolved_settings.lean_checker_fast_path_fallback_enabled
+                ),
+                full_mathlib_fallback_timeout_seconds=(
+                    resolved_settings.lean_full_mathlib_fallback_timeout_seconds
                 ),
             )
             self.lean_checker = checker.check
@@ -1376,6 +1379,7 @@ class FormalizationPipeline:
                     },
                 )
 
+            validation_run = _normalize_validation_run_consistency(validation_run)
             validation_run["validation_run_id"] = self.store.save_validation_run(
                 candidate.candidate_id,
                 validation_run,
@@ -1965,6 +1969,50 @@ def _validation_run_for_candidate(
     return validation_run
 
 
+def _normalize_validation_run_consistency(
+    validation_run: Mapping[str, Any],
+) -> JsonDict:
+    run = copy.deepcopy(dict(validation_run))
+    report = run.get("report")
+    if not isinstance(report, Mapping):
+        return run
+    scoring = report.get("scoring")
+    if not isinstance(scoring, Mapping):
+        return run
+    scoring_verdict = scoring.get("verdict")
+    if run.get("normalized_score") is None:
+        normalized_score = scoring.get("normalized_score") or scoring.get("score")
+        if normalized_score is not None:
+            run["normalized_score"] = normalized_score
+    if (
+        run.get("verdict") == "REJECTED"
+        and scoring_verdict in {"HIGH_CONFIDENCE", "HUMAN_REVIEW", "NEEDS_REPAIR"}
+        and _validation_report_has_no_blocking_issue(report)
+    ):
+        run["verdict"] = scoring_verdict
+    elif run.get("verdict") is None and scoring_verdict is not None:
+        run["verdict"] = scoring_verdict
+    return run
+
+
+def _validation_report_has_no_blocking_issue(report: Mapping[str, Any]) -> bool:
+    hard_gates = report.get("hard_gates")
+    if isinstance(hard_gates, Mapping) and hard_gates.get("passed") is False:
+        return False
+    hidden = report.get("hidden_assumption_check")
+    if isinstance(hidden, Mapping) and hidden.get("passed") is False:
+        return False
+    primary = report.get("primary_rejection_reason")
+    if isinstance(primary, Mapping) and primary.get("severity") == "fail":
+        return False
+    issues = report.get("issue_taxonomy")
+    if isinstance(issues, list):
+        for issue in issues:
+            if isinstance(issue, Mapping) and issue.get("severity") == "fail":
+                return False
+    return True
+
+
 def _safe_llm_record(
     record: LLMCallRecord,
     *,
@@ -2353,6 +2401,10 @@ def _exception_lean_result(exc: Exception) -> JsonDict:
         "import_inference_reason": None,
         "full_mathlib_used": False,
         "fallback_warning": None,
+        "full_mathlib_fallback_timeout_seconds": None,
+        "fallback_skipped_due_budget": False,
+        "fallback_timeout": False,
+        "fallback_reason": None,
         "cache_hit": False,
     }
 

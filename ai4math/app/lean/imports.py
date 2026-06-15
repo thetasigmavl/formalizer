@@ -124,6 +124,7 @@ _INIT_SAFE_FORBIDDEN_SUBSTRINGS = (
 _COMMON_SYMBOLS = (
     "TopologicalSpace",
     "CompactSpace",
+    "HausdorffSpace",
     "T2Space",
     "Continuous",
     "ContinuousOn",
@@ -183,7 +184,6 @@ _CATALOG_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
         (
             "TopologicalSpace",
             "CompactSpace",
-            "T2Space",
             "Continuous",
             "ContinuousOn",
             "IsCompact",
@@ -191,9 +191,17 @@ _CATALOG_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
             "IsOpen",
         ),
         (
-            "Mathlib.Topology.Basic",
-            "Mathlib.Topology.Continuous",
-            "Mathlib.Topology.Compactness.Compact",
+            "Mathlib.Topology.Defs.Filter",
+        ),
+    ),
+    (
+        "Hausdorff separation",
+        (
+            "T2Space",
+            "HausdorffSpace",
+        ),
+        (
+            "Mathlib.Topology.Separation.Hausdorff",
         ),
     ),
     (
@@ -355,9 +363,7 @@ _DOMAIN_IMPORTS: dict[str, tuple[str, ...]] = {
     ),
     "ring_theory": ("Mathlib.Algebra.Ring.Basic", "Mathlib.RingTheory.Ideal.Basic"),
     "topology": (
-        "Mathlib.Topology.Basic",
-        "Mathlib.Topology.Continuous",
-        "Mathlib.Topology.Compactness.Compact",
+        "Mathlib.Topology.Defs.Filter",
     ),
 }
 
@@ -1021,7 +1027,9 @@ def infer_narrow_imports(sanitized_code: str) -> ImportInferencePlan:
 
     _modules, _unsafe_tokens, body = _split_top_import_block(sanitized_code)
     scrubbed = strip_comments_and_strings(body)
-    scrubbed = _remove_allowed_set_option_lines(scrubbed)
+    scrubbed = _remove_harmless_top_level_command_lines(
+        _remove_allowed_set_option_lines(scrubbed)
+    )
     command_reason = _unsupported_inference_command_reason(scrubbed)
     if command_reason:
         return ImportInferencePlan(
@@ -1359,6 +1367,7 @@ def _unknown_inference_identifier_reason(source: str, features: Sequence[str]) -
         "Fintype",
         "Function",
         "Group",
+        "HausdorffSpace",
         "Injective",
         "Ideal",
         "IsFiniteMeasure",

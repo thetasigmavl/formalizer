@@ -141,6 +141,11 @@ def _runtime_config(settings: Any, queue: FormalizeQueueService | None) -> dict[
             "lean_checker_fast_path_fallback_enabled",
             None,
         ),
+        "lean_full_mathlib_fallback_timeout_seconds": getattr(
+            settings,
+            "lean_full_mathlib_fallback_timeout_seconds",
+            None,
+        ),
         "formalize_max_concurrent": (
             queue.config.max_concurrent
             if queue is not None

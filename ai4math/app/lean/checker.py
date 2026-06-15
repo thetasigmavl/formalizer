@@ -44,12 +44,16 @@ LEAN_CHECKER_FAST_PATH_ENABLED_ENV = "AI4MATH_LEAN_CHECKER_FAST_PATH_ENABLED"
 LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED_ENV = (
     "AI4MATH_LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED"
 )
+LEAN_FULL_MATHLIB_FALLBACK_TIMEOUT_ENV = (
+    "AI4MATH_LEAN_FULL_MATHLIB_FALLBACK_TIMEOUT_SECONDS"
+)
 DEFAULT_LEAN_CHECKER_BACKEND = "subprocess"
 WORKER_LEAN_CHECKER_BACKEND = "worker"
 SUPPORTED_LEAN_CHECKER_BACKENDS = frozenset(
     {DEFAULT_LEAN_CHECKER_BACKEND, WORKER_LEAN_CHECKER_BACKEND}
 )
 DEFAULT_TIMEOUT_SECONDS = 30.0
+DEFAULT_FULL_MATHLIB_FALLBACK_TIMEOUT_SECONDS = 120.0
 DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS = 30.0
 DEFAULT_WORKER_MAX_CHECKS = 100
 DIRECT_LEAN_COMMAND_KIND = "direct_lean"
@@ -89,6 +93,10 @@ class LeanCheckResult:
     import_inference_reason: str | None = None
     full_mathlib_used: bool = False
     fallback_warning: str | None = None
+    full_mathlib_fallback_timeout_seconds: float | None = None
+    fallback_skipped_due_budget: bool = False
+    fallback_timeout: bool = False
+    fallback_reason: str | None = None
     cache_hit: bool = False
 
     @property
@@ -373,6 +381,7 @@ class LeanChecker:
         import_strategy: str | None = None,
         fast_path_enabled: bool | None = None,
         fast_path_fallback_enabled: bool | None = None,
+        full_mathlib_fallback_timeout_seconds: float | None = None,
     ) -> None:
         self.backend = backend or create_lean_checker_backend(
             backend_name,
@@ -394,6 +403,11 @@ class LeanChecker:
             fast_path_fallback_enabled,
             LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED_ENV,
             default=True,
+        )
+        self.full_mathlib_fallback_timeout_seconds = _resolve_timeout_setting(
+            full_mathlib_fallback_timeout_seconds,
+            LEAN_FULL_MATHLIB_FALLBACK_TIMEOUT_ENV,
+            default=DEFAULT_FULL_MATHLIB_FALLBACK_TIMEOUT_SECONDS,
         )
         self._result_cache: dict[str, LeanCheckResult] = {}
         self._result_cache_order: list[str] = []
@@ -428,6 +442,9 @@ class LeanChecker:
             import_strategy=self.import_strategy,
             fast_path_enabled=self.fast_path_enabled,
             fast_path_fallback_enabled=self.fast_path_fallback_enabled,
+            full_mathlib_fallback_timeout_seconds=(
+                self.full_mathlib_fallback_timeout_seconds
+            ),
             semantic_ir=semantic_ir,
             retrieval_metadata=retrieval_metadata,
         )
@@ -690,6 +707,54 @@ class LeanChecker:
                         fallback_warning=None,
                         inference_plan=first_inferred_plan,
                     )
+                if not _full_mathlib_fallback_budget_allows_attempt(
+                    self.full_mathlib_fallback_timeout_seconds
+                ):
+                    skipped = {
+                        "attempt": plan.name,
+                        "imports": list(plan.modules),
+                        "status": "SKIPPED",
+                        "passed": False,
+                        "returncode": None,
+                        "elapsed_seconds": 0.0,
+                        "reason": (
+                            "full Mathlib fallback skipped because "
+                            f"{LEAN_FULL_MATHLIB_FALLBACK_TIMEOUT_ENV} is 0"
+                        ),
+                        "stderr_summary": "",
+                        "stdout_summary": "",
+                        "original_imports": list(plan.original_modules),
+                        "inferred": plan.inferred,
+                        "import_minimized": plan.import_minimized,
+                        "fallback_used": True,
+                        "full_mathlib": True,
+                        "fallback_skipped_due_budget": True,
+                        "fallback_timeout": False,
+                    }
+                    attempts.append(skipped)
+                    base_result = last_result or _skipped_full_mathlib_result(
+                        sanitized_code,
+                        start,
+                        backend=self.backend,
+                        import_strategy=self.import_strategy,
+                        full_mathlib_fallback_timeout_seconds=(
+                            self.full_mathlib_fallback_timeout_seconds
+                        ),
+                        reason=str(skipped["reason"]),
+                    )
+                    return _annotate_import_strategy_result(
+                        base_result,
+                        start=start,
+                        backend_name=self.backend_name,
+                        import_strategy=self.import_strategy,
+                        attempts=attempts,
+                        plan=last_plan or plan,
+                        fallback_used=False,
+                        fallback_warning=str(skipped["reason"]),
+                        inference_plan=first_inferred_plan,
+                        fallback_skipped_due_budget=True,
+                        fallback_reason=str(skipped["reason"]),
+                    )
                 fallback_warning = (
                     "full Mathlib fallback used after narrow import plans; "
                     "this can be slow and should be diagnosed"
@@ -701,7 +766,14 @@ class LeanChecker:
                 if plan.full_mathlib
                 else rewrite_to_generated_imports(sanitized_code, plan.modules)
             )
-            result = self.backend.check(candidate_code)
+            if plan.full_mathlib:
+                result = _check_backend_with_temporary_timeout(
+                    self.backend,
+                    candidate_code,
+                    self.full_mathlib_fallback_timeout_seconds,
+                )
+            else:
+                result = self.backend.check(candidate_code)
             attempts.append(
                 _import_attempt_record(
                     plan.name,
@@ -715,6 +787,8 @@ class LeanChecker:
                     "original_imports": list(plan.original_modules),
                     "inferred": plan.inferred,
                     "import_minimized": plan.import_minimized,
+                    "fallback_skipped_due_budget": False,
+                    "fallback_timeout": bool(plan.full_mathlib and result.status == LeanCheckStatus.TIMEOUT),
                 }
             )
             last_result = result
@@ -730,6 +804,10 @@ class LeanChecker:
                     fallback_used=attempt_fallback_used,
                     fallback_warning=fallback_warning,
                     inference_plan=first_inferred_plan,
+                    fallback_timeout=bool(
+                        plan.full_mathlib and result.status == LeanCheckStatus.TIMEOUT
+                    ),
+                    fallback_reason=fallback_warning if plan.full_mathlib else None,
                 )
             if not plan.fallback:
                 prior_plan_issue = True
@@ -744,6 +822,10 @@ class LeanChecker:
                     fallback_used=attempt_fallback_used if plan.fallback else False,
                     fallback_warning=fallback_warning if plan.fallback else None,
                     inference_plan=first_inferred_plan,
+                    fallback_timeout=bool(
+                        plan.full_mathlib and result.status == LeanCheckStatus.TIMEOUT
+                    ),
+                    fallback_reason=fallback_warning if plan.full_mathlib else None,
                 )
 
         if last_result is not None:
@@ -757,6 +839,14 @@ class LeanChecker:
                 fallback_used=bool(last_plan and getattr(last_plan, "fallback", False)),
                 fallback_warning=fallback_warning,
                 inference_plan=first_inferred_plan,
+                fallback_timeout=bool(
+                    last_plan
+                    and getattr(last_plan, "full_mathlib", False)
+                    and last_result.status == LeanCheckStatus.TIMEOUT
+                ),
+                fallback_reason=fallback_warning
+                if last_plan and getattr(last_plan, "full_mathlib", False)
+                else None,
             )
 
         attempts.append(
@@ -773,7 +863,47 @@ class LeanChecker:
                 "full_mathlib": False,
             }
         )
-        mathlib_result = self.backend.check(rewrite_to_mathlib_import(sanitized_code))
+        if not _full_mathlib_fallback_budget_allows_attempt(
+            self.full_mathlib_fallback_timeout_seconds
+        ):
+            reason = (
+                "full Mathlib fallback skipped because "
+                f"{LEAN_FULL_MATHLIB_FALLBACK_TIMEOUT_ENV} is 0"
+            )
+            attempts.append(
+                {
+                    "attempt": "mathlib_fallback",
+                    "imports": ["Mathlib"],
+                    "status": "SKIPPED",
+                    "passed": False,
+                    "returncode": None,
+                    "elapsed_seconds": 0.0,
+                    "reason": reason,
+                    "stderr_summary": "",
+                    "stdout_summary": "",
+                    "fallback_used": True,
+                    "full_mathlib": True,
+                    "fallback_skipped_due_budget": True,
+                    "fallback_timeout": False,
+                }
+            )
+            return _skipped_full_mathlib_result(
+                sanitized_code,
+                start,
+                backend=self.backend,
+                import_strategy=self.import_strategy,
+                full_mathlib_fallback_timeout_seconds=(
+                    self.full_mathlib_fallback_timeout_seconds
+                ),
+                attempts=tuple(attempts),
+                original_imports=original_imports,
+                reason=reason,
+            )
+        mathlib_result = _check_backend_with_temporary_timeout(
+            self.backend,
+            rewrite_to_mathlib_import(sanitized_code),
+            self.full_mathlib_fallback_timeout_seconds,
+        )
         attempts.append(
             _import_attempt_record(
                 "mathlib_fallback",
@@ -795,6 +925,9 @@ class LeanChecker:
             checked_imports=("Mathlib",),
             original_imports=original_imports,
             full_mathlib_used=True,
+            full_mathlib_fallback_timeout_seconds=self.full_mathlib_fallback_timeout_seconds,
+            fallback_timeout=mathlib_result.status == LeanCheckStatus.TIMEOUT,
+            fallback_reason="full Mathlib fallback because no import plans were executable",
             fallback_warning=(
                 "full Mathlib fallback used because no import plans were executable"
             ),
@@ -827,6 +960,7 @@ def check_lean_candidate(
     import_strategy: str | None = None,
     fast_path_enabled: bool | None = None,
     fast_path_fallback_enabled: bool | None = None,
+    full_mathlib_fallback_timeout_seconds: float | None = None,
     semantic_ir: Mapping[str, Any] | None = None,
     retrieval_metadata: Sequence[Mapping[str, Any]] | None = None,
 ) -> LeanCheckResult:
@@ -841,6 +975,7 @@ def check_lean_candidate(
         import_strategy=import_strategy,
         fast_path_enabled=fast_path_enabled,
         fast_path_fallback_enabled=fast_path_fallback_enabled,
+        full_mathlib_fallback_timeout_seconds=full_mathlib_fallback_timeout_seconds,
     )
     try:
         return checker.check(
@@ -946,6 +1081,26 @@ def _resolve_bool_flag(
     )
 
 
+def _resolve_timeout_setting(
+    explicit: float | None,
+    env_name: str,
+    *,
+    default: float,
+) -> float:
+    raw_value: object = explicit
+    if raw_value is None:
+        raw_value = os.environ.get(env_name)
+    if raw_value is None or (isinstance(raw_value, str) and not raw_value.strip()):
+        return float(default)
+    try:
+        timeout = float(raw_value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{env_name} must be a non-negative number") from exc
+    if timeout < 0:
+        raise ValueError(f"{env_name} must be a non-negative number")
+    return timeout
+
+
 def _resolve_worker_command(command: str | Sequence[str] | None = None) -> str | tuple[str, ...] | None:
     if command is not None:
         if isinstance(command, str):
@@ -1018,6 +1173,68 @@ def _coerce_output(value: str | bytes | None) -> str:
     return value
 
 
+def _check_backend_with_temporary_timeout(
+    backend: LeanCheckerBackend,
+    lean_code: str,
+    timeout_seconds: float,
+) -> LeanCheckResult:
+    original_timeout = getattr(backend, "timeout_seconds", None)
+    if original_timeout is None:
+        return backend.check(lean_code)
+    setattr(backend, "timeout_seconds", timeout_seconds)
+    try:
+        return backend.check(lean_code)
+    finally:
+        setattr(backend, "timeout_seconds", original_timeout)
+
+
+def _full_mathlib_fallback_budget_allows_attempt(timeout_seconds: float) -> bool:
+    return timeout_seconds > 0
+
+
+def _skipped_full_mathlib_result(
+    sanitized_code: str,
+    start: float,
+    *,
+    backend: LeanCheckerBackend,
+    import_strategy: str,
+    full_mathlib_fallback_timeout_seconds: float | None = None,
+    attempts: Sequence[Mapping[str, object]] = (),
+    original_imports: Sequence[str] = (),
+    reason: str,
+) -> LeanCheckResult:
+    project_dir = getattr(backend, "project_dir", PROJECT_DIR)
+    backend_name = getattr(backend, "name", DEFAULT_LEAN_CHECKER_BACKEND)
+    timeout_seconds = float(getattr(backend, "timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
+    return LeanCheckResult(
+        status=LeanCheckStatus.TIMEOUT,
+        passed=False,
+        stdout="",
+        stderr=reason,
+        command=(),
+        timeout_seconds=timeout_seconds,
+        returncode=None,
+        elapsed_seconds=time.monotonic() - start,
+        project_dir=str(project_dir),
+        candidate_path=None,
+        sanitized_code=sanitized_code,
+        message=reason,
+        import_strategy=import_strategy,
+        import_attempts=tuple(dict(attempt) for attempt in attempts),
+        import_fallback_used=False,
+        checker_backend=backend_name,
+        checker_command_kind=LAKE_ENV_LEAN_COMMAND_KIND,
+        checked_imports=(),
+        original_imports=tuple(original_imports),
+        full_mathlib_used=False,
+        fallback_warning=reason,
+        full_mathlib_fallback_timeout_seconds=full_mathlib_fallback_timeout_seconds,
+        fallback_skipped_due_budget=True,
+        fallback_timeout=False,
+        fallback_reason=reason,
+    )
+
+
 def _sanitizer_rejection_result(
     exc: SanitizationError,
     *,
@@ -1074,6 +1291,7 @@ def _import_attempt_record(
         "stdout_summary": _diagnostic_summary(result.stdout),
         "fallback_used": fallback_used,
         "full_mathlib": full_mathlib,
+        "fallback_timeout": bool(full_mathlib and result.status == LeanCheckStatus.TIMEOUT),
     }
 
 
@@ -1088,6 +1306,9 @@ def _annotate_import_strategy_result(
     fallback_used: bool,
     fallback_warning: str | None,
     inference_plan: ImportCandidatePlan | None = None,
+    fallback_skipped_due_budget: bool = False,
+    fallback_timeout: bool = False,
+    fallback_reason: str | None = None,
 ) -> LeanCheckResult:
     checked_imports = tuple(plan.modules) if plan is not None else result.checked_imports
     original_imports = (
@@ -1127,8 +1348,18 @@ def _annotate_import_strategy_result(
         import_minimized=import_minimized,
         inferred_imports=inferred_imports,
         import_inference_reason=import_inference_reason,
-        full_mathlib_used=bool(plan and plan.full_mathlib),
+        full_mathlib_used=bool(
+            plan and plan.full_mathlib and not fallback_skipped_due_budget
+        ),
         fallback_warning=fallback_warning,
+        full_mathlib_fallback_timeout_seconds=(
+            result.timeout_seconds
+            if plan is not None and plan.full_mathlib and not fallback_skipped_due_budget
+            else result.full_mathlib_fallback_timeout_seconds
+        ),
+        fallback_skipped_due_budget=fallback_skipped_due_budget,
+        fallback_timeout=bool(fallback_timeout and not fallback_skipped_due_budget),
+        fallback_reason=fallback_reason,
     )
 
 
@@ -1189,6 +1420,7 @@ def _lean_result_cache_key(
     import_strategy: str,
     fast_path_enabled: bool,
     fast_path_fallback_enabled: bool,
+    full_mathlib_fallback_timeout_seconds: float,
     semantic_ir: Mapping[str, Any] | None = None,
     retrieval_metadata: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
@@ -1197,6 +1429,7 @@ def _lean_result_cache_key(
         "import_strategy": import_strategy,
         "fast_path_enabled": fast_path_enabled,
         "fast_path_fallback_enabled": fast_path_fallback_enabled,
+        "full_mathlib_fallback_timeout_seconds": full_mathlib_fallback_timeout_seconds,
         "semantic_ir": semantic_ir or {},
         "retrieval_metadata": list(retrieval_metadata or []),
         "sanitized_code": sanitized_code,
@@ -1254,6 +1487,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"(${LEAN_CHECKER_FAST_PATH_FALLBACK_ENABLED_ENV})."
         ),
     )
+    cli.add_argument(
+        "--full-mathlib-fallback-timeout",
+        type=float,
+        default=None,
+        help=(
+            "Timeout in seconds for full Mathlib fallback only. "
+            f"Defaults to ${LEAN_FULL_MATHLIB_FALLBACK_TIMEOUT_ENV} or "
+            f"{DEFAULT_FULL_MATHLIB_FALLBACK_TIMEOUT_SECONDS}; 0 skips fallback."
+        ),
+    )
     args = cli.parse_args(argv)
 
     if args.file:
@@ -1274,6 +1517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         fast_path_fallback_enabled=(
             False if args.disable_fast_path_fallback else None
         ),
+        full_mathlib_fallback_timeout_seconds=args.full_mathlib_fallback_timeout,
     )
     print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
     return 0 if result.passed else 1
