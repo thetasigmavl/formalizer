@@ -196,7 +196,7 @@ class LLMClientTests(unittest.TestCase):
         prompt = load_prompt("formalizer")
         normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v9")
+        self.assertEqual(prompt.version, "v10")
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
         self.assertIn("Prefer `Nat`", prompt.text)
@@ -258,7 +258,7 @@ class LLMClientTests(unittest.TestCase):
         repair = load_prompt("repair")
 
         self.assertEqual(canonicalizer.version, "v3")
-        self.assertEqual(normalizer.version, "v4")
+        self.assertEqual(normalizer.version, "v5")
         self.assertEqual(repair.version, "v3")
         for prompt in (canonicalizer, normalizer):
             self.assertIn("Return JSON only", prompt.text)
@@ -269,6 +269,7 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn('"quantifiers"', normalizer.text)
         self.assertIn('"theorem_family"', normalizer.text)
         self.assertIn('"mathlib_hints"', normalizer.text)
+        self.assertIn('"probability_ir"', normalizer.text)
         self.assertIn("preserve quantifier order", normalizer.text.lower())
         self.assertIn("random walks", normalizer.text)
         self.assertIn("linear algebra", normalizer.text)

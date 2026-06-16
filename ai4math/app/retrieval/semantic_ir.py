@@ -53,6 +53,47 @@ class DomainRetrievalHints:
     namespaces: tuple[str, ...] = ()
     imports: tuple[str, ...] = ()
     api_names: tuple[str, ...] = ()
+    missing_api: tuple[str, ...] = ()
+
+
+PROBABILITY_RANDOM_WALK_CATALOG: dict[str, tuple[str, ...]] = {
+    "confirmed_modules": (
+        "Mathlib.MeasureTheory.Measure.MeasureSpace",
+        "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+        "Mathlib.Probability.ProbabilityMassFunction.Basic",
+        "Mathlib.Probability.Independence.Basic",
+        "Mathlib.Probability.Process.HittingTime",
+        "Mathlib.Probability.Kernel.Basic",
+        "Mathlib.Probability.BorelCantelli",
+        "Mathlib.Data.Fin.Basic",
+        "Mathlib.Data.Int.Basic",
+        "Mathlib.Data.Set.Basic",
+    ),
+    "confirmed_identifiers": (
+        "MeasureTheory.Measure",
+        "MeasureTheory.IsProbabilityMeasure",
+        "MeasureTheory.ae",
+        "MeasurableSet",
+        "PMF",
+        "Indep",
+        "IndepFun",
+        "iIndepFun",
+        "ProbabilityTheory.Kernel",
+        "ProbabilityTheory.IsMarkovKernel",
+        "MeasureTheory.hittingBtwn",
+        "MeasureTheory.hittingAfter",
+        "Filter.Eventually",
+        "Fin",
+        "Int",
+        "Set.range",
+    ),
+    "missing_api": (
+        "No local Mathlib simple symmetric random walk on Z^d API was found.",
+        "No local Mathlib Polya recurrence theorem identifier was found.",
+        "No local Mathlib canonical recurrence/transience predicate for random walks was found.",
+        "No local Mathlib MarkovChain structure matching discrete-time chains was found.",
+    ),
+}
 
 
 DOMAIN_RETRIEVAL_HINTS: dict[str, DomainRetrievalHints] = {
@@ -112,7 +153,29 @@ DOMAIN_RETRIEVAL_HINTS: dict[str, DomainRetrievalHints] = {
             "transition kernel",
         ),
         namespaces=("MeasureTheory", "ProbabilityTheory", "Filter"),
-        api_names=("Measure", "Kernel", "PMF", "IndepFun", "ae", "Tendsto", "ENNReal"),
+        imports=(
+            "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+            "Mathlib.Probability.ProbabilityMassFunction.Basic",
+            "Mathlib.Probability.Independence.Basic",
+            "Mathlib.Probability.Process.HittingTime",
+            "Mathlib.Probability.Kernel.Basic",
+            "Mathlib.Probability.BorelCantelli",
+        ),
+        api_names=(
+            "Measure",
+            "IsProbabilityMeasure",
+            "Kernel",
+            "IsMarkovKernel",
+            "PMF",
+            "Indep",
+            "IndepFun",
+            "iIndepFun",
+            "ae",
+            "hittingAfter",
+            "hittingBtwn",
+            "Tendsto",
+            "ENNReal",
+        ),
     ),
     "random_walk": DomainRetrievalHints(
         keywords=(
@@ -135,7 +198,29 @@ DOMAIN_RETRIEVAL_HINTS: dict[str, DomainRetrievalHints] = {
             "measure",
         ),
         namespaces=("MeasureTheory", "ProbabilityTheory", "Fin", "Int", "Pi"),
-        api_names=("Measure", "Kernel", "PMF", "Markov", "MarkovChain", "ae", "ENNReal", "Fin", "Int", "Pi"),
+        imports=(
+            "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+            "Mathlib.Probability.ProbabilityMassFunction.Basic",
+            "Mathlib.Probability.Process.HittingTime",
+            "Mathlib.Probability.Kernel.Basic",
+            "Mathlib.Data.Fin.Basic",
+            "Mathlib.Data.Int.Basic",
+        ),
+        api_names=(
+            "Measure",
+            "IsProbabilityMeasure",
+            "Kernel",
+            "IsMarkovKernel",
+            "PMF",
+            "ae",
+            "hittingAfter",
+            "hittingBtwn",
+            "Filter.Eventually",
+            "Fin",
+            "Int",
+            "Pi",
+        ),
+        missing_api=PROBABILITY_RANDOM_WALK_CATALOG["missing_api"],
     ),
     "graph_theory": DomainRetrievalHints(
         keywords=("simple graph", "finite graph", "edge", "clique", "degree"),
@@ -181,28 +266,42 @@ class SemanticRetrievalContext:
     conclusion_kind: str | None = None
     conclusion_strength: str | None = None
     ambiguity_topics: list[str] = field(default_factory=list)
+    missing_api: list[str] = field(default_factory=list)
+    probability_catalog: JsonDict = field(default_factory=dict)
 
     @classmethod
     def from_ir(cls, ir: SemanticIR) -> "SemanticRetrievalContext":
         domain_hints = _domain_hints(ir.domain_tags)
+        probability_terms = _probability_ir_terms(ir)
+        probability_imports = _probability_ir_imports(ir)
+        missing_api = _bounded_unique(
+            [
+                *domain_hints.missing_api,
+                *_probability_ir_missing_api(ir),
+            ],
+            limit=12,
+        )
         return cls(
             theorem_id=ir.theorem_id,
             domain_tags=_unique_sorted(ir.domain_tags),
             theorem_family=ir.theorem_family,
             imports=_bounded_unique(
-                [*ir.mathlib_hints.imports, *domain_hints.imports]
+                [*ir.mathlib_hints.imports, *domain_hints.imports, *probability_imports]
             ),
             namespaces=_bounded_unique(
                 [*ir.mathlib_hints.namespaces, *domain_hints.namespaces]
             ),
             structures=_bounded_unique(ir.mathlib_hints.structures),
             theorem_names=_bounded_unique(ir.mathlib_hints.theorem_names),
-            api_names=_bounded_unique([*ir.mathlib_hints.api_names, *domain_hints.api_names]),
+            api_names=_bounded_unique(
+                [*ir.mathlib_hints.api_names, *domain_hints.api_names, *probability_terms]
+            ),
             expression_hints=_bounded_unique(
                 [
                     *ir.mathlib_hints.expression_hints,
                     *ir.conclusion.expression_hints,
                     *domain_hints.keywords,
+                    *probability_terms,
                 ]
             ),
             target_lean_shape_hints=_bounded_unique(ir.target_lean_shape_hints),
@@ -210,6 +309,16 @@ class SemanticRetrievalContext:
             conclusion_kind=ir.conclusion.kind,
             conclusion_strength=ir.conclusion.strength,
             ambiguity_topics=_bounded_unique(note.topic for note in ir.ambiguity_notes),
+            missing_api=missing_api,
+            probability_catalog=(
+                {
+                    "confirmed_modules": list(PROBABILITY_RANDOM_WALK_CATALOG["confirmed_modules"]),
+                    "confirmed_identifiers": list(PROBABILITY_RANDOM_WALK_CATALOG["confirmed_identifiers"]),
+                    "missing_api": list(missing_api),
+                }
+                if {"probability", "random_walk"} & set(ir.domain_tags)
+                else {}
+            ),
         )
 
     def to_dict(self) -> JsonDict:
@@ -381,6 +490,7 @@ def build_semantic_retrieval_plan(
                     *context.namespaces,
                     *context.api_names,
                     *context.expression_hints,
+                    *context.missing_api,
                 ],
                 limit=16,
             )
@@ -612,6 +722,8 @@ def _semantic_normalized_intent(
                 *ir.target_lean_shape_hints,
                 *ir.mathlib_hints.expression_hints,
                 *ir.conclusion.expression_hints,
+                *_probability_ir_terms(ir),
+                *_probability_ir_missing_api(ir),
             ],
             limit=16,
         ),
@@ -624,6 +736,11 @@ def _semantic_normalized_intent(
             "theorem_family": ir.theorem_family,
             "conclusion_kind": ir.conclusion.kind,
             "assumption_kinds": [assumption.kind for assumption in ir.assumptions],
+            "probability_ir": (
+                ir.probability_ir.to_dict()
+                if ir.probability_ir is not None
+                else None
+            ),
         },
     }
 
@@ -633,6 +750,7 @@ def _domain_hints(domain_tags: Sequence[str]) -> DomainRetrievalHints:
     namespaces: list[str] = []
     imports: list[str] = []
     api_names: list[str] = []
+    missing_api: list[str] = []
     for tag in domain_tags:
         hints = DOMAIN_RETRIEVAL_HINTS.get(tag)
         if hints is None:
@@ -641,11 +759,13 @@ def _domain_hints(domain_tags: Sequence[str]) -> DomainRetrievalHints:
         namespaces.extend(hints.namespaces)
         imports.extend(hints.imports)
         api_names.extend(hints.api_names)
+        missing_api.extend(hints.missing_api)
     return DomainRetrievalHints(
         keywords=tuple(_bounded_unique(keywords, limit=24)),
         namespaces=tuple(_bounded_unique(namespaces, limit=16)),
         imports=tuple(_bounded_unique(imports, limit=8)),
         api_names=tuple(_bounded_unique(api_names, limit=24)),
+        missing_api=tuple(_bounded_unique(missing_api, limit=12)),
     )
 
 
@@ -657,6 +777,7 @@ def _domain_hint_text(domain_tags: Sequence[str]) -> list[str]:
         *hints.namespaces,
         *hints.imports,
         *hints.api_names,
+        *hints.missing_api,
     ]
 
 
@@ -733,6 +854,51 @@ def _assumption_kind_text(ir: SemanticIR) -> list[str]:
     ]
 
 
+def _probability_ir_terms(ir: SemanticIR) -> list[str]:
+    probability_ir = ir.probability_ir
+    if probability_ir is None:
+        return []
+    data = probability_ir.to_dict()
+    terms: list[str] = []
+    for key, value in data.items():
+        if key == "missing_api":
+            continue
+        terms.append(key)
+        terms.extend(_flatten_probability_value(value))
+    return _bounded_unique(terms, limit=40)
+
+
+def _probability_ir_imports(ir: SemanticIR) -> list[str]:
+    if not ({"probability", "random_walk"} & set(ir.domain_tags)):
+        return []
+    return list(PROBABILITY_RANDOM_WALK_CATALOG["confirmed_modules"])
+
+
+def _probability_ir_missing_api(ir: SemanticIR) -> list[str]:
+    probability_ir = ir.probability_ir
+    if probability_ir is None:
+        return []
+    return list(probability_ir.missing_api)
+
+
+def _flatten_probability_value(value: Any) -> list[str]:
+    if isinstance(value, Mapping):
+        parts: list[str] = []
+        for key, item in value.items():
+            parts.append(str(key))
+            parts.extend(_flatten_probability_value(item))
+        return parts
+    if isinstance(value, list):
+        return [
+            item
+            for entry in value
+            for item in _flatten_probability_value(entry)
+        ]
+    if value is None:
+        return []
+    return [str(value)]
+
+
 def _ambiguity_text(ir: SemanticIR) -> list[str]:
     return [
         " ".join(_drop_blank([note.topic, note.description, note.resolution]))
@@ -744,6 +910,7 @@ def _query_terms(query_type: str, ir: SemanticIR, text: str) -> list[str]:
     terms = _tokens(text)
     if query_type == "mathlib_hints":
         terms |= _tokens(" ".join(_mathlib_hint_text(ir.mathlib_hints)))
+        terms |= _tokens(" ".join(_probability_ir_terms(ir)))
     if query_type == "theorem_family":
         terms |= _tokens(ir.theorem_family)
     return _bounded_unique(sorted(terms), limit=32)
@@ -855,6 +1022,7 @@ def _object_terms(ir: SemanticIR) -> set[str]:
                 *_variable_shape_text(ir),
                 *_variable_role_text(ir),
                 *ir.target_lean_shape_hints,
+                *_probability_ir_terms(ir),
             ]
         )
     )
@@ -872,6 +1040,7 @@ def _conclusion_terms(ir: SemanticIR) -> set[str]:
                 ir.conclusion.strength,
                 ir.conclusion.statement,
                 *ir.conclusion.expression_hints,
+                *_probability_ir_terms(ir),
             ]
         )
     )

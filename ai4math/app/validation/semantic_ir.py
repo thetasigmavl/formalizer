@@ -338,6 +338,76 @@ class MathlibHints:
 
 
 @dataclass(frozen=True)
+class ProbabilitySemanticIR:
+    probability_space: JsonDict = field(default_factory=dict)
+    measure: JsonDict = field(default_factory=dict)
+    probability_measure: JsonDict = field(default_factory=dict)
+    events: list[JsonDict] = field(default_factory=list)
+    random_variables: list[JsonDict] = field(default_factory=list)
+    stochastic_processes: list[JsonDict] = field(default_factory=list)
+    distributions: list[JsonDict] = field(default_factory=list)
+    independence: list[JsonDict] = field(default_factory=list)
+    almost_sure: list[JsonDict] = field(default_factory=list)
+    probability_one: list[JsonDict] = field(default_factory=list)
+    expectation: list[JsonDict] = field(default_factory=list)
+    markov_chain: JsonDict = field(default_factory=dict)
+    random_walk: JsonDict = field(default_factory=dict)
+    simple_symmetric_random_walk: JsonDict = field(default_factory=dict)
+    integer_lattice: JsonDict = field(default_factory=dict)
+    lattice_point: JsonDict = field(default_factory=dict)
+    recurrence: JsonDict = field(default_factory=dict)
+    transience: JsonDict = field(default_factory=dict)
+    hitting_time: JsonDict = field(default_factory=dict)
+    return_time: JsonDict = field(default_factory=dict)
+    dimension_parameter: JsonDict = field(default_factory=dict)
+    classification: JsonDict = field(default_factory=dict)
+    missing_api: list[str] = field(default_factory=list)
+    modeling_choices: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        path: str = "probability_ir",
+    ) -> "ProbabilitySemanticIR":
+        data = _require_mapping(data, path)
+        return cls(
+            probability_space=_optional_json_mapping(data, "probability_space", path=path),
+            measure=_optional_json_mapping(data, "measure", path=path),
+            probability_measure=_optional_json_mapping(data, "probability_measure", path=path),
+            events=_optional_mapping_list(data, "events", path=path),
+            random_variables=_optional_mapping_list(data, "random_variables", path=path),
+            stochastic_processes=_optional_mapping_list(data, "stochastic_processes", path=path),
+            distributions=_optional_mapping_list(data, "distributions", path=path),
+            independence=_optional_mapping_list(data, "independence", path=path),
+            almost_sure=_optional_mapping_list(data, "almost_sure", path=path),
+            probability_one=_optional_mapping_list(data, "probability_one", path=path),
+            expectation=_optional_mapping_list(data, "expectation", path=path),
+            markov_chain=_optional_json_mapping(data, "markov_chain", path=path),
+            random_walk=_optional_json_mapping(data, "random_walk", path=path),
+            simple_symmetric_random_walk=_optional_json_mapping(
+                data,
+                "simple_symmetric_random_walk",
+                path=path,
+            ),
+            integer_lattice=_optional_json_mapping(data, "integer_lattice", path=path),
+            lattice_point=_optional_json_mapping(data, "lattice_point", path=path),
+            recurrence=_optional_json_mapping(data, "recurrence", path=path),
+            transience=_optional_json_mapping(data, "transience", path=path),
+            hitting_time=_optional_json_mapping(data, "hitting_time", path=path),
+            return_time=_optional_json_mapping(data, "return_time", path=path),
+            dimension_parameter=_optional_json_mapping(data, "dimension_parameter", path=path),
+            classification=_optional_json_mapping(data, "classification", path=path),
+            missing_api=_optional_str_list(data, "missing_api", path=path),
+            modeling_choices=_optional_str_list(data, "modeling_choices", path=path),
+        )
+
+    def to_dict(self) -> JsonDict:
+        return _drop_empty(asdict(self))
+
+
+@dataclass(frozen=True)
 class ValidationExpectations:
     required_assumption_kinds: list[str] = field(default_factory=list)
     expected_conclusion_kinds: list[str] = field(default_factory=list)
@@ -407,6 +477,7 @@ class SemanticIR:
     mathlib_hints: MathlibHints
     target_lean_shape_hints: list[str]
     validation_expectations: ValidationExpectations
+    probability_ir: ProbabilitySemanticIR | None = None
     version: str = SEMANTIC_IR_VERSION
     metadata: JsonDict = field(default_factory=dict)
 
@@ -454,6 +525,14 @@ class SemanticIR:
             validation_expectations=ValidationExpectations.from_dict(
                 _require_mapping_field(data, "validation_expectations", path=path),
                 path=f"{path}.validation_expectations",
+            ),
+            probability_ir=(
+                ProbabilitySemanticIR.from_dict(
+                    _require_mapping_field(data, "probability_ir", path=path),
+                    path=f"{path}.probability_ir",
+                )
+                if data.get("probability_ir") is not None
+                else _derive_probability_ir_from_raw(data, path=path)
             ),
             version=version,
             metadata=dict(_optional_mapping(data, "metadata", path=path) or {}),
@@ -678,11 +757,12 @@ def canonical_ir_summary(ir: SemanticIR | Mapping[str, Any]) -> str:
     )
     hints = ",".join(_sorted_norm(semantic_ir.mathlib_hints.imports))
     domains = ",".join(_sorted_norm(semantic_ir.domain_tags))
+    probability = _probability_ir_summary(semantic_ir.probability_ir)
     return (
         f"id={_norm(semantic_ir.theorem_id)}|domains={domains}|"
         f"family={_norm(semantic_ir.theorem_family)}|vars={variables}|"
         f"quantifiers={quantifiers}|assumptions={assumptions}|"
-        f"conclusion={conclusion}|imports={hints}"
+        f"conclusion={conclusion}|imports={hints}|probability={probability}"
     )
 
 
@@ -779,6 +859,7 @@ def validate_ir_semantics(
                 path=f"{path}.validation_expectations.requires_human_ambiguity_resolution",
             )
         )
+    diagnostics.extend(_probability_ir_diagnostics(semantic_ir, path=path))
     return _dedupe_diagnostics(diagnostics)
 
 
@@ -963,6 +1044,104 @@ def _ambiguity_diagnostics(expected: SemanticIR, actual: SemanticIR) -> list[IRD
     return []
 
 
+def _probability_ir_diagnostics(semantic_ir: SemanticIR, *, path: str) -> list[IRDiagnostic]:
+    if not ({"probability", "random_walk"} & set(semantic_ir.domain_tags)):
+        return []
+
+    probability_ir = semantic_ir.probability_ir
+    if probability_ir is None:
+        severity = "fail" if "random_walk" in semantic_ir.domain_tags else "warning"
+        return [
+            IRDiagnostic(
+                category="missing_probability_semantic_ir",
+                severity=severity,
+                message=(
+                    "Probability and random-walk intents must use structured "
+                    "probability_ir fields rather than only prose notes."
+                ),
+                path=f"{path}.probability_ir",
+            )
+        ]
+
+    diagnostics: list[IRDiagnostic] = []
+    required_for_probability = (
+        ("probability_space", probability_ir.probability_space),
+        ("measure", probability_ir.measure),
+        ("probability_measure", probability_ir.probability_measure),
+    )
+    for field_name, value in required_for_probability:
+        if not value:
+            diagnostics.append(
+                IRDiagnostic(
+                    category="missing_probability_semantic_ir",
+                    severity="warning",
+                    message=f"Probability IR is missing structured {field_name}.",
+                    path=f"{path}.probability_ir.{field_name}",
+                )
+            )
+
+    if "random_walk" not in semantic_ir.domain_tags:
+        return diagnostics
+
+    required_for_random_walk = (
+        ("stochastic_processes", probability_ir.stochastic_processes),
+        ("random_walk", probability_ir.random_walk),
+        ("simple_symmetric_random_walk", probability_ir.simple_symmetric_random_walk),
+        ("integer_lattice", probability_ir.integer_lattice),
+        ("lattice_point", probability_ir.lattice_point),
+        ("dimension_parameter", probability_ir.dimension_parameter),
+    )
+    for field_name, value in required_for_random_walk:
+        if not value:
+            diagnostics.append(
+                IRDiagnostic(
+                    category="missing_random_walk_semantic_ir",
+                    severity="fail",
+                    message=f"Random-walk IR is missing structured {field_name}.",
+                    path=f"{path}.probability_ir.{field_name}",
+                )
+            )
+
+    has_recurrence_or_transience = bool(probability_ir.recurrence or probability_ir.transience)
+    if not has_recurrence_or_transience:
+        diagnostics.append(
+            IRDiagnostic(
+                category="missing_random_walk_semantic_ir",
+                severity="fail",
+                message="Random-walk IR must include recurrence or transience structure.",
+                path=f"{path}.probability_ir",
+            )
+        )
+
+    classification_text = _norm(str(probability_ir.classification))
+    conclusion_text = _norm(semantic_ir.conclusion.statement)
+    if (
+        ("iff" in conclusion_text or "if and only if" in conclusion_text or "d = 1" in conclusion_text)
+        and not probability_ir.classification
+    ):
+        diagnostics.append(
+            IRDiagnostic(
+                category="missing_random_walk_semantic_ir",
+                severity="fail",
+                message="Random-walk classification statements must include structured classification metadata.",
+                path=f"{path}.probability_ir.classification",
+            )
+        )
+    if probability_ir.classification and not (
+        "1" in classification_text and "2" in classification_text
+    ):
+        diagnostics.append(
+            IRDiagnostic(
+                category="wrong_conclusion",
+                severity="warning",
+                message="Structured random-walk classification does not expose dimensions 1 and 2.",
+                path=f"{path}.probability_ir.classification",
+                evidence={"classification": probability_ir.classification},
+            )
+        )
+    return diagnostics
+
+
 def _quantifier_matches(expected: IRQuantifier, actual: IRQuantifier) -> bool:
     return (
         _norm(expected.kind) == _norm(actual.kind)
@@ -1029,6 +1208,288 @@ def _sorted_norm(values: Iterable[str]) -> list[str]:
     return sorted(_norm(value) for value in values if str(value).strip())
 
 
+def _probability_ir_summary(probability_ir: ProbabilitySemanticIR | None) -> str:
+    if probability_ir is None:
+        return ""
+    data = probability_ir.to_dict()
+    parts: list[str] = []
+    for key in (
+        "probability_space",
+        "measure",
+        "probability_measure",
+        "stochastic_processes",
+        "random_walk",
+        "simple_symmetric_random_walk",
+        "integer_lattice",
+        "lattice_point",
+        "recurrence",
+        "transience",
+        "dimension_parameter",
+        "classification",
+        "missing_api",
+    ):
+        value = data.get(key)
+        if value:
+            parts.append(f"{_norm(key)}:{_norm(str(value))}")
+    return ";".join(parts)
+
+
+def _derive_probability_ir_from_raw(
+    data: Mapping[str, Any],
+    *,
+    path: str,
+) -> ProbabilitySemanticIR | None:
+    domain_tags = _require_domain_tags(data, path=path)
+    if not ({"probability", "random_walk"} & set(domain_tags)):
+        return None
+
+    variables = [
+        item
+        for item in _require_list(data, "variables", path=path)
+        if isinstance(item, Mapping)
+    ]
+    assumptions = [
+        item
+        for item in _require_list(data, "assumptions", path=path)
+        if isinstance(item, Mapping)
+    ]
+    conclusion = _require_mapping_field(data, "conclusion", path=path)
+    mathlib_hints = _require_mapping_field(data, "mathlib_hints", path=path)
+    source_text = _require_str(data, "source_text", path=path)
+    canonical_statement = _require_str(data, "canonical_statement", path=path)
+    theorem_family = _require_str(data, "theorem_family", path=path)
+    text = " ".join(
+        [
+            source_text,
+            canonical_statement,
+            theorem_family,
+            str(conclusion),
+            str(variables),
+            str(assumptions),
+            str(mathlib_hints),
+        ]
+    ).lower()
+    measure_vars = _variables_with_role(variables, "probability_measure")
+    sample_space_vars = _variables_with_role(variables, "sample_space")
+    event_vars = _variables_with_role(variables, "event")
+    rv_vars = _variables_with_role(variables, "random_variable")
+    process_vars = _variables_with_role(variables, "random_walk") or _variables_with_role(
+        variables,
+        "process",
+    )
+    dimension_vars = _variables_with_role(variables, "dimension")
+    lattice_vars = [
+        item
+        for item in variables
+        if "Fin" in str(item.get("type") or "") and "Int" in str(item.get("type") or "")
+    ]
+
+    probability_space = (
+        {
+            "sample_space": _first_name(sample_space_vars) or "Omega",
+            "measure": _first_name(measure_vars) or "P",
+            "assumptions": _assumption_statements_by_kind(assumptions, "probability_space"),
+        }
+        if measure_vars or "probability" in text
+        else {}
+    )
+    measure = (
+        {
+            "name": _first_name(measure_vars) or "P",
+            "type": _first_type(measure_vars) or "Measure Omega",
+        }
+        if measure_vars or "measure" in text
+        else {}
+    )
+    probability_measure = (
+        {
+            "name": _first_name(measure_vars) or "P",
+            "is_probability_measure": True,
+            "mathlib_hint": "MeasureTheory.IsProbabilityMeasure",
+        }
+        if probability_space
+        else {}
+    )
+    random_walk = {}
+    simple_symmetric_random_walk = {}
+    integer_lattice = {}
+    lattice_point = {}
+    dimension_parameter = {}
+    recurrence = {}
+    transience = {}
+    classification = {}
+    missing_api: list[str] = []
+    modeling_choices: list[str] = []
+
+    if "random_walk" in domain_tags or "random walk" in text:
+        process_name = _first_name(process_vars) or "S"
+        fixed_dimension = _fixed_lattice_dimension(text)
+        dimension_name = _first_name(dimension_vars) or ("d" if "z^d" in text else "")
+        state_type = _first_type(lattice_vars) or _first_type(process_vars)
+        random_walk = {
+            "process": process_name,
+            "time_index": "Nat",
+            "state_space": state_type or "Fin d -> Int",
+            "law_assumptions": _assumption_statements_by_kind(assumptions, "random_walk_law"),
+        }
+        simple_symmetric_random_walk = {
+            "process": process_name,
+            "nearest_neighbor": "nearest" in text or "simple" in text,
+            "symmetric": "symmetric" in text,
+            "started_at_origin": "origin" in text or "started at 0" in text,
+        }
+        integer_lattice = {
+            "notation": "Z^d" if "z^d" in text or "integer lattice" in text else "Z",
+            "lean_representation": state_type or "Fin d -> Int",
+        }
+        lattice_point = {
+            "origin": "origin" if "origin" in text else "0",
+            "lean_representation": state_type or "Fin d -> Int",
+        }
+        if dimension_name or fixed_dimension:
+            dimension_parameter = {
+                "name": dimension_name or "fixed_dimension",
+                "type": "Nat",
+                "value": fixed_dimension,
+                "assumptions": _assumption_statements_by_kind(assumptions, "positivity"),
+            }
+        if "recurrent" in text or "recurrence" in text or "infinitely" in text:
+            recurrence = {
+                "return_state": "origin" if "origin" in text else "0",
+                "almost_sure_infinitely_many_returns": True,
+                "expression": "forall ae omega, forall N, exists n >= N, X n omega = origin",
+            }
+        if "transient" in text or "transience" in text or "finitely many" in text:
+            transience = {
+                "return_state": "origin" if "origin" in text else "0",
+                "almost_sure_finitely_many_returns": True,
+            }
+        if "d = 1" in text or "dimension" in text and ("1" in text and "2" in text):
+            classification = {
+                "parameter": dimension_name or "d",
+                "recurrent_iff": "d = 1 or d = 2",
+                "transient_when": "3 <= d" if "3" in text else "",
+                "strength": str(conclusion.get("strength") or ""),
+            }
+        missing_api = [
+            "missing_api: local Mathlib has no standard simple symmetric random walk on Z^d API",
+            "missing_api: local Mathlib has no Polya recurrence theorem identifier",
+            "missing_api: local Mathlib has no canonical random-walk recurrence/transience predicate",
+        ]
+        modeling_choices = [
+            "modeling_choice: represent Z^d lattice points as Fin d -> Int",
+            "modeling_choice: represent recurrence as almost surely infinitely many returns to origin",
+        ]
+
+    return ProbabilitySemanticIR(
+        probability_space=probability_space,
+        measure=measure,
+        probability_measure=probability_measure,
+        events=[_compact_variable(item) for item in event_vars],
+        random_variables=[_compact_variable(item) for item in rv_vars],
+        stochastic_processes=[_compact_variable(item) for item in process_vars],
+        distributions=[
+            {"assumption": str(item.get("statement"))}
+            for item in assumptions
+            if "distribution" in str(item.get("kind") or "").lower()
+        ],
+        independence=[
+            {"assumption": str(item.get("statement"))}
+            for item in assumptions
+            if "independ" in str(item.get("kind") or "").lower()
+        ],
+        almost_sure=(
+            [{"claim": str(conclusion.get("statement") or "")}]
+            if "almost" in text or "ae" in text
+            else []
+        ),
+        probability_one=(
+            [{"claim": str(conclusion.get("statement") or "")}]
+            if "probability one" in text or "almost surely" in text
+            else []
+        ),
+        expectation=(
+            [{"claim": str(conclusion.get("statement") or "")}]
+            if "expectation" in text or "expected" in text
+            else []
+        ),
+        markov_chain={"transition_model": "kernel_or_pmf"} if "markov" in text else {},
+        random_walk=random_walk,
+        simple_symmetric_random_walk=simple_symmetric_random_walk,
+        integer_lattice=integer_lattice,
+        lattice_point=lattice_point,
+        recurrence=recurrence,
+        transience=transience,
+        dimension_parameter=dimension_parameter,
+        classification=classification,
+        missing_api=missing_api,
+        modeling_choices=modeling_choices,
+    )
+
+
+def _variables_with_role(variables: list[Mapping[str, Any]], marker: str) -> list[Mapping[str, Any]]:
+    lowered_marker = marker.lower()
+    return [
+        variable
+        for variable in variables
+        if lowered_marker in str(variable.get("role") or "").lower()
+        or lowered_marker in str(variable.get("type") or "").lower()
+    ]
+
+
+def _fixed_lattice_dimension(text: str) -> str | None:
+    if "one-dimensional" in text or "one dimensional" in text or " z " in f" {text} ":
+        return "1"
+    if "two-dimensional" in text or "two dimensional" in text or "z squared" in text:
+        return "2"
+    if "three-dimensional" in text or "three dimensional" in text or "z cubed" in text:
+        return "3"
+    match = re.search(r"\bFin\s+([0-9]+)\s*->\s*Int\b", text, re.IGNORECASE)
+    if match:
+        return match.group(1)
+    return None
+
+
+def _first_name(variables: list[Mapping[str, Any]]) -> str | None:
+    for variable in variables:
+        name = variable.get("name")
+        if isinstance(name, str) and name.strip():
+            return name
+    return None
+
+
+def _first_type(variables: list[Mapping[str, Any]]) -> str | None:
+    for variable in variables:
+        type_expr = variable.get("type")
+        if isinstance(type_expr, str) and type_expr.strip():
+            return type_expr
+    return None
+
+
+def _compact_variable(variable: Mapping[str, Any]) -> JsonDict:
+    return _drop_empty(
+        {
+            "name": variable.get("name"),
+            "type": variable.get("type"),
+            "role": variable.get("role"),
+            "properties": variable.get("properties"),
+        }
+    )
+
+
+def _assumption_statements_by_kind(
+    assumptions: list[Mapping[str, Any]],
+    marker: str,
+) -> list[str]:
+    lowered_marker = marker.lower()
+    return [
+        str(assumption.get("statement"))
+        for assumption in assumptions
+        if lowered_marker in str(assumption.get("kind") or "").lower()
+        and str(assumption.get("statement") or "").strip()
+    ]
+
+
 def _drop_empty(data: JsonDict) -> JsonDict:
     return {
         key: value
@@ -1050,6 +1511,27 @@ def _optional_mapping(data: Mapping[str, Any], field_name: str, *, path: str) ->
     if not isinstance(value, Mapping):
         raise SemanticIRValidationError(f"{path}.{field_name} must be a JSON object")
     return value
+
+
+def _optional_json_mapping(data: Mapping[str, Any], field_name: str, *, path: str) -> JsonDict:
+    value = _optional_mapping(data, field_name, path=path)
+    return dict(value or {})
+
+
+def _optional_mapping_list(data: Mapping[str, Any], field_name: str, *, path: str) -> list[JsonDict]:
+    value = data.get(field_name)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise SemanticIRValidationError(f"{path}.{field_name} must be a list")
+    items: list[JsonDict] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, Mapping):
+            raise SemanticIRValidationError(
+                f"{path}.{field_name}[{index}] must be a JSON object"
+            )
+        items.append(dict(item))
+    return items
 
 
 def _require_mapping_field(data: Mapping[str, Any], field_name: str, *, path: str) -> Mapping[str, Any]:

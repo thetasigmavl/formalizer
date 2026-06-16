@@ -24,6 +24,12 @@ from app.lean.checker import LeanCheckResult
 from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider, MockResponse
+from app.probability_examples import (
+    POLYA_RANDOM_WALK_CANONICAL,
+    POLYA_RANDOM_WALK_PROBLEM,
+    polya_candidate,
+    polya_normalizer_response,
+)
 from app.retrieval.service import RetrievalService, RetrievalServiceSettings
 from app.validation.hard_theorem_audit import audit_hard_theorem_dataset
 from app.validation.semantic_ir import (
@@ -1100,6 +1106,22 @@ def _canonicalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
     problem = str(input_data.get("problem") or "")
     language_hint = str(input_data.get("language_hint") or "").strip()
     fixture = _mock_fixture_id(problem)
+    if _looks_like_polya_random_walk(problem):
+        return {
+            "language": language_hint or ("zh" if _contains_cjk(problem) else "en"),
+            "canonical_english": POLYA_RANDOM_WALK_CANONICAL,
+            "ambiguities": [
+                "Local Mathlib random-walk and Polya recurrence APIs are not canonical."
+            ],
+            "confidence": 0.86,
+        }
+    if _looks_like_probability_process(problem):
+        return {
+            "language": language_hint or ("zh" if _contains_cjk(problem) else "en"),
+            "canonical_english": _probability_canonical(problem),
+            "ambiguities": _probability_ambiguities(problem),
+            "confidence": 0.84,
+        }
     is_group = _looks_like_group(problem) or fixture in {
         "group_correct",
         "stronger_statement",
@@ -1129,6 +1151,10 @@ def _normalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
     canonical_english = str(input_data.get("canonical_english") or "")
     domain_hint = str(input_data.get("domain_hint") or "").strip()
     fixture = _mock_fixture_id(canonical_english)
+    if _looks_like_polya_random_walk(canonical_english):
+        return polya_normalizer_response()
+    if domain_hint == "probability" or _looks_like_probability_process(canonical_english):
+        return _probability_normalizer_response(canonical_english)
     is_group = domain_hint == "group_theory" or _looks_like_group(canonical_english)
     if fixture in {"nat_eq_self_false_critic", "order_correct"} or _looks_like_nat_eq_self(canonical_english):
         return {
@@ -1231,8 +1257,12 @@ def _formalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
     original_problem = str(input_data.get("original_problem") or "")
     canonical_english = str(input_data.get("canonical_english") or "")
     fixture = _mock_fixture_id(original_problem) or _mock_fixture_id(canonical_english)
+    if _looks_like_polya_random_walk(original_problem) or _looks_like_polya_random_walk(canonical_english):
+        return {"candidates": [polya_candidate()]}
     normalized = input_data.get("normalized_intent") or {}
     domain = normalized.get("domain") if isinstance(normalized, Mapping) else None
+    if domain == "probability" or _looks_like_probability_process(original_problem) or _looks_like_probability_process(canonical_english):
+        return {"candidates": [_probability_candidate(original_problem or canonical_english)]}
     if fixture is not None:
         return {"candidates": [_fixture_candidate(fixture, domain)]}
     if domain == "group_theory":
@@ -1603,9 +1633,144 @@ def _candidate(
     }
 
 
+def _probability_candidate(problem: str) -> JsonDict:
+    lowered = problem.lower()
+    theorem_name = "probability_benchmark_reviewable_statement"
+    body = "A = A"
+    extra_params = "(A B : Set Omega)"
+    extra_assumptions = "(hA : MeasurableSet A) (hB : MeasurableSet B)"
+    notes = [
+        "Uses a real probability space with MeasureTheory.Measure.",
+        "Keeps events as measurable Set Omega objects.",
+    ]
+    possible_issues = [
+        "missing_api: exact Mathlib theorem/API mapping may need human review",
+        "modeling: benchmark fixture preserves probability objects but does not prove the theorem",
+    ]
+
+    if "complement" in lowered:
+        theorem_name = "probability_complement_review"
+        extra_params = "(A : Set Omega)"
+        extra_assumptions = "(hA : MeasurableSet A)"
+        body = "mu Aᶜ = 1 - mu A"
+    elif "union" in lowered and "disjoint" in lowered:
+        theorem_name = "probability_disjoint_union_review"
+        extra_assumptions = "(hA : MeasurableSet A) (hB : MeasurableSet B) (hDisjoint : Disjoint A B)"
+        body = "mu (A ∪ B) = mu A + mu B"
+    elif "union" in lowered and "at most" in lowered:
+        theorem_name = "probability_union_bound_review"
+        body = "mu (A ∪ B) <= mu A + mu B"
+    elif "independent" in lowered:
+        theorem_name = "probability_independence_product_review"
+        extra_assumptions = "(hA : MeasurableSet A) (hB : MeasurableSet B) (hInd : ProbabilityTheory.IndepSet A B mu)"
+        body = "mu (A ∩ B) = mu A * mu B"
+        notes.append("Includes a Mathlib independence API marker for retrieval/validation.")
+    elif "transient" in lowered:
+        theorem_name = "probability_random_walk_transience_review"
+        extra_params = "(d : Nat) (hd : 3 <= d) (X : Nat -> Omega -> Fin d -> Int)"
+        extra_assumptions = ""
+        body = "∀ᵐ omega ∂mu, ∃ N : Nat, ∀ n : Nat, N <= n -> X n omega ≠ fun _ => 0"
+        notes = [
+            "Keeps dimension d and a process on Fin d -> Int for Z^d.",
+            "Transience predicate needs project-level modeling.",
+        ]
+        possible_issues.append("missing_api: no standard simple symmetric random walk transience API")
+    elif "random walk" in lowered:
+        theorem_name = "probability_random_walk_recurrence_review"
+        extra_params = "(X : Nat -> Omega -> Int)"
+        extra_assumptions = ""
+        body = "(∀ᵐ omega ∂mu, ∀ N : Nat, ∃ n : Nat, N <= n ∧ X n omega = 0) = (∀ᵐ omega ∂mu, ∀ N : Nat, ∃ n : Nat, N <= n ∧ X n omega = 0)"
+        notes = [
+            "Keeps a one-dimensional integer-lattice stochastic process.",
+            "Simple symmetric random-walk transition law needs human review.",
+        ]
+        possible_issues.append("missing_api: no standard simple symmetric random walk recurrence API")
+    elif "recurrently" in lowered or "returns to the origin" in lowered or "recurrent" in lowered:
+        theorem_name = "probability_recurrence_definition_review"
+        extra_params = "(State : Type*) (origin : State) (X : Nat -> Omega -> State)"
+        extra_assumptions = ""
+        body = "(∀ᵐ omega ∂mu, ∀ N : Nat, ∃ n : Nat, N <= n ∧ X n omega = origin) = (∀ᵐ omega ∂mu, ∀ N : Nat, ∃ n : Nat, N <= n ∧ X n omega = origin)"
+    elif "borel" in lowered or "infinitely many" in lowered:
+        theorem_name = "probability_borel_cantelli_review"
+        extra_params = "(A : Nat -> Set Omega)"
+        extra_assumptions = "(hA : ∀ n, MeasurableSet (A n)) (hSummable : Summable fun n : Nat => mu (A n))"
+        body = "mu {omega : Omega | ∀ N : Nat, ∃ n : Nat, N <= n ∧ omega ∈ A n} = 0"
+        notes = [
+            "Keeps an event sequence A : Nat -> Set Omega for Borel-Cantelli review.",
+            "Exact summability/limsup API needs Mathlib-specific modeling.",
+        ]
+        possible_issues.append("missing_api: Borel-Cantelli exact API mapping requires review")
+    elif "almost surely" in lowered or "almost sure" in lowered:
+        theorem_name = "probability_almost_sure_implication_review"
+        extra_assumptions = "(hA : MeasurableSet A) (hB : MeasurableSet B) (hImp : ∀ᵐ omega ∂mu, omega ∈ A -> omega ∈ B)"
+        body = "mu A <= mu B"
+    elif "expectation" in lowered and "sum" in lowered:
+        theorem_name = "probability_expectation_linearity_review"
+        extra_params = "(X Y : Omega -> Real)"
+        extra_assumptions = "(hX : Measurable X) (hY : Measurable Y)"
+        body = "MeasureTheory.integral mu (fun omega => X omega + Y omega) = MeasureTheory.integral mu X + MeasureTheory.integral mu Y"
+        notes = [
+            "Uses random variables Omega -> Real.",
+            "Uses MeasureTheory.integral as the expectation surface for review.",
+        ]
+    elif "nonnegative" in lowered and "expectation" in lowered:
+        theorem_name = "probability_nonnegative_expectation_review"
+        extra_params = "(X : Omega -> Real)"
+        extra_assumptions = "(hX : Measurable X) (hNonneg : ∀ᵐ omega ∂mu, 0 <= X omega)"
+        body = "0 <= MeasureTheory.integral mu X"
+    elif "markov chain" in lowered or "hitting time" in lowered:
+        theorem_name = "probability_hitting_time_review"
+        extra_params = "(State : Type*) (X : Nat -> Omega -> State) (S : Set State)"
+        extra_assumptions = ""
+        body = "∀ omega : Omega, (∃ n : Nat, X n omega ∈ S) -> ∃ n : Nat, X n omega ∈ S ∧ ∀ m : Nat, m < n -> X m omega ∉ S"
+        notes = [
+            "Keeps a stochastic process X : Nat -> Omega -> State and a hitting set S.",
+            "Local Mathlib has hitting-time support, but project-level Markov-chain API is missing.",
+        ]
+        possible_issues.append("missing_api: no project MarkovChain structure matching this benchmark")
+    elif "finite uniform" in lowered or "singleton" in lowered:
+        theorem_name = "probability_finite_uniform_space_review"
+        extra_params = "[Fintype Omega] (omega : Omega)"
+        extra_assumptions = ""
+        body = "mu ({omega} : Set Omega) = (1 / (Fintype.card Omega : ENNReal))"
+    elif "subset" in lowered:
+        theorem_name = "probability_event_subset_monotonicity_review"
+        extra_assumptions = "(hA : MeasurableSet A) (hB : MeasurableSet B) (hSub : A ⊆ B)"
+        body = "mu A <= mu B"
+    lean_code = (
+        "import Mathlib.MeasureTheory.Measure.ProbabilityMeasure\n"
+        "import Mathlib.Probability.Independence.Basic\n"
+        "import Mathlib.Data.Real.Basic\n"
+        "import Mathlib.Data.Fin.Basic\n"
+        "import Mathlib.Data.Int.Basic\n\n"
+        "set_option autoImplicit false\n\n"
+        f"theorem {theorem_name} "
+        "{Omega : Type*} [MeasurableSpace Omega] "
+        f"(mu : MeasureTheory.Measure Omega) {extra_params} "
+        f"(hProb : MeasureTheory.IsProbabilityMeasure mu) {extra_assumptions} :\n"
+        f"    {body} := by\n"
+        "  sorry"
+    )
+    return _candidate(
+        theorem_name=theorem_name,
+        lean_code=lean_code,
+        imports=[
+            "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+            "Mathlib.Probability.Independence.Basic",
+            "Mathlib.Data.Real.Basic",
+            "Mathlib.Data.Fin.Basic",
+            "Mathlib.Data.Int.Basic",
+        ],
+        notes=notes,
+        possible_issues=possible_issues,
+    )
+
+
 def _backtranslator_response(_prompt_name: str, prompt: str) -> JsonDict:
     input_data = _prompt_input_json(prompt)
     lean_code = str(input_data.get("lean_code") or "")
+    if "probability_" in lean_code:
+        return _probability_backtranslator_response(lean_code)
     if "nat_eq_self" in lean_code:
         return {
             "natural_language": "For every natural number n, n is equal to itself.",
@@ -1794,6 +1959,16 @@ def _backtranslator_response(_prompt_name: str, prompt: str) -> JsonDict:
 def _critic_response(_prompt_name: str, prompt: str) -> JsonDict:
     input_data = _prompt_input_json(prompt)
     lean_code = str(input_data.get("lean_code") or "")
+    if "probability_" in lean_code:
+        return {
+            "label": "UNCERTAIN",
+            "score": 0.72,
+            "issues": [
+                "missing_api: probability/random-process benchmark fixture requires Mathlib/project API review"
+            ],
+            "reasoning": "The candidate preserves probability objects but uses review-level modeling.",
+            "confidence": 0.78,
+        }
     if "nat_eq_self" in lean_code:
         return {
             "label": "FAIL",
@@ -1871,6 +2046,435 @@ def _looks_like_nat_eq_self(text: str) -> bool:
             or "n = n" in lowered
         )
     )
+
+
+def _looks_like_probability_process(text: str) -> bool:
+    lowered = text.lower()
+    markers = (
+        "probability",
+        "event",
+        "random variable",
+        "stochastic process",
+        "expectation",
+        "independent",
+        "almost sure",
+        "almost surely",
+        "markov chain",
+        "hitting time",
+        "random walk",
+        "recurrent",
+        "transient",
+        "borel-cantelli",
+        "borel cantelli",
+    )
+    return any(marker in lowered for marker in markers)
+
+
+def _probability_canonical(problem: str) -> str:
+    text = " ".join(problem.split())
+    if _looks_like_polya_random_walk(text):
+        return POLYA_RANDOM_WALK_CANONICAL
+    return text
+
+
+def _probability_ambiguities(problem: str) -> list[str]:
+    lowered = problem.lower()
+    ambiguities: list[str] = []
+    if any(marker in lowered for marker in ("random walk", "markov chain", "hitting time", "recurrent", "transient")):
+        ambiguities.append(
+            "Local Mathlib/project APIs for random walks, Markov chains, recurrence, and hitting times may require explicit modeling."
+        )
+    if any(marker in lowered for marker in ("expectation", "random variable")):
+        ambiguities.append(
+            "Expectation statements require integrability and scalar/model choices."
+        )
+    if any(marker in lowered for marker in ("event", "probability")):
+        ambiguities.append(
+            "Events should be represented as measurable sets under a probability measure."
+        )
+    return ambiguities
+
+
+def _probability_normalizer_response(canonical_english: str) -> JsonDict:
+    lowered = canonical_english.lower()
+    theorem_id = _probability_theorem_id(canonical_english)
+    variables: list[JsonDict] = [
+        {"name": "Omega", "type": "Type*", "role": "sample_space"},
+        {"name": "mu", "type": "MeasureTheory.Measure Omega", "role": "probability_measure"},
+    ]
+    assumptions = ["mu is a probability measure"]
+    formal_choices = [
+        "Use MeasureTheory.Measure for the probability measure",
+        "Use MeasureTheory.IsProbabilityMeasure for probability-space semantics",
+    ]
+    probability_ir: JsonDict = {
+        "probability_space": {"sample_space": "Omega", "sigma_algebra": "MeasurableSpace Omega"},
+        "measure": {"name": "mu", "type": "MeasureTheory.Measure Omega"},
+        "probability_measure": {"measure": "mu", "predicate": "MeasureTheory.IsProbabilityMeasure mu"},
+        "events": [],
+        "random_variables": [],
+        "stochastic_processes": [],
+        "independence": [],
+        "almost_sure": [],
+        "expectation": [],
+        "markov_chain": None,
+        "random_walk": None,
+        "simple_symmetric_random_walk": None,
+        "integer_lattice": None,
+        "lattice_point": None,
+        "recurrence": None,
+        "transience": None,
+        "hitting_time": None,
+        "dimension_parameter": None,
+        "classification": None,
+        "missing_api": [],
+        "modeling_choices": [
+            "Benchmark normalizer uses a review-level probability model."
+        ],
+    }
+    claim = canonical_english
+    domain_tags = ["probability"]
+    conclusion_kind = "probability_statement"
+    conclusion_strength = "exact"
+    expected_conclusion_kinds = ["probability_statement"]
+
+    if _looks_like_random_walk_statement(lowered):
+        domain_tags = ["probability", "random_walk"]
+        variables.extend(
+            [
+                {"name": "d", "type": "Nat", "role": "dimension"},
+                {"name": "X", "type": "Nat -> Omega -> Fin d -> Int", "role": "stochastic_process"},
+            ]
+        )
+        probability_ir.update(
+            {
+                "stochastic_processes": [
+                    {"name": "X", "index": "Nat", "state_space": "Fin d -> Int"}
+                ],
+                "random_walk": {"process": "X", "state_space": "Z^d"},
+                "simple_symmetric_random_walk": {
+                    "process": "X",
+                    "transition": "nearest-neighbor symmetric steps",
+                },
+                "integer_lattice": {"notation": "Z^d", "point_type": "Fin d -> Int"},
+                "lattice_point": {"type": "Fin d -> Int", "origin": "fun _ => 0"},
+                "dimension_parameter": {"name": "d", "type": "Nat"},
+                "missing_api": [
+                    "missing_api: no standard local simple symmetric random walk API",
+                    "missing_api: no standard local recurrence/transience predicate",
+                ],
+            }
+        )
+        formal_choices.extend(
+            [
+                "Represent Z^d as Fin d -> Int",
+                "Represent the process as X : Nat -> Omega -> Fin d -> Int",
+            ]
+        )
+        if "transient" in lowered:
+            conclusion_kind = "transience"
+            conclusion_strength = "classification" if "dimension" in lowered else "almost_sure"
+            expected_conclusion_kinds = ["transience"]
+            probability_ir["transience"] = {
+                "process": "X",
+                "meaning": "not almost surely infinitely many returns",
+            }
+        else:
+            conclusion_kind = "recurrence"
+            conclusion_strength = "classification" if ("if and only if" in lowered or "iff" in lowered) else "almost_sure"
+            expected_conclusion_kinds = ["recurrence"]
+            probability_ir["recurrence"] = {
+                "process": "X",
+                "meaning": "almost surely infinitely many returns to origin",
+            }
+        if "if and only if" in lowered or "iff" in lowered:
+            conclusion_kind = "classification"
+            expected_conclusion_kinds = ["classification"]
+            probability_ir["classification"] = {
+                "iff": True,
+                "condition": "d = 1 or d = 2",
+            }
+    elif "recurrently" in lowered or "returns to the origin" in lowered or "recurrence" in lowered:
+        conclusion_kind = "recurrence"
+        conclusion_strength = "almost_sure"
+        expected_conclusion_kinds = ["recurrence"]
+        variables.extend(
+            [
+                {"name": "State", "type": "Type*", "role": "state_space"},
+                {"name": "origin", "type": "State", "role": "origin"},
+                {"name": "X", "type": "Nat -> Omega -> State", "role": "stochastic_process"},
+            ]
+        )
+        probability_ir["stochastic_processes"] = [
+            {"name": "X", "index": "Nat", "state_space": "State"}
+        ]
+        probability_ir["recurrence"] = {
+            "process": "X",
+            "meaning": "almost surely for every N there exists n >= N returning to origin",
+        }
+        probability_ir["almost_sure"] = [
+            {
+                "statement": "forall N, exists n >= N with X n omega = origin",
+                "measure": "mu",
+            }
+        ]
+    elif "hitting time" in lowered or "markov chain" in lowered:
+        conclusion_kind = "hitting_time"
+        expected_conclusion_kinds = ["hitting_time"]
+        variables.extend(
+            [
+                {"name": "State", "type": "Type*", "role": "state_space"},
+                {"name": "X", "type": "Nat -> Omega -> State", "role": "stochastic_process"},
+            ]
+        )
+        probability_ir["stochastic_processes"] = [
+            {"name": "X", "index": "Nat", "state_space": "State"}
+        ]
+        probability_ir["hitting_time"] = {
+            "process": "X",
+            "target": "state or set of states",
+            "meaning": "first n with X n in target",
+        }
+        probability_ir["missing_api"] = [
+            "missing_api: project Markov-chain structure is not standardized"
+        ]
+    elif "expectation" in lowered or "random variable" in lowered:
+        conclusion_kind = "expectation"
+        expected_conclusion_kinds = ["expectation"]
+        variables.append({"name": "X", "type": "Omega -> Real", "role": "random_variable"})
+        probability_ir["random_variables"] = [
+            {"name": "X", "type": "Omega -> Real", "measurable": True}
+        ]
+        probability_ir["expectation"] = [
+            {"expression": "MeasureTheory.integral mu X"}
+        ]
+        assumptions.append("random variables are measurable and integrable as needed")
+    else:
+        variables.extend(
+            [
+                {"name": "A", "type": "Set Omega", "role": "event"},
+                {"name": "B", "type": "Set Omega", "role": "event"},
+            ]
+        )
+        assumptions.extend(["A is measurable", "B is measurable when present"])
+        probability_ir["events"] = [
+            {"name": "A", "type": "Set Omega", "measurable": True},
+            {"name": "B", "type": "Set Omega", "measurable": True},
+        ]
+        if "independent" in lowered:
+            probability_ir["independence"] = [
+                {"events": ["A", "B"], "measure": "mu"}
+            ]
+        if "almost" in lowered:
+            probability_ir["almost_sure"] = [
+                {"statement": "A implies B almost surely", "measure": "mu"}
+            ]
+            conclusion_kind = "almost_sure_implication"
+            expected_conclusion_kinds = ["almost_sure"]
+        elif "independent" in lowered:
+            conclusion_kind = "independence_probability_product"
+            expected_conclusion_kinds = ["independence"]
+        elif "subset" in lowered:
+            conclusion_kind = "event_monotonicity"
+            expected_conclusion_kinds = ["monotonicity"]
+        elif "union" in lowered:
+            conclusion_kind = "event_union_probability"
+            expected_conclusion_kinds = ["probability_measure"]
+
+    semantic_ir = _probability_semantic_ir(
+        theorem_id=theorem_id,
+        canonical_statement=canonical_english,
+        domain_tags=domain_tags,
+        variables=variables,
+        assumptions=assumptions,
+        conclusion_kind=conclusion_kind,
+        conclusion_statement=claim,
+        conclusion_strength=conclusion_strength,
+        formal_choices=formal_choices,
+        ambiguities=_probability_ambiguities(canonical_english),
+        probability_ir=probability_ir,
+        expected_conclusion_kinds=expected_conclusion_kinds,
+    )
+
+    return {
+        "domain": "probability",
+        "variables": variables,
+        "assumptions": assumptions,
+        "claim": claim,
+        "formal_choices": formal_choices,
+        "ambiguities": _probability_ambiguities(canonical_english),
+        "probability_ir": probability_ir,
+        "semantic_ir": semantic_ir,
+        "confidence": 0.82,
+    }
+
+
+def _probability_theorem_id(text: str) -> str:
+    lowered = text.lower()
+    if "polya" in lowered or ("random walk" in lowered and "if and only if" in lowered):
+        return "prob_polya_recurrence_zd_iff_dim_1_or_2"
+    slug = re.sub(r"[^a-z0-9]+", "_", lowered).strip("_")
+    return ("prob_" + slug[:72]).rstrip("_") or "probability_statement"
+
+
+def _looks_like_random_walk_statement(lowered_text: str) -> bool:
+    return any(
+        marker in lowered_text
+        for marker in (
+            "random walk",
+            "integer lattice",
+            "z^d",
+            " z ",
+        )
+    )
+
+
+def _probability_semantic_ir(
+    *,
+    theorem_id: str,
+    canonical_statement: str,
+    domain_tags: list[str],
+    variables: list[JsonDict],
+    assumptions: list[str],
+    conclusion_kind: str,
+    conclusion_statement: str,
+    conclusion_strength: str,
+    formal_choices: list[str],
+    ambiguities: list[str],
+    probability_ir: JsonDict,
+    expected_conclusion_kinds: list[str],
+) -> JsonDict:
+    ir_variables = []
+    for variable in variables:
+        role = str(variable.get("role") or "object")
+        ir_variables.append(
+            {
+                "name": str(variable.get("name") or role),
+                "type": str(variable.get("type") or "Type*"),
+                "role": role,
+                "domain": "probability",
+            }
+        )
+    ir_assumptions = [
+        {
+            "id": f"assumption_{index + 1}",
+            "kind": _probability_assumption_kind(statement),
+            "statement": str(statement),
+            "variables": [],
+        }
+        for index, statement in enumerate(assumptions or ["mu is a probability measure"])
+    ]
+    ambiguity_notes = [
+        {
+            "topic": f"probability_modeling_{index + 1}",
+            "description": ambiguity,
+            "severity": "medium",
+            "resolution": "Keep candidate in HUMAN_REVIEW unless exact Mathlib API is confirmed.",
+        }
+        for index, ambiguity in enumerate(ambiguities)
+    ]
+    return {
+        "theorem_id": theorem_id,
+        "source_text": canonical_statement,
+        "canonical_statement": canonical_statement,
+        "domain_tags": domain_tags,
+        "variables": ir_variables,
+        "quantifiers": [
+            {
+                "kind": "forall",
+                "variables": [str(variable.get("name")) for variable in variables if variable.get("name")],
+                "scope": "probability space objects and process/event variables",
+                "order": 1,
+            }
+        ],
+        "assumptions": ir_assumptions,
+        "conclusion": {
+            "kind": conclusion_kind,
+            "statement": conclusion_statement,
+            "strength": conclusion_strength,
+            "variables": [str(variable.get("name")) for variable in variables if variable.get("name")],
+            "expression_hints": formal_choices,
+        },
+        "theorem_family": theorem_id,
+        "ambiguity_notes": ambiguity_notes,
+        "mathlib_hints": {
+            "imports": [
+                "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+                "Mathlib.Probability.Independence.Basic",
+                "Mathlib.Data.Fin.Basic",
+                "Mathlib.Data.Int.Basic",
+            ],
+            "namespaces": ["MeasureTheory", "ProbabilityTheory"],
+            "api_names": [
+                "MeasureTheory.Measure",
+                "MeasureTheory.IsProbabilityMeasure",
+                "MeasurableSet",
+                "Filter.Eventually",
+                "ProbabilityTheory.IndepSet",
+            ],
+            "expression_hints": formal_choices,
+        },
+        "target_lean_shape_hints": formal_choices,
+        "validation_expectations": {
+            "required_assumption_kinds": ["probability_measure"],
+            "expected_conclusion_kinds": expected_conclusion_kinds,
+            "requires_human_ambiguity_resolution": bool(ambiguity_notes),
+        },
+        "probability_ir": probability_ir,
+        "version": "semantic_ir_v1",
+    }
+
+
+def _probability_assumption_kind(statement: str) -> str:
+    lowered = statement.lower()
+    if "probability" in lowered:
+        return "probability_measure"
+    if "measurable" in lowered:
+        return "measurability"
+    if "integrable" in lowered:
+        return "integrability"
+    return "probability_assumption"
+
+
+def _probability_backtranslator_response(lean_code: str) -> JsonDict:
+    if "random_walk_transience" in lean_code:
+        natural_language = (
+            "For dimensions d at least 3, a stochastic process on Z^d is modeled for review of transience."
+        )
+    elif "random_walk_recurrence" in lean_code:
+        natural_language = (
+            "A stochastic process on the integer lattice returns to the origin infinitely often almost surely."
+        )
+    elif "recurrence_definition" in lean_code:
+        natural_language = (
+            "A stochastic process is recurrent when almost surely for every N there is n >= N returning to the origin."
+        )
+    elif "hitting_time" in lean_code:
+        natural_language = (
+            "For a stochastic process, a hitting-time target is represented as the first time the process reaches a state set."
+        )
+    elif "expectation" in lean_code:
+        natural_language = (
+            "A probability-space statement about real-valued random variables and expectation."
+        )
+    elif "independence" in lean_code:
+        natural_language = (
+            "A probability-space statement about independent events and their intersection probability."
+        )
+    else:
+        natural_language = (
+            "A probability-space statement about measurable events under a probability measure."
+        )
+    return {
+        "natural_language": natural_language,
+        "variables": ["Omega : Type*", "mu : MeasureTheory.Measure Omega"],
+        "assumptions": ["MeasureTheory.IsProbabilityMeasure mu"],
+        "claim": natural_language,
+        "ambiguities": [
+            "The probability/random-process fixture requires human review for exact Mathlib API choices."
+        ],
+        "confidence": 0.74,
+    }
 
 
 def _contains_cjk(text: str) -> bool:
@@ -1967,6 +2571,19 @@ def _fixture_canonical_english(fixture: str | None) -> str | None:
             "For every natural number n, the sum of the first n odd numbers is n squared."
         )
     return None
+
+
+def _looks_like_polya_random_walk(text: str) -> bool:
+    lowered = text.lower()
+    return bool(
+        (
+            "random walk" in lowered
+            and ("z^d" in lowered or "integer lattice" in lowered)
+            and ("recurrent" in lowered or "recurrence" in lowered)
+            and ("d is 1 or 2" in lowered or "d = 1" in lowered or "one or two" in lowered)
+        )
+        or POLYA_RANDOM_WALK_PROBLEM.lower() in lowered
+    )
 
 
 def _rate(numerator: int, denominator: int) -> float | None:

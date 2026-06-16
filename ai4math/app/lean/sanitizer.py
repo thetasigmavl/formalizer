@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any, Mapping
 
 
 class SanitizationError(ValueError):
@@ -20,6 +21,37 @@ class SanitizedCandidate:
     import_inserted: bool
     auto_implicit_inserted: bool
     theorem_count: int
+
+
+def semantic_prelude_allowed_for_intent(intent: Mapping[str, Any] | None) -> bool:
+    """Return whether a scoped semantic prelude is allowed for this candidate.
+
+    This is deliberately narrow. It is for probability/random-walk statements
+    whose Semantic IR needs local semantic objects because Mathlib lacks a
+    standard random-walk API in the checked local catalog.
+    """
+
+    if not isinstance(intent, Mapping):
+        return False
+    tags = set(_intent_domain_tags(intent))
+    if tags & {"probability", "random_walk"}:
+        return True
+    text_parts: list[str] = []
+    for key in ("domain", "claim", "canonical_statement", "theorem_family"):
+        value = intent.get(key)
+        if isinstance(value, str):
+            text_parts.append(value)
+    for key in ("semantic_ir", "expected_ir", "semantic_ir_v1"):
+        nested = intent.get(key)
+        if isinstance(nested, Mapping):
+            if semantic_prelude_allowed_for_intent(nested):
+                return True
+    lowered = " ".join(text_parts).lower()
+    return bool(
+        "random walk" in lowered
+        or "polya" in lowered
+        or "probability" in lowered
+    )
 
 
 _FORBIDDEN_KEYWORDS = (
@@ -39,10 +71,16 @@ _CUSTOM_DECLARATION_KEYWORDS = (
     "instance",
 )
 
+_SEMANTIC_PRELUDE_KEYWORDS = frozenset({"def", "abbrev", "structure"})
+
 _THEOREM_BODY_PATTERN = re.compile(r":=\s*by\s+sorry\s*\Z", re.DOTALL)
 
 
-def sanitize_lean_candidate(code: str) -> SanitizedCandidate:
+def sanitize_lean_candidate(
+    code: str,
+    *,
+    allow_semantic_prelude: bool = False,
+) -> SanitizedCandidate:
     """Normalize a Lean candidate and reject MVP-forbidden constructs.
 
     This is intentionally conservative. The MVP accepts a single theorem whose
@@ -75,6 +113,8 @@ def sanitize_lean_candidate(code: str) -> SanitizedCandidate:
         )
 
     for keyword in _CUSTOM_DECLARATION_KEYWORDS:
+        if allow_semantic_prelude and keyword in _SEMANTIC_PRELUDE_KEYWORDS:
+            continue
         if _contains_keyword(scrubbed, keyword):
             raise SanitizationError(
                 f"Custom declaration is outside the Phase 1 checker scope: {keyword}",
@@ -92,6 +132,9 @@ def sanitize_lean_candidate(code: str) -> SanitizedCandidate:
             "Candidate must contain exactly one theorem declaration",
             reason="MULTIPLE_THEOREMS",
         )
+
+    if allow_semantic_prelude:
+        _validate_semantic_prelude_scope(scrubbed)
 
     if not _THEOREM_BODY_PATTERN.search(scrubbed.strip()):
         raise SanitizationError(
@@ -225,6 +268,46 @@ def _count_keyword(source: str, keyword: str) -> int:
 
 def _keyword_pattern(keyword: str) -> str:
     return rf"(?<![A-Za-z0-9_']){re.escape(keyword)}(?![A-Za-z0-9_'])"
+
+
+def _intent_domain_tags(intent: Mapping[str, Any]) -> list[str]:
+    tags: list[str] = []
+    domain = intent.get("domain")
+    if isinstance(domain, str):
+        tags.extend(_domain_tag_tokens(domain))
+    raw_tags = intent.get("domain_tags")
+    if isinstance(raw_tags, list):
+        for tag in raw_tags:
+            if isinstance(tag, str):
+                tags.extend(_domain_tag_tokens(tag))
+    return tags
+
+
+def _domain_tag_tokens(value: str) -> list[str]:
+    text = value.lower()
+    tokens = {
+        re.sub(r"[^a-z0-9]+", "_", item).strip("_")
+        for item in re.split(r"[/,;&]|\band\b", text)
+        if item.strip()
+    }
+    if "random" in text and "walk" in text:
+        tokens.add("random_walk")
+    if "probability" in text:
+        tokens.add("probability")
+    return [token for token in tokens if token]
+
+
+def _validate_semantic_prelude_scope(source: str) -> None:
+    theorem_match = re.search(_keyword_pattern("theorem"), source)
+    if theorem_match is None:
+        return
+    theorem_block = source[theorem_match.start() :]
+    for keyword in _SEMANTIC_PRELUDE_KEYWORDS:
+        if _contains_keyword(theorem_block[1:], keyword):
+            raise SanitizationError(
+                "Semantic prelude declarations must appear before the theorem.",
+                reason="CUSTOM_DECLARATION",
+            )
 
 
 def _insert_auto_implicit_false(code: str) -> str:

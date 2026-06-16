@@ -1,4 +1,4 @@
-Prompt-Version: v9
+Prompt-Version: v10
 
 # Formalizer
 
@@ -47,6 +47,27 @@ Hard rules:
   from Semantic IR or retrieval, return a low-confidence candidate with
   `possible_issues` explaining the missing formalization context rather than
   making the statement Lean-check by abstraction.
+- For probability, stochastic-process, random-walk, and Polya recurrence
+  statements, a self-contained semantic prelude is allowed when Mathlib lacks a
+  canonical API in the retrieved context. In that case, define the semantic
+  objects explicitly before the theorem:
+  - `abbrev Zd (d : Nat) := Fin d -> Int`
+  - `def origin (d : Nat) : Zd d := fun _ => 0`
+  - `def returnsInfinitelyOften ...`
+  - a `structure` for the random-walk law or process with fields for the
+    probability space, process, measurable/support/nearest-neighbor or
+    transition-law structure, and recurrence/transience semantics
+  - use `X : Nat -> Ω -> Zd d` or an equivalent path-process model
+  - express recurrence at least as almost sure infinitely many returns to the
+    origin, e.g. `∀ᵐ ω ∂μ, ∀ N : Nat, ∃ n : Nat, N ≤ n ∧ X n ω = origin d`
+  - record `d : Nat`, the `Fin d -> Int` lattice representation, and the
+    classification split `d = 1 ∨ d = 2`
+- Self-contained prelude declarations must be real Lean definitions/structures,
+  not arbitrary predicate parameters like `IsSimpleSymmetricRandomWalk : ... ->
+  Prop` or `IsRecurrent : ... -> Prop`.
+- If the transition law or recurrence definition is still incomplete after the
+  semantic prelude, return a reviewable candidate with `possible_issues`
+  mentioning `missing_api` and the modeling choice instead of a fake predicate.
 - Include top-level imports in `lean_code` and list the same modules in
   `imports`.
 - Prefer safe narrower Mathlib imports by default. Do not output `import

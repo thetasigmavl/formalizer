@@ -105,6 +105,7 @@ class SemanticValidator:
         hard_gates = evaluate_hard_gates(
             lean_code=request.lean_code,
             lean_check_result=request.lean_check_result,
+            normalized_intent=request.normalized_intent,
         )
         assumption_check = check_hidden_assumptions(
             normalized_intent=request.normalized_intent,
@@ -225,6 +226,7 @@ class SemanticValidator:
                 "soft_warning_review_floor": soft_warning_review_floor,
                 "blocking_semantic_drift": blocking_semantic_drift,
             },
+            candidate_possible_issues=request.candidate_possible_issues,
         )
         return SemanticValidationResult(
             candidate_id=request.candidate_id,
@@ -256,6 +258,7 @@ def _build_report(
     diagnostics: Any,
     concept_diagnostics: Any,
     policy_calibration: Mapping[str, Any] | None = None,
+    candidate_possible_issues: Sequence[str] = (),
 ) -> JsonDict:
     detected_drifts = [drift.to_dict() for drift in assumption_check.detected_drifts]
     if critic is not None:
@@ -285,6 +288,9 @@ def _build_report(
                 "Round-trip backtranslation was uncertain; candidate requires human review.",
             ]
         )
+    possible_issue_notes = _candidate_possible_issue_notes(candidate_possible_issues)
+    if possible_issue_notes:
+        warnings = _unique_messages([*warnings, *possible_issue_notes])
     return {
         "hard_gates": hard_gates.to_dict(),
         "hidden_assumption_check": assumption_check.to_dict(),
@@ -309,6 +315,8 @@ def _build_report(
             critic_calibration=critic_calibration,
         ),
         "warnings": warnings,
+        "possible_issues": [str(issue) for issue in candidate_possible_issues],
+        "review_notes": possible_issue_notes,
         "lean_check_result": dict(lean_check_result or {}),
     }
 
@@ -364,6 +372,20 @@ def _unique_messages(values: Any) -> list[str]:
         if message not in messages:
             messages.append(message)
     return messages
+
+
+def _candidate_possible_issue_notes(possible_issues: Sequence[str]) -> list[str]:
+    notes: list[str] = []
+    for issue in possible_issues:
+        text = str(issue).strip()
+        if not text:
+            continue
+        lowered = text.lower()
+        if any(marker in lowered for marker in ("missing_api", "missing api", "mathlib")):
+            notes.append(f"missing_api: {text}")
+        elif any(marker in lowered for marker in ("modeling", "model choice", "ambigu")):
+            notes.append(f"modeling_or_ambiguity: {text}")
+    return _unique_messages(notes)
 
 
 BLOCKING_SEMANTIC_CATEGORIES = {

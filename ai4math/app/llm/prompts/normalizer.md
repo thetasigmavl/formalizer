@@ -1,4 +1,4 @@
-Prompt-Version: v4
+Prompt-Version: v5
 
 # Normalizer
 
@@ -19,9 +19,25 @@ Semantic IR requirements:
 - Include Mathlib hints when known: imports, namespaces, structures, likely
   theorem/API names, and expression hints.
 - Include target Lean shape hints only as statement-shape guidance, not proofs.
-- Use generic IR fields for hard domains such as topology, measure theory,
-  probability, random walks, graph theory, linear algebra, algebra, order, and
-  lattice theory.
+- For probability, stochastic-process, random-walk, and Polya recurrence
+  statements, include a structured `probability_ir` object. Do not compress
+  these concepts into a prose note.
+- `probability_ir` must use structured fields when relevant:
+  `probability_space`, `measure`, `probability_measure`, `events`,
+  `random_variables`, `stochastic_processes`, `distributions`, `independence`,
+  `almost_sure`, `probability_one`, `expectation`, `markov_chain`,
+  `random_walk`, `simple_symmetric_random_walk`, `integer_lattice`,
+  `lattice_point`, `recurrence`, `transience`, `hitting_time`, `return_time`,
+  `dimension_parameter`, `classification`, `missing_api`, and
+  `modeling_choices`.
+- For random walks on Z^d, represent lattice points explicitly, preferably as
+  `Fin d -> Int`, record `d : Nat` and assumptions such as `1 <= d`, and
+  distinguish recurrence, return to origin, infinitely many returns,
+  transience, and hitting/return time.
+- For classification statements, record the iff/classification content
+  explicitly, e.g. recurrent iff `d = 1 or d = 2`.
+- Use generic IR fields for other hard domains such as topology, graph theory,
+  linear algebra, algebra, order, and lattice theory.
 
 Return JSON only:
 {
@@ -99,6 +115,32 @@ Return JSON only:
       "forbidden_weakenings": ["string"],
       "small_model_expectations": ["string"],
       "requires_human_ambiguity_resolution": false
+    },
+    "probability_ir": {
+      "probability_space": {},
+      "measure": {},
+      "probability_measure": {},
+      "events": [],
+      "random_variables": [],
+      "stochastic_processes": [],
+      "distributions": [],
+      "independence": [],
+      "almost_sure": [],
+      "probability_one": [],
+      "expectation": [],
+      "markov_chain": {},
+      "random_walk": {},
+      "simple_symmetric_random_walk": {},
+      "integer_lattice": {},
+      "lattice_point": {},
+      "recurrence": {},
+      "transience": {},
+      "hitting_time": {},
+      "return_time": {},
+      "dimension_parameter": {},
+      "classification": {},
+      "missing_api": [],
+      "modeling_choices": []
     },
     "version": "semantic_ir_v1"
   }

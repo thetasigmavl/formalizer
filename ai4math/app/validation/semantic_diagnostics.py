@@ -85,6 +85,7 @@ def run_semantic_diagnostics(
     issues.extend(_assumption_issues(features, lean_code, existing_categories, notes))
     issues.extend(_indexing_issues(features, lean_code, context))
     issues.extend(_surface_conclusion_issues(features, lean_code))
+    issues.extend(_placeholder_conclusion_issues(normalized_intent, features, lean_code))
     issues.extend(_fake_abstraction_issues(normalized_intent, features, lean_code))
     issues.extend(_ambiguity_issues(normalized_intent, grounded_context_summary, notes))
 
@@ -156,6 +157,13 @@ def _domain_issues(
             continue
         other_actual = [item for item in actual if item != expected_type]
         if _positive_integer_count_nat_compatible(
+            expected_type=expected_type,
+            actual_types=other_actual,
+            features=features,
+            lean_code=lean_code,
+        ):
+            continue
+        if _random_walk_lattice_int_modeled_by_zd(
             expected_type=expected_type,
             actual_types=other_actual,
             features=features,
@@ -270,6 +278,12 @@ def _quantifier_issues(features: Mapping[str, Any], lean_code: str) -> list[Sema
     lean_has_exists = bool(re.search(r"∃|\bExists\b|\bexists\b", lean_code))
     lean_has_binder_universal = bool(features.get("lean_binders"))
     issues: list[SemanticIssue] = []
+    internal_probability_exists = _probability_internal_exists_is_modeled(
+        features,
+        lean_code,
+    )
+    if internal_probability_exists:
+        expects_universal = False
     if expects_exists and not lean_has_exists:
         issues.append(
             SemanticIssue(
@@ -283,7 +297,7 @@ def _quantifier_issues(features: Mapping[str, Any], lean_code: str) -> list[Sema
                 },
             )
         )
-    if expects_universal and lean_has_exists:
+    if expects_universal and lean_has_exists and not internal_probability_exists:
         issues.append(
             SemanticIssue(
                 category="wrong_quantifier",
@@ -364,6 +378,7 @@ def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> l
     issues: list[SemanticIssue] = []
     claim_terms = set(_string_list(features.get("normalized_claim_terms")))
     lean_terms = set(_string_list(features.get("lean_operators_or_terms")))
+    probability_mode = _probability_semantic_mode(features)
     for term, lean_aliases in {
         "sum": {"sum", "Finset.range"},
         "square": {"pow", "^"},
@@ -372,6 +387,11 @@ def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> l
         "odd": {"odd_shape"},
     }.items():
         if term not in claim_terms:
+            continue
+        if probability_mode and term == "sum" and _probability_sum_intent_is_modeled(
+            features,
+            lean_code,
+        ):
             continue
         if not lean_terms.intersection(lean_aliases):
             issues.append(
@@ -398,6 +418,125 @@ def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> l
             )
         )
     return issues
+
+
+def _probability_semantic_mode(features: Mapping[str, Any]) -> bool:
+    text = str(features.get("normalized_text") or "").lower()
+    return any(
+        marker in text
+        for marker in (
+            "probability",
+            "probability_ir",
+            "random walk",
+            "stochastic process",
+            "expectation",
+            "markov chain",
+            "hitting time",
+            "borel",
+            "recurrence",
+            "recurrent",
+            "recurrently",
+            "returns to the origin",
+            "infinitely many returns",
+            "transient",
+        )
+    )
+
+
+def _probability_sum_intent_is_modeled(
+    features: Mapping[str, Any],
+    lean_code: str,
+) -> bool:
+    text = str(features.get("normalized_text") or "").lower()
+    statement = _lean_statement_surface(lean_code)
+    if "+" in statement:
+        return True
+    if "sum of the probabilities" in text and (
+        "Summable" in statement or "summable" in statement or "A n" in statement
+    ):
+        return True
+    return False
+
+
+def _probability_internal_exists_is_modeled(
+    features: Mapping[str, Any],
+    lean_code: str,
+) -> bool:
+    if not _probability_semantic_mode(features):
+        return False
+    text = str(features.get("normalized_text") or "").lower()
+    claim_text = _probability_claim_text(features)
+    statement = _lean_statement_surface(lean_code)
+    if "∃" not in statement and "exists" not in statement.lower():
+        return False
+    if (
+        "transient" in claim_text
+        and "∀ᵐ" in statement
+        and "∃" in statement
+        and re.search(r"∀\s+n\b", statement) is not None
+    ):
+        return True
+    if (
+        any(marker in claim_text for marker in ("recurrent", "recurrence", "returns to the origin"))
+        and "∀ᵐ" in statement
+        and "∃" in statement
+        and ("origin" in statement or "= 0" in statement)
+    ):
+        return True
+    if (
+        ("borel" in claim_text or "infinitely many" in claim_text)
+        and "∀" in statement
+        and "∃" in statement
+        and "A n" in statement
+    ):
+        return True
+    if any(marker in claim_text for marker in ("hitting time", "first time")):
+        return "X" in statement and "∈" in statement and ("<" in statement or "≤" in statement)
+    return False
+
+
+def _probability_claim_text(features: Mapping[str, Any]) -> str:
+    text = str(features.get("normalized_text") or "").lower()
+    marker = "benchmark normalizer uses"
+    if marker in text:
+        text = text.split(marker, 1)[0]
+    marker = "missing_api:"
+    if marker in text:
+        text = text.split(marker, 1)[0]
+    return text
+
+
+def _placeholder_conclusion_issues(
+    normalized_intent: Mapping[str, Any],
+    features: Mapping[str, Any],
+    lean_code: str,
+) -> list[SemanticIssue]:
+    if not _hard_domain_fake_abstraction_applies(normalized_intent, features):
+        return []
+    conclusion = _lean_conclusion_surface(lean_code)
+    if not re.fullmatch(r"\(?\s*(?:True|False)\s*\)?", conclusion):
+        return []
+    evidence = {
+        "lean_conclusion": conclusion,
+        "domain_tags": _semantic_domain_tags(normalized_intent),
+        "expected_concepts": sorted(_expected_hard_concepts(normalized_intent, features))[:16],
+    }
+    return [
+        SemanticIssue(
+            category="erased_core_mathematical_content",
+            severity="fail",
+            source="diagnostics",
+            message="Hard-domain Lean theorem conclusion is a True/False placeholder.",
+            evidence=evidence,
+        ),
+        SemanticIssue(
+            category="wrong_conclusion",
+            severity="fail",
+            source="diagnostics",
+            message="Lean theorem conclusion does not preserve the mathematical claim.",
+            evidence=evidence,
+        ),
+    ]
 
 
 def _fake_abstraction_issues(
@@ -592,6 +731,9 @@ def _expected_hard_concepts(
         hints = semantic_ir.get("mathlib_hints")
         if isinstance(hints, Mapping):
             text_parts.extend(str(item) for item in hints.values())
+        probability_ir = semantic_ir.get("probability_ir")
+        if isinstance(probability_ir, Mapping):
+            text_parts.extend(str(item) for item in probability_ir.values())
     return set(_identifier_words(" ".join(text_parts)))
 
 
@@ -657,6 +799,13 @@ def _lean_statement_surface(lean_code: str) -> str:
     return lean_code[marker.start() :] if body_marker == -1 else lean_code[marker.start() : body_marker]
 
 
+def _lean_conclusion_surface(lean_code: str) -> str:
+    statement = _lean_statement_surface(lean_code)
+    if ":" not in statement:
+        return ""
+    return re.sub(r"\s+", " ", statement.rsplit(":", 1)[-1]).strip()
+
+
 def _positive_integer_count_nat_compatible(
     *,
     expected_type: str,
@@ -686,6 +835,31 @@ def _positive_integer_count_nat_compatible(
     if not _lean_has_nat_count_range_sum(lean_code, count_variable):
         return False
     return _lean_has_positive_assumption_for_var(lean_code, count_variable)
+
+
+def _random_walk_lattice_int_modeled_by_zd(
+    *,
+    expected_type: str,
+    actual_types: list[str],
+    features: Mapping[str, Any],
+    lean_code: str,
+) -> bool:
+    if expected_type != "Int":
+        return False
+    if "Nat" not in actual_types:
+        return False
+    text = str(features.get("normalized_text") or "").lower()
+    if not (
+        "random walk" in text
+        or "random_walk" in text
+        or "integer lattice" in text
+        or "z^d" in text
+    ):
+        return False
+    return bool(
+        re.search(r"\babbrev\s+Zd\s*\(\s*d\s*:\s*Nat\s*\)\s*:=\s*Fin\s+d\s*->\s*Int", lean_code)
+        and re.search(r"\bX\s*:\s*Nat\s*->\s*[A-Za-z_][A-Za-z0-9_']*\s*->\s*Zd\s+d\b", lean_code)
+    )
 
 
 def _positive_integer_count_variable(features: Mapping[str, Any]) -> str | None:

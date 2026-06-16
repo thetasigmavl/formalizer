@@ -21,6 +21,7 @@ from typing import Any, Mapping, Sequence
 from app.lean.checker import LeanCheckResult
 from app.lean.parser import LeanCheckStatus
 from app.lean.sanitizer import SanitizationError, sanitize_lean_candidate
+from app.lean.sanitizer import semantic_prelude_allowed_for_intent
 
 
 class JSONLinesLeanWorkerBackend:
@@ -46,10 +47,21 @@ class JSONLinesLeanWorkerBackend:
         self._process: subprocess.Popen[str] | None = None
         self._checks_since_start = 0
 
-    def check(self, lean_code: str) -> LeanCheckResult:
+    def check(
+        self,
+        lean_code: str,
+        *,
+        semantic_ir: Mapping[str, Any] | None = None,
+        retrieval_metadata: Sequence[Mapping[str, Any]] | None = None,
+    ) -> LeanCheckResult:
         start = time.monotonic()
         try:
-            sanitized = sanitize_lean_candidate(lean_code)
+            sanitized = sanitize_lean_candidate(
+                lean_code,
+                allow_semantic_prelude=semantic_prelude_allowed_for_intent(
+                    semantic_ir
+                ),
+            )
         except SanitizationError as exc:
             return LeanCheckResult(
                 status=LeanCheckStatus.OTHER_ERROR,

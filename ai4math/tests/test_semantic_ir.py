@@ -382,7 +382,55 @@ def _base_ir_dict(**overrides: object) -> dict[str, object]:
     }
     cloned = copy.deepcopy(data)
     cloned.update(overrides)
+    tags = cloned.get("domain_tags")
+    raw_tags = " ".join(tags if isinstance(tags, list) else [str(tags or "")]).lower()
+    family = str(cloned.get("theorem_family") or "").lower()
+    if "random" in raw_tags or "random_walk" in raw_tags or "polya" in family:
+        cloned.setdefault("probability_ir", _minimal_random_walk_probability_ir())
     return cloned
+
+
+def _minimal_random_walk_probability_ir() -> dict[str, object]:
+    return {
+        "probability_space": {"sample_space": "Omega", "measure": "P"},
+        "measure": {"name": "P", "type": "Measure Omega"},
+        "probability_measure": {
+            "name": "P",
+            "mathlib_hint": "MeasureTheory.IsProbabilityMeasure",
+        },
+        "stochastic_processes": [
+            {"name": "X", "type": "Nat -> Omega -> Fin d -> Int"}
+        ],
+        "random_walk": {
+            "process": "X",
+            "time_index": "Nat",
+            "state_space": "Fin d -> Int",
+        },
+        "simple_symmetric_random_walk": {
+            "nearest_neighbor": True,
+            "symmetric": True,
+        },
+        "integer_lattice": {
+            "notation": "Z^d",
+            "lean_representation": "Fin d -> Int",
+        },
+        "lattice_point": {
+            "origin": "origin",
+            "lean_representation": "Fin d -> Int",
+        },
+        "recurrence": {
+            "return_state": "origin",
+            "almost_sure_infinitely_many_returns": True,
+        },
+        "dimension_parameter": {"name": "d", "type": "Nat"},
+        "classification": {"recurrent_iff": "d = 1 or d = 2"},
+        "missing_api": [
+            "missing_api: local Mathlib has no standard simple symmetric random walk on Z^d API"
+        ],
+        "modeling_choices": [
+            "modeling_choice: represent Z^d as Fin d -> Int"
+        ],
+    }
 
 
 def _compare_missing_assumption(kind: str):

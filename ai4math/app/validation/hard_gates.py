@@ -6,7 +6,11 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping
 
 from app.lean.parser import LeanCheckStatus
-from app.lean.sanitizer import SanitizationError, sanitize_lean_candidate
+from app.lean.sanitizer import (
+    SanitizationError,
+    sanitize_lean_candidate,
+    semantic_prelude_allowed_for_intent,
+)
 
 
 JsonDict = dict[str, Any]
@@ -45,6 +49,7 @@ def evaluate_hard_gates(
     *,
     lean_code: str,
     lean_check_result: Mapping[str, Any] | None,
+    normalized_intent: Mapping[str, Any] | None = None,
 ) -> HardGateResult:
     issues: list[HardGateIssue] = []
     lean_typecheck_passed = _lean_check_passed(lean_check_result)
@@ -62,7 +67,12 @@ def evaluate_hard_gates(
         )
 
     try:
-        sanitized = sanitize_lean_candidate(lean_code)
+        sanitized = sanitize_lean_candidate(
+            lean_code,
+            allow_semantic_prelude=semantic_prelude_allowed_for_intent(
+                normalized_intent
+            ),
+        )
     except SanitizationError as exc:
         issues.append(
             HardGateIssue(
@@ -108,4 +118,3 @@ def _lean_check_passed(lean_check_result: Mapping[str, Any] | None) -> bool:
     return bool(lean_check_result.get("passed")) and (
         not classification or classification == LeanCheckStatus.PASS_WITH_SORRY.value
     )
-

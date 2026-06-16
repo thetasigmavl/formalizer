@@ -33,6 +33,7 @@ from app.lean.sanitizer import (
     SanitizationError,
     SanitizedCandidate,
     sanitize_lean_candidate,
+    semantic_prelude_allowed_for_intent,
 )
 
 
@@ -155,7 +156,12 @@ class SubprocessLeanCheckerBackend:
         start = time.monotonic()
 
         try:
-            sanitized = sanitize_lean_candidate(lean_code)
+            sanitized = sanitize_lean_candidate(
+                lean_code,
+                allow_semantic_prelude=semantic_prelude_allowed_for_intent(
+                    semantic_ir
+                ),
+            )
         except SanitizationError as exc:
             return LeanCheckResult(
                 status=LeanCheckStatus.OTHER_ERROR,
@@ -427,7 +433,12 @@ class LeanChecker:
     ) -> LeanCheckResult:
         start = time.monotonic()
         try:
-            sanitized = sanitize_lean_candidate(lean_code)
+            sanitized = sanitize_lean_candidate(
+                lean_code,
+                allow_semantic_prelude=semantic_prelude_allowed_for_intent(
+                    semantic_ir
+                ),
+            )
         except SanitizationError as exc:
             return _sanitizer_rejection_result(
                 exc,
@@ -620,7 +631,11 @@ class LeanChecker:
                 retrieval_metadata=retrieval_metadata,
             )
         mathlib_code = rewrite_to_mathlib_import(sanitized_code)
-        result = self.backend.check(mathlib_code)
+        result = self.backend.check(
+            mathlib_code,
+            semantic_ir=semantic_ir,
+            retrieval_metadata=retrieval_metadata,
+        )
         attempt = _import_attempt_record(
             "mathlib",
             result,
@@ -771,9 +786,15 @@ class LeanChecker:
                     self.backend,
                     candidate_code,
                     self.full_mathlib_fallback_timeout_seconds,
+                    semantic_ir=semantic_ir,
+                    retrieval_metadata=retrieval_metadata,
                 )
             else:
-                result = self.backend.check(candidate_code)
+                result = self.backend.check(
+                    candidate_code,
+                    semantic_ir=semantic_ir,
+                    retrieval_metadata=retrieval_metadata,
+                )
             attempts.append(
                 _import_attempt_record(
                     plan.name,
@@ -903,6 +924,8 @@ class LeanChecker:
             self.backend,
             rewrite_to_mathlib_import(sanitized_code),
             self.full_mathlib_fallback_timeout_seconds,
+            semantic_ir=semantic_ir,
+            retrieval_metadata=retrieval_metadata,
         )
         attempts.append(
             _import_attempt_record(
@@ -1177,13 +1200,24 @@ def _check_backend_with_temporary_timeout(
     backend: LeanCheckerBackend,
     lean_code: str,
     timeout_seconds: float,
+    *,
+    semantic_ir: Mapping[str, Any] | None = None,
+    retrieval_metadata: Sequence[Mapping[str, Any]] | None = None,
 ) -> LeanCheckResult:
     original_timeout = getattr(backend, "timeout_seconds", None)
     if original_timeout is None:
-        return backend.check(lean_code)
+        return backend.check(
+            lean_code,
+            semantic_ir=semantic_ir,
+            retrieval_metadata=retrieval_metadata,
+        )
     setattr(backend, "timeout_seconds", timeout_seconds)
     try:
-        return backend.check(lean_code)
+        return backend.check(
+            lean_code,
+            semantic_ir=semantic_ir,
+            retrieval_metadata=retrieval_metadata,
+        )
     finally:
         setattr(backend, "timeout_seconds", original_timeout)
 
