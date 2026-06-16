@@ -16,6 +16,7 @@ from app.db.repositories import SqlAlchemyFormalizationRepository
 from app.db.session import create_database_engine, create_session_factory, init_db
 from app.lean.checker import LeanCheckResult
 from app.lean.parser import LeanCheckStatus
+from app.lean.sanitizer import sanitize_lean_candidate, semantic_prelude_allowed_for_intent
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider
 from app.main import create_app
@@ -121,12 +122,12 @@ class ProbabilityRandomWalkE2ETests(unittest.TestCase):
         )
         lean_code = detail["lean_code"]
         self.assertIn("abbrev Zd (d : Nat) := Fin d -> Int", lean_code)
-        self.assertIn("MeasureTheory.Measure Omega", lean_code)
-        self.assertIn("MeasureTheory.IsProbabilityMeasure", lean_code)
+        self.assertIn("Measure Omega", lean_code)
+        self.assertIn("IsProbabilityMeasure", lean_code)
         self.assertIn("Nat -> Omega -> Zd d", lean_code)
         self.assertIn("returnsInfinitelyOften", lean_code)
         self.assertIn("origin d", lean_code)
-        self.assertIn("SimpleSymmetricRandomWalkOnZd", lean_code)
+        self.assertIn("SimpleSymmetricRandomWalk", lean_code)
         self.assertIn("d = 1 \\/ d = 2", lean_code)
         self.assertNotRegex(lean_code, r"theorem[\\s\\S]*:\\s*(True|False)\\s*:= by")
         self.assertNotIn("IsRecurrent", lean_code)
@@ -212,6 +213,10 @@ def _e2e_lean_checker(
     semantic_ir=None,
     retrieval_metadata=None,
 ) -> LeanCheckResult:
+    sanitized = sanitize_lean_candidate(
+        lean_code,
+        allow_semantic_prelude=semantic_prelude_allowed_for_intent(semantic_ir),
+    )
     return LeanCheckResult(
         status=LeanCheckStatus.PASS_WITH_SORRY,
         passed=True,
@@ -223,7 +228,7 @@ def _e2e_lean_checker(
         elapsed_seconds=0.01,
         project_dir="/fake/lean/project",
         candidate_path="Candidate.lean",
-        sanitized_code=lean_code,
+        sanitized_code=sanitized.code,
         message=LeanCheckStatus.PASS_WITH_SORRY.value,
     )
 

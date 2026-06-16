@@ -58,8 +58,18 @@ _FORBIDDEN_KEYWORDS = (
     "axiom",
     "constant",
     "constants",
+    "elab",
+    "foreign",
+    "initialize",
+    "macro",
+    "run_cmd",
+    "syntax",
     "unsafe",
     "opaque",
+)
+
+_FORBIDDEN_COMMAND_PATTERNS = (
+    (re.compile(r"(?m)^\s*#eval\b"), "#eval"),
 )
 
 _CUSTOM_DECLARATION_KEYWORDS = (
@@ -73,7 +83,12 @@ _CUSTOM_DECLARATION_KEYWORDS = (
 
 _SEMANTIC_PRELUDE_KEYWORDS = frozenset({"def", "abbrev", "structure"})
 
-_THEOREM_BODY_PATTERN = re.compile(r":=\s*by\s+sorry\s*\Z", re.DOTALL)
+_THEOREM_DECLARATION_KEYWORDS = ("theorem", "lemma")
+
+_THEOREM_BODY_PATTERN = re.compile(
+    r":=\s*by\s*(?:\n\s*)?sorry\s*\Z",
+    re.DOTALL,
+)
 
 
 def sanitize_lean_candidate(
@@ -102,9 +117,22 @@ def sanitize_lean_candidate(
     for keyword in _FORBIDDEN_KEYWORDS:
         if _contains_keyword(scrubbed, keyword):
             raise SanitizationError(
-                f"Forbidden Lean declaration or modifier: {keyword}",
+                f"Unsafe Lean command or modifier is forbidden: {keyword}",
                 reason="FORBIDDEN_DECLARATION",
             )
+
+    for pattern, label in _FORBIDDEN_COMMAND_PATTERNS:
+        if pattern.search(scrubbed):
+            raise SanitizationError(
+                f"Unsafe Lean command is forbidden: {label}",
+                reason="FORBIDDEN_DECLARATION",
+            )
+
+    if _contains_keyword(scrubbed, "IO"):
+        raise SanitizationError(
+            "Unsafe Lean command or type is forbidden: IO",
+            reason="FORBIDDEN_DECLARATION",
+        )
 
     if _contains_keyword(scrubbed, "example"):
         raise SanitizationError(
@@ -117,17 +145,18 @@ def sanitize_lean_candidate(
             continue
         if _contains_keyword(scrubbed, keyword):
             raise SanitizationError(
-                f"Custom declaration is outside the Phase 1 checker scope: {keyword}",
+                f"Prelude parse/safety failure: custom declaration is outside the Phase 1 checker scope: {keyword}",
                 reason="CUSTOM_DECLARATION",
             )
 
     theorem_count = _count_keyword(scrubbed, "theorem")
+    theorem_like_count = theorem_count + _count_keyword(scrubbed, "lemma")
     if theorem_count == 0:
         raise SanitizationError(
             "Candidate must contain exactly one theorem declaration",
             reason="MISSING_THEOREM",
         )
-    if theorem_count > 1:
+    if theorem_like_count > 1:
         raise SanitizationError(
             "Candidate must contain exactly one theorem declaration",
             reason="MULTIPLE_THEOREMS",
@@ -136,11 +165,7 @@ def sanitize_lean_candidate(
     if allow_semantic_prelude:
         _validate_semantic_prelude_scope(scrubbed)
 
-    if not _THEOREM_BODY_PATTERN.search(scrubbed.strip()):
-        raise SanitizationError(
-            "Theorem body must be exactly proof-placeholder style: := by sorry",
-            reason="NON_PLACEHOLDER_PROOF",
-        )
+    _validate_theorem_placeholder_bodies(scrubbed)
 
     import_inserted = False
     if not re.search(r"(?m)^\s*import\s+", scrubbed):
@@ -298,16 +323,77 @@ def _domain_tag_tokens(value: str) -> list[str]:
 
 
 def _validate_semantic_prelude_scope(source: str) -> None:
-    theorem_match = re.search(_keyword_pattern("theorem"), source)
+    theorem_match = _first_theorem_like_match(source)
     if theorem_match is None:
         return
     theorem_block = source[theorem_match.start() :]
     for keyword in _SEMANTIC_PRELUDE_KEYWORDS:
         if _contains_keyword(theorem_block[1:], keyword):
             raise SanitizationError(
-                "Semantic prelude declarations must appear before the theorem.",
+                "Prelude parse/safety failure: semantic prelude declarations must appear before the theorem.",
                 reason="CUSTOM_DECLARATION",
             )
+
+
+def _validate_theorem_placeholder_bodies(source: str) -> None:
+    spans = _theorem_like_spans(source)
+    if not spans:
+        return
+    for start, end in spans:
+        block = source[start:end].strip()
+        if not _THEOREM_BODY_PATTERN.search(block):
+            raise SanitizationError(
+                "Theorem proof body is not placeholder style: expected exactly := by sorry",
+                reason="NON_PLACEHOLDER_PROOF",
+            )
+
+
+def _theorem_like_spans(source: str) -> list[tuple[int, int]]:
+    matches = list(_theorem_like_matches(source))
+    spans: list[tuple[int, int]] = []
+    for index, match in enumerate(matches):
+        start = match.start()
+        next_match_start = matches[index + 1].start() if index + 1 < len(matches) else len(source)
+        end = _find_command_end_after_theorem(source, start, next_match_start)
+        spans.append((start, end))
+    return spans
+
+
+def _theorem_like_matches(source: str) -> list[re.Match[str]]:
+    pattern = "|".join(re.escape(keyword) for keyword in _THEOREM_DECLARATION_KEYWORDS)
+    return list(re.finditer(rf"(?<![A-Za-z0-9_'])({pattern})(?![A-Za-z0-9_'])", source))
+
+
+def _first_theorem_like_match(source: str) -> re.Match[str] | None:
+    matches = _theorem_like_matches(source)
+    return matches[0] if matches else None
+
+
+def _find_command_end_after_theorem(source: str, start: int, fallback_end: int) -> int:
+    proof_match = re.search(r":=\s*by\s*(?:\n\s*)?sorry\b", source[start:fallback_end], re.DOTALL)
+    if proof_match is None:
+        return fallback_end
+
+    end = start + proof_match.end()
+    line_end = source.find("\n", end, fallback_end)
+    if line_end == -1:
+        return fallback_end
+    if source[end:line_end].strip():
+        return fallback_end
+
+    scan = line_end + 1
+    while scan < fallback_end:
+        next_line_end = source.find("\n", scan, fallback_end)
+        if next_line_end == -1:
+            next_line_end = fallback_end
+        line = source[scan:next_line_end]
+        if not line.strip():
+            scan = next_line_end + 1
+            continue
+        if line[0].isspace():
+            return next_line_end
+        break
+    return line_end + 1
 
 
 def _insert_auto_implicit_false(code: str) -> str:

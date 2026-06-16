@@ -19,60 +19,52 @@ POLYA_RANDOM_WALK_CANONICAL = (
 )
 
 POLYA_RANDOM_WALK_LEAN = """\
-import Mathlib.MeasureTheory.Measure.ProbabilityMeasure
+import Mathlib.MeasureTheory.Measure.Typeclasses.Probability
 import Mathlib.Data.Fin.Basic
 import Mathlib.Data.Int.Basic
+import Mathlib.Logic.Function.Basic
 
 set_option autoImplicit false
 
-namespace AI4MathProbabilityPrelude
+open MeasureTheory
+
+namespace ProbabilityTheory
 
 abbrev Zd (d : Nat) := Fin d -> Int
 
 def origin (d : Nat) : Zd d := fun _ => 0
 
-def returnsInfinitelyOften {Omega : Type*} [MeasurableSpace Omega] (d : Nat)
-    (X : Nat -> Omega -> Zd d) (mu : MeasureTheory.Measure Omega) : Prop :=
-  Filter.Eventually
-    (fun omega => forall N : Nat, exists n : Nat, N <= n /\\ X n omega = origin d)
-    (MeasureTheory.ae mu)
+def returnsInfinitelyOften {d : Nat} {Omega : Type*} [MeasurableSpace Omega]
+    (mu : Measure Omega) (X : Nat -> Omega -> Zd d) : Prop :=
+  ∀ᵐ omega ∂mu, ∀ N : Nat, ∃ n : Nat, N < n ∧ X n omega = origin d
 
-def transientFromOrigin {Omega : Type*} [MeasurableSpace Omega] (d : Nat)
-    (X : Nat -> Omega -> Zd d) (mu : MeasureTheory.Measure Omega) : Prop :=
-  Filter.Eventually
-    (fun omega => exists N : Nat, forall n : Nat, N <= n -> Not (X n omega = origin d))
-    (MeasureTheory.ae mu)
+structure SimpleSymmetricRandomWalk (d : Nat) where
+  Omega : Type*
+  measurableSpace : MeasurableSpace Omega
+  mu : @Measure Omega measurableSpace
+  isProbabilityMeasure : @IsProbabilityMeasure Omega measurableSpace mu
+  X : Nat -> Omega -> Zd d
+  measurable_X : letI := measurableSpace; ∀ n : Nat, Measurable (X n)
+  startsAtOrigin : letI := measurableSpace; ∀ᵐ omega ∂mu, X 0 omega = origin d
+  nearestNeighbor : letI := measurableSpace; ∀ᵐ omega ∂mu, ∀ n : Nat,
+    ∃ i : Fin d,
+      X (n + 1) omega = Function.update (X n omega) i (X n omega i + 1) ∨
+      X (n + 1) omega = Function.update (X n omega) i (X n omega i - 1)
+  coordinateSignSymmetric : Prop
+  independentIncrements : Prop
 
-structure SimpleSymmetricRandomWalkOnZd (Omega : Type*) [MeasurableSpace Omega]
-    (d : Nat) (mu : MeasureTheory.Measure Omega)
-    (X : Nat -> Omega -> Zd d) : Prop where
-  probability_measure : MeasureTheory.IsProbabilityMeasure mu
-  starts_at_origin :
-    Filter.Eventually (fun omega => X 0 omega = origin d) (MeasureTheory.ae mu)
-  nearest_neighbor_steps :
-    forall n : Nat,
-      Filter.Eventually
-        (fun omega =>
-          exists i : Fin d,
-            (forall j : Fin d, Not (j = i) -> X (n + 1) omega j = X n omega j) /\\
-            (X (n + 1) omega i = X n omega i + 1 \\/
-              X n omega i = X (n + 1) omega i + 1))
-        (MeasureTheory.ae mu)
-  coordinate_symmetry :
-    forall n : Nat, forall i : Fin d, True
-  markov_transition_semantics :
-    forall n : Nat, True
+namespace SimpleSymmetricRandomWalk
 
-end AI4MathProbabilityPrelude
+def Recurrent {d : Nat} (W : SimpleSymmetricRandomWalk d) : Prop :=
+  letI := W.measurableSpace
+  returnsInfinitelyOften W.mu W.X
 
-open AI4MathProbabilityPrelude
-
-theorem simple_symmetric_random_walk_zd_recurrent_iff_dimension_one_or_two
-    (d : Nat) (hd : 1 <= d) (Omega : Type*) [MeasurableSpace Omega]
-    (mu : MeasureTheory.Measure Omega) (X : Nat -> Omega -> Zd d)
-    (hX : SimpleSymmetricRandomWalkOnZd Omega d mu X) :
-    returnsInfinitelyOften d X mu <-> d = 1 \\/ d = 2 := by
+theorem recurrent_iff_dim_one_or_two (d : Nat) (W : SimpleSymmetricRandomWalk d) :
+    W.Recurrent ↔ d = 1 \\/ d = 2 := by
   sorry
+
+end SimpleSymmetricRandomWalk
+end ProbabilityTheory
 """
 
 FAKE_TRUE_POLYA_LEAN = """\
@@ -286,9 +278,9 @@ def polya_semantic_ir() -> JsonDict:
             "kind": "iff_classification",
             "statement": "The walk is recurrent iff d = 1 or d = 2",
             "strength": "equivalence",
-            "variables": ["d", "X"],
+            "variables": ["d", "W"],
             "expression_hints": [
-                "returnsInfinitelyOften d X mu",
+                "W.Recurrent",
                 "d = 1 \\/ d = 2",
                 "Fin d -> Int",
             ],
@@ -310,9 +302,10 @@ def polya_semantic_ir() -> JsonDict:
         ],
         "mathlib_hints": {
             "imports": [
-                "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+                "Mathlib.MeasureTheory.Measure.Typeclasses.Probability",
                 "Mathlib.Data.Fin.Basic",
                 "Mathlib.Data.Int.Basic",
+                "Mathlib.Logic.Function.Basic",
             ],
             "namespaces": ["MeasureTheory", "Filter", "Fin", "Int"],
             "structures": ["MeasureTheory.Measure", "MeasureTheory.IsProbabilityMeasure"],
@@ -334,8 +327,8 @@ def polya_semantic_ir() -> JsonDict:
         "target_lean_shape_hints": [
             "Define Zd d as Fin d -> Int if no standard lattice API is retrieved.",
             "Use X : Nat -> Omega -> Zd d as the stochastic process.",
-            "Use MeasureTheory.Measure Omega and MeasureTheory.IsProbabilityMeasure mu.",
-            "Conclusion must be returnsInfinitelyOften d X mu <-> d = 1 \\/ d = 2.",
+            "Use open MeasureTheory with @Measure Omega measurableSpace and @IsProbabilityMeasure Omega measurableSpace mu in structure fields.",
+            "Conclusion must be W.Recurrent <-> d = 1 \\/ d = 2.",
             "Do not generate theorem : True or fake IsRecurrent predicate parameters.",
         ],
         "validation_expectations": {
@@ -354,10 +347,11 @@ def polya_semantic_ir() -> JsonDict:
         "metadata": {
             "mathlib_probe": {
                 "confirmed_modules": [
-                    "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+                    "Mathlib.MeasureTheory.Measure.Typeclasses.Probability",
                     "Mathlib.Probability.Process.HittingTime",
                     "Mathlib.Data.Fin.Basic",
                     "Mathlib.Data.Int.Basic",
+                    "Mathlib.Logic.Function.Basic",
                 ],
                 "missing_api": [
                     "SimpleSymmetricRandomWalk on Z^d",
@@ -392,11 +386,11 @@ def polya_normalizer_response() -> JsonDict:
             "X is a simple symmetric nearest-neighbor random walk on Z^d",
             "X starts at the origin almost surely",
         ],
-        "claim": "returnsInfinitelyOften d X mu iff d = 1 or d = 2",
+        "claim": "W.Recurrent iff d = 1 or d = 2",
         "formal_choices": [
             "Use Zd d := Fin d -> Int for the integer lattice Z^d.",
             "Use X : Nat -> Omega -> Zd d for the stochastic process.",
-            "Use MeasureTheory.Measure Omega and MeasureTheory.IsProbabilityMeasure mu.",
+            "Use open MeasureTheory with @Measure Omega measurableSpace and @IsProbabilityMeasure Omega measurableSpace mu.",
             "Use Filter.Eventually over MeasureTheory.ae mu for almost sure recurrence.",
             "missing_api: local Mathlib has no standard simple symmetric random walk on Z^d API.",
         ],
@@ -414,9 +408,10 @@ def polya_candidate() -> JsonDict:
         "theorem_name": "simple_symmetric_random_walk_zd_recurrent_iff_dimension_one_or_two",
         "lean_code": POLYA_RANDOM_WALK_LEAN,
         "imports": [
-            "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+            "Mathlib.MeasureTheory.Measure.Typeclasses.Probability",
             "Mathlib.Data.Fin.Basic",
             "Mathlib.Data.Int.Basic",
+            "Mathlib.Logic.Function.Basic",
         ],
         "formalization_notes": [
             "Defines Zd d as Fin d -> Int for the integer lattice Z^d.",

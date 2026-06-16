@@ -241,7 +241,7 @@ _CATALOG_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
         ),
         (
             "Mathlib.MeasureTheory.Measure.MeasureSpace",
-            "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+            "Mathlib.MeasureTheory.Measure.Typeclasses.Probability",
         ),
     ),
     (
@@ -388,7 +388,7 @@ _DOMAIN_IMPORTS: dict[str, tuple[str, ...]] = {
     "number_theory": ("Mathlib.Data.Nat.Basic", "Mathlib.Data.Nat.Prime.Basic"),
     "order_theory": ("Mathlib.Order.Basic", "Mathlib.Order.Lattice"),
     "probability": (
-        "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+        "Mathlib.MeasureTheory.Measure.Typeclasses.Probability",
         "Mathlib.MeasureTheory.Measure.MeasureSpace",
         "Mathlib.Probability.ProbabilityMassFunction.Basic",
         "Mathlib.Probability.Independence.Basic",
@@ -396,7 +396,7 @@ _DOMAIN_IMPORTS: dict[str, tuple[str, ...]] = {
         "Mathlib.Probability.Kernel.Basic",
     ),
     "random_walk": (
-        "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+        "Mathlib.MeasureTheory.Measure.Typeclasses.Probability",
         "Mathlib.Probability.ProbabilityMassFunction.Basic",
         "Mathlib.Probability.Process.HittingTime",
         "Mathlib.Probability.Kernel.Basic",

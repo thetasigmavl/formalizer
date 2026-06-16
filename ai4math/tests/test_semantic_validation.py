@@ -8,6 +8,12 @@ from app.db.repositories import InMemoryFormalizationRepository
 from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider
+from app.probability_examples import (
+    POLYA_RANDOM_WALK_CANONICAL,
+    POLYA_RANDOM_WALK_LEAN,
+    POLYA_RANDOM_WALK_PROBLEM,
+    polya_normalizer_response,
+)
 from app.validation import SemanticValidationInput, SemanticValidator
 from app.validation.assumption_check import check_hidden_assumptions
 from app.validation.hard_gates import evaluate_hard_gates
@@ -1422,6 +1428,65 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
             result.report["primary_rejection_reason"]["category"],
             "fake_uninterpreted_predicate",
         )
+
+    def test_faithful_random_walk_semantic_prelude_is_reviewable(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "For a simple symmetric random walk on the integer lattice "
+                        "Z^d, recurrence means almost surely infinitely many "
+                        "returns to the origin, and this holds if and only if "
+                        "d = 1 or d = 2."
+                    ),
+                    "variables": ["d", "W"],
+                    "assumptions": [
+                        "W is a simple symmetric random walk on Z^d",
+                        "W starts at the origin almost surely",
+                    ],
+                    "claim": "W is recurrent iff d = 1 or d = 2",
+                    "ambiguities": [
+                        "missing_api: random-walk transition law is represented by a semantic prelude"
+                    ],
+                    "confidence": 0.82,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.74,
+                    "issues": [
+                        "missing_api: local Mathlib lacks a canonical random-walk API; human review required"
+                    ],
+                    "reasoning": (
+                        "The Lean statement preserves probability measure, process "
+                        "on Z^d, recurrence as infinitely many returns, and the "
+                        "d = 1 or d = 2 classification."
+                    ),
+                    "confidence": 0.8,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="faithful-random-walk-semantic-prelude",
+                original_problem=POLYA_RANDOM_WALK_PROBLEM,
+                canonical_english=POLYA_RANDOM_WALK_CANONICAL,
+                normalized_intent=polya_normalizer_response(),
+                lean_code=POLYA_RANDOM_WALK_LEAN,
+                lean_check_result=passing_lean_result(POLYA_RANDOM_WALK_LEAN),
+                candidate_possible_issues=[
+                    "missing_api: local Mathlib has no standard simple symmetric random walk on Z^d API.",
+                    "modeling_choice: recurrence is represented as almost surely infinitely many returns to origin.",
+                ],
+            )
+        )
+
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertGreaterEqual(result.score, 0.75)
+        categories = _issue_categories(result.report)
+        self.assertNotIn("fake_uninterpreted_predicate", categories)
+        self.assertNotIn("erased_core_mathematical_content", categories)
+        self.assertTrue(result.hard_gates_passed)
 
     def test_real_rat_statements_formalized_as_nat_still_reject(self) -> None:
         for domain_type, canonical in (

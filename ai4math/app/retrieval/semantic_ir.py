@@ -59,7 +59,7 @@ class DomainRetrievalHints:
 PROBABILITY_RANDOM_WALK_CATALOG: dict[str, tuple[str, ...]] = {
     "confirmed_modules": (
         "Mathlib.MeasureTheory.Measure.MeasureSpace",
-        "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+        "Mathlib.MeasureTheory.Measure.Typeclasses.Probability",
         "Mathlib.Probability.ProbabilityMassFunction.Basic",
         "Mathlib.Probability.Independence.Basic",
         "Mathlib.Probability.Process.HittingTime",
@@ -154,7 +154,7 @@ DOMAIN_RETRIEVAL_HINTS: dict[str, DomainRetrievalHints] = {
         ),
         namespaces=("MeasureTheory", "ProbabilityTheory", "Filter"),
         imports=(
-            "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+            "Mathlib.MeasureTheory.Measure.Typeclasses.Probability",
             "Mathlib.Probability.ProbabilityMassFunction.Basic",
             "Mathlib.Probability.Independence.Basic",
             "Mathlib.Probability.Process.HittingTime",
@@ -199,7 +199,7 @@ DOMAIN_RETRIEVAL_HINTS: dict[str, DomainRetrievalHints] = {
         ),
         namespaces=("MeasureTheory", "ProbabilityTheory", "Fin", "Int", "Pi"),
         imports=(
-            "Mathlib.MeasureTheory.Measure.ProbabilityMeasure",
+            "Mathlib.MeasureTheory.Measure.Typeclasses.Probability",
             "Mathlib.Probability.ProbabilityMassFunction.Basic",
             "Mathlib.Probability.Process.HittingTime",
             "Mathlib.Probability.Kernel.Basic",

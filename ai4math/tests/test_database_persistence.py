@@ -22,9 +22,16 @@ from app.db.repositories import InMemoryFormalizationRepository, SqlAlchemyForma
 from app.db.session import create_database_engine, create_session_factory, init_db
 from app.lean.checker import LeanCheckResult
 from app.lean.parser import LeanCheckStatus
+from app.lean.sanitizer import sanitize_lean_candidate, semantic_prelude_allowed_for_intent
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider
 from app.main import create_app
+from app.probability_examples import (
+    POLYA_RANDOM_WALK_PROBLEM,
+    fake_true_polya_candidate,
+    polya_candidate,
+    polya_normalizer_response,
+)
 from tests.test_formalize_api import wait_for_terminal_task
 
 
@@ -41,6 +48,32 @@ def passing_lean_checker(lean_code: str) -> LeanCheckResult:
         project_dir="/fake/lean/project",
         candidate_path="Candidate.lean",
         sanitized_code=lean_code,
+        message=LeanCheckStatus.PASS_WITH_SORRY.value,
+    )
+
+
+def sanitizer_passing_lean_checker(
+    lean_code: str,
+    *,
+    semantic_ir=None,
+    retrieval_metadata=None,
+) -> LeanCheckResult:
+    sanitized = sanitize_lean_candidate(
+        lean_code,
+        allow_semantic_prelude=semantic_prelude_allowed_for_intent(semantic_ir),
+    )
+    return LeanCheckResult(
+        status=LeanCheckStatus.PASS_WITH_SORRY,
+        passed=True,
+        stdout="",
+        stderr="warning: declaration uses 'sorry'",
+        command=("lake", "env", "lean", "Candidate.lean"),
+        timeout_seconds=30.0,
+        returncode=0,
+        elapsed_seconds=0.01,
+        project_dir="/fake/lean/project",
+        candidate_path="Candidate.lean",
+        sanitized_code=sanitized.code,
         message=LeanCheckStatus.PASS_WITH_SORRY.value,
     )
 
@@ -718,6 +751,57 @@ class DatabasePersistenceTests(unittest.TestCase):
                 "HUMAN_REVIEW",
             )
 
+    def test_polya_reviewable_task_and_candidate_summaries_agree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, _session_factory = self.make_repository(tmp_dir)
+            pipeline = FormalizationPipeline(
+                repository=repository,
+                llm_client=LLMClient(MockLLMProvider(responses=_polya_responses())),
+                lean_checker=sanitizer_passing_lean_checker,
+                repair_policy=RepairPolicy(enable_repair=False),
+            )
+            task = pipeline.run(
+                FormalizationInput(
+                    problem=POLYA_RANDOM_WALK_PROBLEM,
+                    language_hint="en",
+                    domain_hint="probability",
+                    max_candidates=1,
+                )
+            )
+
+            self.assertEqual(task.status, TaskStatus.HUMAN_REVIEW)
+            self.assertIsNotNone(task.best_candidate)
+            assert task.best_candidate is not None
+            fetched_task = repository.get_task(task.task_id)
+            assert fetched_task is not None
+            fetched_candidate = repository.get_candidate(task.best_candidate.candidate_id)
+            assert fetched_candidate is not None
+
+            self.assertEqual(fetched_task["status"], TaskStatus.HUMAN_REVIEW.value)
+            self.assertEqual(
+                fetched_task["best_candidate_id"],
+                fetched_candidate["candidate_id"],
+            )
+            self.assertEqual(fetched_task["validation_verdict"], "HUMAN_REVIEW")
+            self.assertGreaterEqual(fetched_task["validation_score"], 0.75)
+            self.assertEqual(fetched_candidate["validation_verdict"], "HUMAN_REVIEW")
+            self.assertEqual(
+                fetched_task["validation_verdict"],
+                fetched_candidate["validation_verdict"],
+            )
+            self.assertEqual(
+                fetched_task["lean_check_result"]["classification"],
+                LeanCheckStatus.PASS_WITH_SORRY.value,
+            )
+            self.assertEqual(
+                fetched_candidate["lean_check_result"]["classification"],
+                LeanCheckStatus.PASS_WITH_SORRY.value,
+            )
+            self.assertNotIn(
+                "No generated Lean candidate passed semantic validation",
+                str(fetched_task.get("errors") or []),
+            )
+
     def test_sqlite_task_round_trips_timing_trace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             repository, _session_factory = self.make_repository(tmp_dir)
@@ -783,6 +867,49 @@ class DatabasePersistenceTests(unittest.TestCase):
         for stage in stages:
             self.assertIsInstance(stage.get("duration_ms"), Number)
             self.assertGreaterEqual(stage["duration_ms"], 0)
+
+
+def _polya_responses() -> dict[str, object]:
+    return {
+        "canonicalizer": {
+            "language": "en",
+            "canonical_english": POLYA_RANDOM_WALK_PROBLEM,
+            "ambiguities": ["Local Mathlib random-walk APIs are not canonical."],
+            "confidence": 0.86,
+        },
+        "normalizer": polya_normalizer_response(),
+        "formalizer": {"candidates": [polya_candidate()]},
+        "backtranslator": {
+            "natural_language": (
+                "For a simple symmetric random walk on the integer lattice Z^d, "
+                "recurrence means almost surely infinitely many returns to the "
+                "origin, and this holds if and only if d = 1 or d = 2."
+            ),
+            "variables": ["d", "W"],
+            "assumptions": [
+                "W is a simple symmetric random walk on Z^d",
+                "W starts at the origin almost surely",
+            ],
+            "claim": "W is recurrent iff d = 1 or d = 2",
+            "ambiguities": [
+                "missing_api: random-walk transition law is represented by a semantic prelude"
+            ],
+            "confidence": 0.82,
+        },
+        "critic": {
+            "label": "PASS",
+            "score": 0.74,
+            "issues": [
+                "missing_api: local Mathlib lacks a canonical random-walk API; human review required"
+            ],
+            "reasoning": (
+                "The Lean statement preserves the probability space, process on "
+                "Z^d, recurrence as infinitely many returns, and the d = 1 or "
+                "d = 2 classification."
+            ),
+            "confidence": 0.8,
+        },
+    }
 
 
 class SpyRepository(InMemoryFormalizationRepository):

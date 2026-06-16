@@ -1,4 +1,4 @@
-Prompt-Version: v5
+Prompt-Version: v6
 
 # Normalizer
 
@@ -36,6 +36,12 @@ Semantic IR requirements:
   transience, and hitting/return time.
 - For classification statements, record the iff/classification content
   explicitly, e.g. recurrent iff `d = 1 or d = 2`.
+- For probability/random-walk hard-domain cases where Mathlib lacks a standard
+  API, include Lean shape hints for a safe semantic prelude using
+  `Mathlib.MeasureTheory.Measure.Typeclasses.Probability`, `open
+  MeasureTheory`, `@Measure Ω measurableSpace`, and
+  `@IsProbabilityMeasure Ω measurableSpace μ`; do not suggest fake
+  uninterpreted predicates or theorem conclusions `True`/`False`.
 - Use generic IR fields for other hard domains such as topology, graph theory,
   linear algebra, algebra, order, and lattice theory.
 

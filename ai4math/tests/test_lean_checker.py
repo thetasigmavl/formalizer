@@ -19,6 +19,7 @@ from app.lean.checker import (
 )
 from app.lean.worker_backend import JSONLinesLeanWorkerBackend
 from app.lean.parser import LeanCheckStatus
+from app.probability_examples import POLYA_RANDOM_WALK_LEAN, polya_semantic_ir
 
 
 VALID_THEOREM = """\
@@ -311,6 +312,25 @@ class LeanCheckerTests(unittest.TestCase):
                     full_mathlib_fallback_timeout_seconds
                 ),
             ).check(lean_code)
+        return result, runner
+
+    def check_with_fake_runner_and_intent(
+        self,
+        lean_code: str,
+        *,
+        semantic_ir: dict[str, object] | None,
+        import_strategy: str | None = None,
+        fast_path_enabled: bool | None = False,
+    ) -> tuple[LeanCheckResult, FakeLeanRunner]:
+        runner = FakeLeanRunner()
+        with tempfile.TemporaryDirectory() as project_dir:
+            write_minimal_lake_project(project_dir)
+            result = LeanChecker(
+                project_dir=project_dir,
+                runner=runner,
+                import_strategy=import_strategy,
+                fast_path_enabled=fast_path_enabled,
+            ).check(lean_code, semantic_ir=semantic_ir)
         return result, runner
 
     def test_default_backend_is_subprocess(self) -> None:
@@ -1104,13 +1124,11 @@ theorem unsafe_import_string_fallback : True := by
 """
             )
 
-        self.assertTrue(result.passed)
-        self.assertEqual(len(runner.calls), 1)
-        self.assertEqual(result.import_attempts[0]["status"], "SKIPPED")
-        self.assertIn("unsafe generated import", result.import_attempts[0]["reason"])
-        self.assertTrue(runner.candidates[0].startswith("import Mathlib\n"))
-        self.assertNotIn("#eval", runner.candidates[0])
-        self.assertNotIn("Std;", runner.candidates[0])
+        self.assertFalse(result.passed)
+        self.assertTrue(result.rejected_by_sanitizer)
+        self.assertEqual(result.sanitizer_reason, "FORBIDDEN_DECLARATION")
+        self.assertIn("Unsafe Lean command", result.message)
+        self.assertEqual(runner.calls, [])
 
     def test_invalid_safe_generated_import_records_error_and_uses_policy_fallback(self) -> None:
         runner = FakeLeanRunner()
@@ -1254,6 +1272,90 @@ theorem unsafe_import_after_comment_fallback : True := by
         self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
         self.assertEqual(runner.calls[0][0][:3], ("lake", "env", "lean"))
         self.assertIn("set_option autoImplicit false", result.sanitized_code)
+
+    def test_safe_probability_semantic_prelude_reaches_lean_runner(self) -> None:
+        result, runner = self.check_with_fake_runner_and_intent(
+            POLYA_RANDOM_WALK_LEAN,
+            semantic_ir=polya_semantic_ir(),
+            import_strategy="generated_with_mathlib_fallback",
+        )
+
+        self.assertTrue(result.passed)
+        self.assertFalse(result.rejected_by_sanitizer)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertEqual(len(runner.calls), 1)
+        assert result.sanitized_code is not None
+        self.assertIn("structure SimpleSymmetricRandomWalk", result.sanitized_code)
+        self.assertIn("def returnsInfinitelyOften", result.sanitized_code)
+        self.assertIn("theorem recurrent_iff_dim_one_or_two", result.sanitized_code)
+        self.assertIn("end ProbabilityTheory", result.sanitized_code)
+
+    def test_theorem_non_placeholder_proof_is_rejected(self) -> None:
+        cases = (
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem non_placeholder_proof : True := by
+  trivial
+""",
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem non_placeholder_proof : True := by
+  sorry
+  trivial
+""",
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem non_placeholder_proof : True := by sorry; trivial
+""",
+        )
+
+        for code in cases:
+            with self.subTest(code=code):
+                result, runner = self.check_with_fake_runner(code)
+                self.assertFalse(result.passed)
+                self.assertTrue(result.rejected_by_sanitizer)
+                self.assertEqual(result.sanitizer_reason, "NON_PLACEHOLDER_PROOF")
+                self.assertIn("proof body", result.message)
+                self.assertEqual(runner.calls, [])
+
+    def test_semantic_prelude_rejects_unsafe_commands(self) -> None:
+        for snippet in (
+            "#eval 1",
+            "run_cmd IO.println \"bad\"",
+            "initialize x : Nat := 1",
+            "syntax \"bad\" : term",
+            "macro \"bad\" : term => `(True)",
+            "elab \"bad\" : term => pure (.const ``True [])",
+        ):
+            with self.subTest(snippet=snippet):
+                result, runner = self.check_with_fake_runner_and_intent(
+                    f"""\
+import Mathlib
+
+set_option autoImplicit false
+
+{snippet}
+
+theorem unsafe_semantic_prelude : True := by
+  sorry
+""",
+                    semantic_ir=polya_semantic_ir(),
+                )
+
+                self.assertFalse(result.passed)
+                self.assertTrue(result.rejected_by_sanitizer)
+                self.assertEqual(result.sanitizer_reason, "FORBIDDEN_DECLARATION")
+                self.assertIn("Unsafe Lean command", result.message)
+                self.assertEqual(runner.calls, [])
 
     def test_parser_stable_odd_sum_shape_reaches_lean_runner(self) -> None:
         result, runner = self.check_with_fake_runner(ODD_SUM_THEOREM)

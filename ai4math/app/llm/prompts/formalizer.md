@@ -1,4 +1,4 @@
-Prompt-Version: v10
+Prompt-Version: v11
 
 # Formalizer
 
@@ -32,6 +32,9 @@ Hard rules:
 - Do not add assumptions absent from the informal theorem.
 - Do not replace a structure with a stronger one unless explicitly required.
 - Do not use `axiom`, `constant`, `unsafe`, `opaque`, or custom fake objects.
+- Do not turn the theorem into `True`, `False`, or a vacuous placeholder
+  proposition. The final theorem conclusion must contain the mathematical
+  object and conclusion from the normalized intent.
 - Do not introduce arbitrary uninterpreted predicate parameters to stand in
   for core mathematical content. Forbidden patterns include
   `IsSimpleSymmetricRandomWalk... : ... -> Prop`,
@@ -51,17 +54,34 @@ Hard rules:
   statements, a self-contained semantic prelude is allowed when Mathlib lacks a
   canonical API in the retrieved context. In that case, define the semantic
   objects explicitly before the theorem:
+  - prefer imports
+    `Mathlib.MeasureTheory.Measure.Typeclasses.Probability`,
+    `Mathlib.Data.Fin.Basic`, `Mathlib.Data.Int.Basic`, and
+    `Mathlib.Logic.Function.Basic`; use `import Mathlib` only as fallback
+  - use `open MeasureTheory` before the local probability prelude when using
+    `Measure`, `IsProbabilityMeasure`, and `∀ᵐ ... ∂μ`
   - `abbrev Zd (d : Nat) := Fin d -> Int`
   - `def origin (d : Nat) : Zd d := fun _ => 0`
-  - `def returnsInfinitelyOften ...`
-  - a `structure` for the random-walk law or process with fields for the
-    probability space, process, measurable/support/nearest-neighbor or
-    transition-law structure, and recurrence/transience semantics
+  - `def returnsInfinitelyOften {d : Nat} {Ω : Type*} [MeasurableSpace Ω]
+    (μ : Measure Ω) (X : Nat -> Ω -> Zd d) : Prop := ...`
+  - a `structure SimpleSymmetricRandomWalk (d : Nat)` for the random-walk law
+    or process with fields for the probability space, process,
+    measurable/support/nearest-neighbor or transition-law structure, and
+    recurrence/transience semantics
+  - inside structures that store a measurable space, write dependent fields in
+    Lean-checkable form, for example
+    `μ : @Measure Ω measurableSpace` and
+    `isProbabilityMeasure : @IsProbabilityMeasure Ω measurableSpace μ`
+  - avoid proof terms or tactic blocks inside structure fields; use fields such
+    as `measurable_X : letI := measurableSpace; ∀ n : Nat, Measurable (X n)`
   - use `X : Nat -> Ω -> Zd d` or an equivalent path-process model
   - express recurrence at least as almost sure infinitely many returns to the
     origin, e.g. `∀ᵐ ω ∂μ, ∀ N : Nat, ∃ n : Nat, N ≤ n ∧ X n ω = origin d`
   - record `d : Nat`, the `Fin d -> Int` lattice representation, and the
     classification split `d = 1 ∨ d = 2`
+  - place the final theorem inside the semantic namespace if needed; the body
+    must still be exactly `:= by` followed by `sorry`, even when namespace
+    `end` commands follow it
 - Self-contained prelude declarations must be real Lean definitions/structures,
   not arbitrary predicate parameters like `IsSimpleSymmetricRandomWalk : ... ->
   Prop` or `IsRecurrent : ... -> Prop`.
