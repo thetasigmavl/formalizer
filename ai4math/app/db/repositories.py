@@ -24,6 +24,11 @@ from app.db.models import (
     utc_now,
 )
 from app.db.session import create_database_engine, create_session_factory, init_db
+from app.validation.scoring import (
+    candidate_is_reviewable,
+    candidate_selection_key,
+    normalize_validation_record,
+)
 
 
 JsonDict = dict[str, Any]
@@ -1195,117 +1200,22 @@ def _candidate_record(
 
 
 def _validation_record(validation: Mapping[str, Any]) -> JsonDict:
-    report = copy.deepcopy(dict(validation.get("report") or {}))
-    normalized_score = validation.get("normalized_score")
-    if normalized_score is None:
-        scoring = report.get("scoring")
-        if isinstance(scoring, Mapping):
-            normalized_score = scoring.get("normalized_score") or scoring.get("score")
-    verdict = _consistent_validation_verdict(validation.get("verdict"), report)
-    score = validation.get("score")
-    if score is None:
-        score = normalized_score
-    if _validation_has_failed_hard_gate(validation, report):
-        score = 0.0
-        normalized_score = 0.0
-        verdict = "REJECTED"
-    report = _sync_validation_report_scoring(
-        report,
-        score=score,
-        normalized_score=normalized_score,
-        verdict=verdict,
-    )
+    normalized = normalize_validation_record(validation)
     return {
-        "validation_run_id": str(validation.get("validation_run_id") or _new_uuid()),
-        "candidate_id": validation.get("candidate_id"),
-        "lean_typecheck_passed": validation.get("lean_typecheck_passed"),
-        "hard_gates_passed": validation.get("hard_gates_passed"),
-        "hidden_assumption_passed": validation.get("hidden_assumption_passed"),
-        "roundtrip_passed": validation.get("roundtrip_passed"),
-        "critic_passed": validation.get("critic_passed"),
-        "small_test_passed": validation.get("small_test_passed"),
-        "retrieval_consistency_passed": validation.get("retrieval_consistency_passed"),
-        "score": score,
-        "normalized_score": normalized_score,
-        "verdict": verdict,
-        "report": report,
+        "validation_run_id": str(normalized.get("validation_run_id") or _new_uuid()),
+        "candidate_id": normalized.get("candidate_id"),
+        "lean_typecheck_passed": normalized.get("lean_typecheck_passed"),
+        "hard_gates_passed": normalized.get("hard_gates_passed"),
+        "hidden_assumption_passed": normalized.get("hidden_assumption_passed"),
+        "roundtrip_passed": normalized.get("roundtrip_passed"),
+        "critic_passed": normalized.get("critic_passed"),
+        "small_test_passed": normalized.get("small_test_passed"),
+        "retrieval_consistency_passed": normalized.get("retrieval_consistency_passed"),
+        "score": normalized.get("score"),
+        "normalized_score": normalized.get("normalized_score"),
+        "verdict": normalized.get("verdict"),
+        "report": normalized.get("report"),
     }
-
-
-def _validation_has_failed_hard_gate(
-    validation: Mapping[str, Any],
-    report: Mapping[str, Any],
-) -> bool:
-    if validation.get("lean_typecheck_passed") is False:
-        return True
-    if validation.get("hard_gates_passed") is False:
-        return True
-    if validation.get("hidden_assumption_passed") is False:
-        return True
-    hard_gates = report.get("hard_gates")
-    if isinstance(hard_gates, Mapping):
-        if hard_gates.get("lean_typecheck_passed") is False:
-            return True
-        if hard_gates.get("passed") is False:
-            return True
-    hidden = report.get("hidden_assumption_check")
-    if isinstance(hidden, Mapping) and hidden.get("passed") is False:
-        return True
-    lean_check = report.get("lean_check_result")
-    if isinstance(lean_check, Mapping) and lean_check.get("passed") is False:
-        return True
-    return False
-
-
-def _consistent_validation_verdict(
-    verdict: Any,
-    report: Mapping[str, Any],
-) -> Any:
-    scoring = report.get("scoring")
-    if not isinstance(scoring, Mapping):
-        return verdict
-    scoring_verdict = scoring.get("verdict")
-    normalized_score = scoring.get("normalized_score")
-    if normalized_score is None:
-        normalized_score = scoring.get("score")
-    inferred_verdict = _validation_verdict_for_score(normalized_score)
-    if (
-        verdict == "REJECTED"
-        and scoring_verdict in {"HIGH_CONFIDENCE", "HUMAN_REVIEW", "NEEDS_REPAIR"}
-        and _report_has_no_blocking_validation_issue(report)
-    ):
-        return scoring_verdict
-    if (
-        (verdict == "REJECTED" or (verdict is None and scoring_verdict == "REJECTED"))
-        and inferred_verdict in {"HIGH_CONFIDENCE", "HUMAN_REVIEW", "NEEDS_REPAIR"}
-        and _report_has_no_blocking_validation_issue(report)
-    ):
-        return inferred_verdict
-    return verdict or scoring_verdict or inferred_verdict
-
-
-def _report_has_no_blocking_validation_issue(report: Mapping[str, Any]) -> bool:
-    policy = report.get("policy_calibration")
-    if isinstance(policy, Mapping):
-        if policy.get("hard_reject") is True:
-            return False
-        if policy.get("blocking_semantic_drift") is True:
-            return False
-    hard_gates = report.get("hard_gates")
-    if isinstance(hard_gates, Mapping) and hard_gates.get("passed") is False:
-        return False
-    hidden = report.get("hidden_assumption_check")
-    if isinstance(hidden, Mapping) and hidden.get("passed") is False:
-        return False
-    primary = report.get("primary_rejection_reason")
-    if isinstance(primary, Mapping) and primary.get("severity") == "fail":
-        return False
-    issues = report.get("issue_taxonomy")
-    if isinstance(issues, list):
-        for issue in issues:
-            if isinstance(issue, Mapping) and issue.get("severity") == "fail":
-                return False
-    return True
 
 
 def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
@@ -1539,38 +1449,12 @@ def _best_reviewable_candidate_record(
     return None
 
 
-def _candidate_record_quality_key(candidate: Mapping[str, Any]) -> tuple[float, float, float, float, float]:
-    verdict = candidate.get("validation_verdict")
-    lean = candidate.get("lean_check_result")
-    passed_lean = bool(isinstance(lean, Mapping) and lean.get("passed"))
-    reviewable = passed_lean and verdict in {"HUMAN_REVIEW", "HIGH_CONFIDENCE"}
-    verdict_rank = {
-        "HIGH_CONFIDENCE": 3.0,
-        "HUMAN_REVIEW": 2.0,
-        "NEEDS_REPAIR": 1.0,
-        "REJECTED": 0.0,
-    }.get(str(verdict), 0.0)
-    try:
-        score = float(candidate.get("validation_score") or 0.0)
-    except (TypeError, ValueError):
-        score = 0.0
-    try:
-        confidence = float(candidate.get("confidence") or 0.0)
-    except (TypeError, ValueError):
-        confidence = 0.0
-    return (
-        1.0 if reviewable else 0.0,
-        1.0 if passed_lean else 0.0,
-        verdict_rank,
-        score,
-        confidence,
-    )
+def _candidate_record_quality_key(candidate: Mapping[str, Any]) -> tuple[float, ...]:
+    return candidate_selection_key(candidate)
 
 
 def _candidate_record_is_reviewable(candidate: Mapping[str, Any]) -> bool:
-    lean = candidate.get("lean_check_result")
-    passed_lean = bool(isinstance(lean, Mapping) and lean.get("passed"))
-    return passed_lean and candidate.get("validation_verdict") in {"HUMAN_REVIEW", "HIGH_CONFIDENCE"}
+    return candidate_is_reviewable(candidate)
 
 
 def _retrieved_candidate_model_to_record(candidate: RetrievedCandidateModel) -> JsonDict:
@@ -1645,48 +1529,7 @@ def _summary_status(
 
 
 def _normalize_validation_record_for_summary(record: Mapping[str, Any]) -> JsonDict:
-    normalized = copy.deepcopy(dict(record))
-    report = normalized.get("report")
-    if not isinstance(report, Mapping):
-        return normalized
-    if _validation_has_failed_hard_gate(normalized, report):
-        normalized["score"] = 0.0
-        normalized["normalized_score"] = 0.0
-        normalized["verdict"] = "REJECTED"
-    else:
-        normalized["verdict"] = _consistent_validation_verdict(
-            normalized.get("verdict"),
-            report,
-        )
-        if normalized.get("normalized_score") is None:
-            scoring = report.get("scoring")
-            if isinstance(scoring, Mapping):
-                normalized["normalized_score"] = (
-                    scoring.get("normalized_score") or scoring.get("score")
-                )
-        if normalized.get("score") is None:
-            normalized["score"] = normalized.get("normalized_score")
-    normalized["report"] = _sync_validation_report_scoring(
-        report,
-        score=normalized.get("score"),
-        normalized_score=normalized.get("normalized_score"),
-        verdict=normalized.get("verdict"),
-    )
-    return normalized
-
-
-def _validation_verdict_for_score(value: Any) -> str | None:
-    try:
-        score = float(value)
-    except (TypeError, ValueError):
-        return None
-    if score < 0.55:
-        return "REJECTED"
-    if score < 0.75:
-        return "NEEDS_REPAIR"
-    if score < 0.88:
-        return "HUMAN_REVIEW"
-    return "HIGH_CONFIDENCE"
+    return normalize_validation_record(record)
 
 
 def _summary_errors(
@@ -1709,34 +1552,6 @@ def _is_candidate_selection_failure_error(error: Mapping[str, Any]) -> bool:
     if "No generated Lean candidate passed" not in message:
         return False
     return str(error.get("stage") or "") in {"lean_check", "validation"}
-
-
-def _sync_validation_report_scoring(
-    report: Mapping[str, Any],
-    *,
-    score: Any,
-    normalized_score: Any,
-    verdict: Any,
-) -> JsonDict:
-    synced = copy.deepcopy(dict(report))
-    scoring = synced.get("scoring")
-    if not isinstance(scoring, Mapping):
-        return synced
-    scoring_record = dict(scoring)
-    if score is not None:
-        scoring_record["score"] = score
-    if normalized_score is not None:
-        scoring_record["normalized_score"] = normalized_score
-        breakdown = scoring_record.get("breakdown")
-        if isinstance(breakdown, Mapping):
-            scoring_record["breakdown"] = {
-                **dict(breakdown),
-                "normalized_score": normalized_score,
-            }
-    if verdict is not None:
-        scoring_record["verdict"] = verdict
-    synced["scoring"] = scoring_record
-    return synced
 
 
 def _accepted_formalization_model_to_record(

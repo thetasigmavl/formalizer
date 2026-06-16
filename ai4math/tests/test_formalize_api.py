@@ -324,6 +324,62 @@ class FormalizeApiTests(unittest.TestCase):
             ],
         )
 
+    def test_api_task_summary_candidate_detail_and_repository_summary_agree(self) -> None:
+        asyncio.run(self._test_api_task_summary_candidate_detail_and_repository_summary_agree())
+
+    async def _test_api_task_summary_candidate_detail_and_repository_summary_agree(self) -> None:
+        client, _provider = build_test_client()
+
+        async with client:
+            created = await client.post(
+                "/formalize",
+                json={
+                    "problem": "The sum of the first n odd numbers is n squared.",
+                    "language_hint": "en",
+                    "domain_hint": "number_theory",
+                    "max_candidates": 1,
+                },
+            )
+            post_payload = created.json()
+            final_payload = await wait_for_terminal_task(client, post_payload["task_id"])
+            get_payload = (
+                await client.get(f"/formalize/{post_payload['task_id']}")
+            ).json()
+            candidate_id = get_payload["best_candidate"]["candidate_id"]
+            detail = (await client.get(f"/candidates/{candidate_id}")).json()
+            repository_record = client._transport.app.state.pipeline.store.get_task(
+                post_payload["task_id"]
+            )
+
+        self.assertEqual(created.status_code, 200)
+        assert repository_record is not None
+        self.assertEqual(final_payload["task_id"], get_payload["task_id"])
+        self.assertEqual(get_payload["best_candidate"]["candidate_id"], candidate_id)
+        self.assertEqual(repository_record["best_candidate_id"], candidate_id)
+        self.assertEqual(detail["candidate_id"], candidate_id)
+        self.assertEqual(get_payload["validation_verdict"], detail["validation_verdict"])
+        self.assertEqual(get_payload["validation_verdict"], repository_record["validation_verdict"])
+        self.assertEqual(get_payload["validation_score"], detail["validation_score"])
+        self.assertEqual(get_payload["validation_score"], repository_record["validation_score"])
+        self.assertEqual(
+            get_payload["lean_check_result"]["classification"],
+            detail["lean_check_result"]["classification"],
+        )
+        self.assertEqual(
+            get_payload["lean_check_result"]["classification"],
+            repository_record["lean_check_result"]["classification"],
+        )
+        self.assertTrue(get_payload["lean_check_result"]["passed"])
+        self.assertNotEqual(get_payload["validation_verdict"], "REJECTED")
+        self.assertNotIn(
+            "No generated Lean candidate passed semantic validation",
+            str(get_payload.get("errors") or []),
+        )
+        self.assertNotIn(
+            "No generated Lean candidate passed semantic validation",
+            str(repository_record.get("errors") or []),
+        )
+
     def test_get_formalize_returns_same_task(self) -> None:
         asyncio.run(self._test_get_formalize_returns_same_task())
 

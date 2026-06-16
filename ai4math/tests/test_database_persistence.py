@@ -744,8 +744,24 @@ class DatabasePersistenceTests(unittest.TestCase):
 
             fetched_candidate = repository.get_candidate(reviewable_candidate["candidate_id"])
             assert fetched_candidate is not None
+            self.assertEqual(
+                fetched_task_record["best_candidate_id"],
+                fetched_candidate["candidate_id"],
+            )
             self.assertEqual(fetched_candidate["validation_verdict"], "HUMAN_REVIEW")
             self.assertEqual(fetched_candidate["validation_score"], 0.75)
+            self.assertEqual(
+                fetched_task_record["validation_verdict"],
+                fetched_candidate["validation_verdict"],
+            )
+            self.assertEqual(
+                fetched_task_record["validation_score"],
+                fetched_candidate["validation_score"],
+            )
+            self.assertEqual(
+                fetched_task_record["lean_check_result"]["classification"],
+                fetched_candidate["lean_check_result"]["classification"],
+            )
             self.assertEqual(
                 fetched_candidate["validation_report"]["scoring"]["verdict"],
                 "HUMAN_REVIEW",

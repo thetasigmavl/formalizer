@@ -116,6 +116,13 @@ class ProbabilityRandomWalkE2ETests(unittest.TestCase):
         self.assertIn(task["status"], {TaskStatus.HUMAN_REVIEW.value})
         self.assertIn(task["validation_verdict"], {"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
         self.assertGreaterEqual(task["validation_score"], 0.70)
+        self.assertEqual(task["best_candidate"]["candidate_id"], detail["candidate_id"])
+        self.assertEqual(task["validation_verdict"], detail["validation_verdict"])
+        self.assertEqual(task["validation_score"], detail["validation_score"])
+        self.assertEqual(
+            task["lean_check_result"]["classification"],
+            detail["lean_check_result"]["classification"],
+        )
         self.assertEqual(
             task["lean_check_result"]["classification"],
             LeanCheckStatus.PASS_WITH_SORRY.value,

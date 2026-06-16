@@ -14,7 +14,7 @@ from app.validation.concept_diagnostics import run_concept_diagnostics
 from app.validation.hard_gates import HardGateResult, evaluate_hard_gates
 from app.validation.mathlib_context import build_fixture_mathlib_context
 from app.validation.roundtrip import RoundTripResult, run_roundtrip
-from app.validation.scoring import ScoringResult, score_validation
+from app.validation.scoring import ScoringResult, normalize_validation_record, score_validation
 from app.validation.semantic_diagnostics import run_semantic_diagnostics
 from app.validation.taxonomy import (
     SemanticIssue,
@@ -228,6 +228,22 @@ class SemanticValidator:
             },
             candidate_possible_issues=request.candidate_possible_issues,
         )
+        normalized_validation = normalize_validation_record(
+            {
+                "candidate_id": request.candidate_id,
+                "lean_typecheck_passed": report["hard_gates"]["lean_typecheck_passed"],
+                "hard_gates_passed": hard_gates.passed,
+                "hidden_assumption_passed": assumption_check.passed,
+                "roundtrip_passed": roundtrip.passed if roundtrip else None,
+                "critic_passed": critic.passed if critic else None,
+                "retrieval_consistency_passed": None,
+                "small_test_passed": None,
+                "score": scoring.score,
+                "normalized_score": scoring.normalized_score,
+                "verdict": scoring.verdict,
+                "report": report,
+            }
+        )
         return SemanticValidationResult(
             candidate_id=request.candidate_id,
             hard_gates_passed=hard_gates.passed,
@@ -236,10 +252,10 @@ class SemanticValidator:
             critic_passed=critic.passed if critic else None,
             retrieval_consistency_passed=None,
             small_test_passed=None,
-            score=scoring.score,
-            normalized_score=scoring.normalized_score,
-            verdict=scoring.verdict,
-            report=report,
+            score=float(normalized_validation.get("score") or 0.0),
+            normalized_score=float(normalized_validation.get("normalized_score") or 0.0),
+            verdict=str(normalized_validation.get("verdict")),
+            report=dict(normalized_validation.get("report") or report),
         )
 
 

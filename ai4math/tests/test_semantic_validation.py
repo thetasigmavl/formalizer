@@ -30,6 +30,17 @@ theorem number_theory_sum_first_n_odd_numbers (n : Nat) :
   sorry
 """
 
+FERMAT_LIKE_NAT_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem number_theory_fermat_like_nat_no_solutions
+    (n a b c : Nat) (hn : 2 < n) (ha : 0 < a) (hb : 0 < b) (hc : 0 < c) :
+    a ^ n + b ^ n ≠ c ^ n := by
+  sorry
+"""
+
 ODD_SUM_NARROW_IMPORTS_LEAN = """\
 import Mathlib.Algebra.BigOperators.Ring.Finset
 import Mathlib.Data.Finset.Range
@@ -60,6 +71,24 @@ import Std
 set_option autoImplicit false
 
 theorem nat_eq_self (n : Nat) : n = n := by
+  sorry
+"""
+
+TRUE_PLACEHOLDER_LEAN = """\
+import Std
+
+set_option autoImplicit false
+
+theorem true_placeholder : True := by
+  sorry
+"""
+
+FALSE_PLACEHOLDER_LEAN = """\
+import Std
+
+set_option autoImplicit false
+
+theorem false_placeholder : False := by
   sorry
 """
 
@@ -491,6 +520,69 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
         self.assertIn("finite_sum", concepts["matched_concepts"])
         self.assertNotIn("finite_sum", concepts["missing_concepts"])
         self.assertEqual(result.verdict, result.report["scoring"]["verdict"])
+
+    def test_fermat_like_nat_pass_with_sorry_is_high_confidence_not_rejected(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "For natural numbers n, a, b, and c, if n is greater than 2 "
+                        "and a, b, and c are positive, then a^n + b^n is not equal "
+                        "to c^n."
+                    ),
+                    "variables": ["n", "a", "b", "c"],
+                    "assumptions": ["2 < n", "0 < a", "0 < b", "0 < c"],
+                    "claim": "a^n + b^n != c^n",
+                    "ambiguities": [],
+                    "confidence": 0.98,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.98,
+                    "issues": [],
+                    "reasoning": (
+                        "The Lean theorem preserves natural-number variables, "
+                        "positivity assumptions, exponent n > 2, and the inequality conclusion."
+                    ),
+                    "confidence": 0.97,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="fermat-like-nat-pass",
+                original_problem=(
+                    "For natural numbers n, a, b, and c, if n is greater than 2 "
+                    "and a, b, c are positive, then a^n + b^n is not equal to c^n."
+                ),
+                canonical_english=(
+                    "For natural numbers n, a, b, and c, if n > 2 and a, b, c "
+                    "are positive, then a^n + b^n != c^n."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [
+                        {"name": "n", "type": "Nat", "role": "exponent"},
+                        {"name": "a", "type": "Nat", "role": "base"},
+                        {"name": "b", "type": "Nat", "role": "base"},
+                        {"name": "c", "type": "Nat", "role": "base"},
+                    ],
+                    "assumptions": ["2 < n", "0 < a", "0 < b", "0 < c"],
+                    "claim": "a^n + b^n != c^n",
+                    "formal_choices": ["Use Nat variables and inequality over Nat powers."],
+                    "ambiguities": [],
+                },
+                lean_code=FERMAT_LIKE_NAT_LEAN,
+                lean_check_result=passing_lean_result(FERMAT_LIKE_NAT_LEAN),
+            )
+        )
+
+        self.assertEqual(result.report["roundtrip"]["verdict"], "PASS")
+        self.assertEqual(result.report["critic"]["effective_verdict"], "PASS")
+        self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertGreaterEqual(result.normalized_score, 0.88)
+        self.assertIsNone(result.report["primary_rejection_reason"])
 
     def test_odd_sum_narrow_imports_not_rejected(self) -> None:
         result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
@@ -1710,6 +1802,136 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertEqual(result.normalized_score, 0.0)
         self.assertEqual(result.score, 0.0)
         self.assertEqual(result.breakdown.normalized_score, 0.0)
+
+    def test_scoring_policy_clean_pass_is_not_rejected(self) -> None:
+        result = score_validation(
+            hard_gates_passed=True,
+            hidden_assumption_passed=True,
+            roundtrip_verdict="PASS",
+            roundtrip_confidence=0.8,
+            critic_verdict="PASS",
+            critic_score=0.8,
+            lean_code=NAT_EQ_SELF_LEAN,
+        )
+
+        self.assertIn(result.verdict, {"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
+        self.assertGreaterEqual(result.normalized_score, 0.75)
+
+    def test_scoring_policy_uncertain_roundtrip_with_clean_critic_is_human_review(self) -> None:
+        result = score_validation(
+            hard_gates_passed=True,
+            hidden_assumption_passed=True,
+            roundtrip_verdict="UNCERTAIN",
+            roundtrip_confidence=0.3,
+            critic_verdict="PASS",
+            critic_score=0.7,
+            lean_code=NAT_EQ_SELF_LEAN,
+        )
+
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertGreaterEqual(result.normalized_score, 0.75)
+
+    def test_scoring_policy_critic_fail_is_rejected_and_capped(self) -> None:
+        result = score_validation(
+            hard_gates_passed=True,
+            hidden_assumption_passed=True,
+            roundtrip_verdict="PASS",
+            roundtrip_confidence=1.0,
+            critic_verdict="FAIL",
+            critic_score=1.0,
+            lean_code=NAT_EQ_SELF_LEAN,
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        self.assertLess(result.normalized_score, 0.55)
+
+    def test_scoring_policy_blocking_drift_is_rejected_and_capped(self) -> None:
+        result = score_validation(
+            hard_gates_passed=True,
+            hidden_assumption_passed=True,
+            roundtrip_verdict="PASS",
+            roundtrip_confidence=1.0,
+            critic_verdict="PASS",
+            critic_score=1.0,
+            lean_code=NAT_EQ_SELF_LEAN,
+            blocking_semantic_drift=True,
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        self.assertLess(result.normalized_score, 0.55)
+
+    def test_true_false_empty_hard_domain_theorems_are_rejected(self) -> None:
+        for lean_code in (TRUE_PLACEHOLDER_LEAN, FALSE_PLACEHOLDER_LEAN):
+            with self.subTest(lean_code=lean_code):
+                result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+                    SemanticValidationInput(
+                        candidate_id="placeholder-hard-domain",
+                        original_problem="Every continuous image of a compact set is compact.",
+                        canonical_english="Every continuous image of a compact set is compact.",
+                        normalized_intent={
+                            "domain": "topology",
+                            "variables": [
+                                {"name": "X", "type": "Type", "role": "topological_space"},
+                                {"name": "f", "type": "continuous_function", "role": "map"},
+                            ],
+                            "assumptions": ["compact set", "continuous function"],
+                            "claim": "the image is compact",
+                            "formal_choices": [],
+                            "ambiguities": [],
+                        },
+                        lean_code=lean_code,
+                        lean_check_result=passing_lean_result(lean_code),
+                    )
+                )
+
+                self.assertEqual(result.verdict, "REJECTED")
+                categories = _issue_categories(result.report)
+                self.assertIn("erased_core_mathematical_content", categories)
+                self.assertIn("wrong_conclusion", categories)
+
+    def test_wrong_domain_or_conclusion_is_rejected(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": "For every integer n, n is equal to itself.",
+                    "variables": ["n"],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "ambiguities": [],
+                    "confidence": 0.95,
+                },
+                "critic": {
+                    "label": "FAIL",
+                    "score": 0.1,
+                    "issues": [
+                        "wrong_domain: expected natural numbers but Lean uses integers",
+                        "wrong_conclusion: self equality does not formalize the odd sum theorem",
+                    ],
+                    "reasoning": "The Lean theorem has the wrong domain and wrong conclusion.",
+                    "confidence": 0.95,
+                },
+            }
+        )
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="wrong-domain-conclusion",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english="For every natural number n, the sum of the first n odd numbers is n squared.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                },
+                lean_code=INT_EQ_SELF_LEAN,
+                lean_check_result=passing_lean_result(INT_EQ_SELF_LEAN),
+            )
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        categories = _issue_categories(result.report)
+        self.assertTrue({"wrong_domain", "wrong_conclusion"} & categories)
 
     def test_passed_topology_validation_with_warning_is_not_rejected(self) -> None:
         provider = MockLLMProvider(

@@ -21,7 +21,6 @@ from app.core.repair import (
     best_reviewable_candidate,
     build_repair_decision,
     build_repair_error_report,
-    candidate_is_reviewable,
     sanitize_repair_error_details,
 )
 from app.core.status import TaskStatus
@@ -50,6 +49,11 @@ from app.llm.schemas import (
 )
 from app.retrieval import RetrievalRequest, RetrievalService, RetrievalServiceSettings
 from app.validation import SemanticValidationInput, SemanticValidator
+from app.validation.scoring import (
+    candidate_is_reviewable,
+    candidate_selection_key,
+    normalize_validation_record,
+)
 
 
 JsonDict = dict[str, Any]
@@ -1622,33 +1626,38 @@ class FormalizationPipeline:
         }
 
     def rank_candidates(self, task: FormalizationTask, *, persist: bool = True) -> None:
-        selected_candidate = best_reviewable_candidate(task.candidates)
+        reviewable_candidates = [
+            candidate
+            for candidate in task.candidates
+            if candidate_is_reviewable(candidate)
+        ]
+        selected_candidate = (
+            max(reviewable_candidates, key=candidate_selection_key)
+            if reviewable_candidates
+            else None
+        )
         if selected_candidate is not None and candidate_is_reviewable(selected_candidate):
             task.best_candidate = selected_candidate
-            task.lean_check_result = task.best_candidate.lean_check_result
-            task.validation_report = task.best_candidate.validation_report
-            task.validation_score = task.best_candidate.validation_score
-            task.validation_verdict = task.best_candidate.validation_verdict
+            _sync_task_from_candidate(task, selected_candidate)
             task.errors = _clear_candidate_selection_errors(task.errors)
             task.set_status(TaskStatus.HUMAN_REVIEW)
             if persist:
                 self._persist_task(task)
             return
 
-        diagnostic_candidate = best_candidate_for_final_status(task.candidates)
+        diagnostic_candidate = (
+            max(task.candidates, key=candidate_selection_key)
+            if task.candidates
+            else None
+        )
         task.best_candidate = None
-        task.lean_check_result = (
-            diagnostic_candidate.lean_check_result if diagnostic_candidate is not None else None
-        )
-        task.validation_report = (
-            diagnostic_candidate.validation_report if diagnostic_candidate is not None else None
-        )
-        task.validation_score = (
-            diagnostic_candidate.validation_score if diagnostic_candidate is not None else None
-        )
-        task.validation_verdict = (
-            diagnostic_candidate.validation_verdict if diagnostic_candidate is not None else None
-        )
+        if diagnostic_candidate is not None:
+            _sync_task_from_candidate(task, diagnostic_candidate)
+        else:
+            task.lean_check_result = None
+            task.validation_report = None
+            task.validation_score = None
+            task.validation_verdict = None
         error_stage = (
             "lean_check"
             if not any(candidate.passed_lean for candidate in task.candidates)
@@ -1969,145 +1978,7 @@ def _validation_run_for_candidate(
 def _normalize_validation_run_consistency(
     validation_run: Mapping[str, Any],
 ) -> JsonDict:
-    run = copy.deepcopy(dict(validation_run))
-    report = run.get("report")
-    if not isinstance(report, Mapping):
-        return run
-    if _validation_run_has_failed_hard_gate(run, report):
-        run["score"] = 0.0
-        run["normalized_score"] = 0.0
-        run["verdict"] = "REJECTED"
-        run["report"] = _sync_validation_report_scoring(
-            report,
-            score=0.0,
-            normalized_score=0.0,
-            verdict="REJECTED",
-        )
-        return run
-    scoring = report.get("scoring")
-    if not isinstance(scoring, Mapping):
-        return run
-    scoring_verdict = scoring.get("verdict")
-    if run.get("normalized_score") is None:
-        normalized_score = scoring.get("normalized_score") or scoring.get("score")
-        if normalized_score is not None:
-            run["normalized_score"] = normalized_score
-    if run.get("score") is None and run.get("normalized_score") is not None:
-        run["score"] = run.get("normalized_score")
-    inferred_verdict = _validation_verdict_for_score(run.get("normalized_score"))
-    if (
-        run.get("verdict") == "REJECTED"
-        and scoring_verdict in {"HIGH_CONFIDENCE", "HUMAN_REVIEW", "NEEDS_REPAIR"}
-        and _validation_report_has_no_blocking_issue(report)
-    ):
-        run["verdict"] = scoring_verdict
-    elif (
-        (
-            run.get("verdict") == "REJECTED"
-            or (run.get("verdict") is None and scoring_verdict == "REJECTED")
-        )
-        and inferred_verdict in {"HIGH_CONFIDENCE", "HUMAN_REVIEW", "NEEDS_REPAIR"}
-        and _validation_report_has_no_blocking_issue(report)
-    ):
-        run["verdict"] = inferred_verdict
-    elif run.get("verdict") is None and scoring_verdict is not None:
-        run["verdict"] = scoring_verdict
-    run["report"] = _sync_validation_report_scoring(
-        report,
-        score=run.get("score"),
-        normalized_score=run.get("normalized_score"),
-        verdict=run.get("verdict"),
-    )
-    return run
-
-
-def _validation_run_has_failed_hard_gate(
-    validation_run: Mapping[str, Any],
-    report: Mapping[str, Any],
-) -> bool:
-    if validation_run.get("lean_typecheck_passed") is False:
-        return True
-    if validation_run.get("hard_gates_passed") is False:
-        return True
-    if validation_run.get("hidden_assumption_passed") is False:
-        return True
-    hard_gates = report.get("hard_gates")
-    if isinstance(hard_gates, Mapping):
-        if hard_gates.get("lean_typecheck_passed") is False:
-            return True
-        if hard_gates.get("passed") is False:
-            return True
-    hidden = report.get("hidden_assumption_check")
-    if isinstance(hidden, Mapping) and hidden.get("passed") is False:
-        return True
-    lean_check = report.get("lean_check_result")
-    return bool(isinstance(lean_check, Mapping) and lean_check.get("passed") is False)
-
-
-def _validation_verdict_for_score(value: Any) -> str | None:
-    try:
-        score = float(value)
-    except (TypeError, ValueError):
-        return None
-    if score < 0.55:
-        return "REJECTED"
-    if score < 0.75:
-        return "NEEDS_REPAIR"
-    if score < 0.88:
-        return "HUMAN_REVIEW"
-    return "HIGH_CONFIDENCE"
-
-
-def _sync_validation_report_scoring(
-    report: Mapping[str, Any],
-    *,
-    score: Any,
-    normalized_score: Any,
-    verdict: Any,
-) -> JsonDict:
-    synced = copy.deepcopy(dict(report))
-    scoring = synced.get("scoring")
-    if not isinstance(scoring, Mapping):
-        return synced
-    scoring_record = dict(scoring)
-    if score is not None:
-        scoring_record["score"] = score
-    if normalized_score is not None:
-        scoring_record["normalized_score"] = normalized_score
-        breakdown = scoring_record.get("breakdown")
-        if isinstance(breakdown, Mapping):
-            scoring_record["breakdown"] = {
-                **dict(breakdown),
-                "normalized_score": normalized_score,
-            }
-    if verdict is not None:
-        scoring_record["verdict"] = verdict
-    synced["scoring"] = scoring_record
-    return synced
-
-
-def _validation_report_has_no_blocking_issue(report: Mapping[str, Any]) -> bool:
-    policy = report.get("policy_calibration")
-    if isinstance(policy, Mapping):
-        if policy.get("hard_reject") is True:
-            return False
-        if policy.get("blocking_semantic_drift") is True:
-            return False
-    hard_gates = report.get("hard_gates")
-    if isinstance(hard_gates, Mapping) and hard_gates.get("passed") is False:
-        return False
-    hidden = report.get("hidden_assumption_check")
-    if isinstance(hidden, Mapping) and hidden.get("passed") is False:
-        return False
-    primary = report.get("primary_rejection_reason")
-    if isinstance(primary, Mapping) and primary.get("severity") == "fail":
-        return False
-    issues = report.get("issue_taxonomy")
-    if isinstance(issues, list):
-        for issue in issues:
-            if isinstance(issue, Mapping) and issue.get("severity") == "fail":
-                return False
-    return True
+    return normalize_validation_record(validation_run)
 
 
 def _clear_candidate_selection_errors(
@@ -2128,6 +1999,16 @@ def _is_candidate_selection_failure_error(error: Mapping[str, Any]) -> bool:
     if "No generated Lean candidate passed" not in message:
         return False
     return str(error.get("stage") or "") in {"lean_check", "validation"}
+
+
+def _sync_task_from_candidate(
+    task: FormalizationTask,
+    candidate: CandidateResult,
+) -> None:
+    task.lean_check_result = candidate.lean_check_result
+    task.validation_report = candidate.validation_report
+    task.validation_score = candidate.validation_score
+    task.validation_verdict = candidate.validation_verdict
 
 
 def _has_terminal_human_review(reviews: Any) -> bool:
