@@ -39,6 +39,7 @@ class SemanticValidationInput:
     normalized_intent: Mapping[str, Any]
     lean_code: str
     lean_check_result: Mapping[str, Any] | None
+    candidate_confidence: float | None = None
     candidate_possible_issues: Sequence[str] = field(default_factory=tuple)
 
 
@@ -201,6 +202,7 @@ class SemanticValidator:
             critic_verdict=effective_critic_verdict,
             critic_score=effective_critic_score,
             lean_code=request.lean_code,
+            candidate_confidence=request.candidate_confidence,
             blocking_semantic_drift=blocking_semantic_drift,
             soft_warning_review_floor=soft_warning_review_floor,
         )
@@ -242,6 +244,7 @@ class SemanticValidator:
                 "normalized_score": scoring.normalized_score,
                 "verdict": scoring.verdict,
                 "report": report,
+                "confidence": request.candidate_confidence,
             }
         )
         return SemanticValidationResult(

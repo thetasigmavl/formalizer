@@ -8,10 +8,14 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from app.lean.parser import LeanCheckStatus
+from app.validation.scoring import (
+    ACCEPTABLE_REVIEW_VERDICTS,
+    candidate_is_reviewable as validation_candidate_is_reviewable,
+    candidate_selection_key as validation_candidate_selection_key,
+)
 
 
 JsonDict = dict[str, Any]
-ACCEPTABLE_REVIEW_VERDICTS = frozenset({"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
 REPAIRABLE_VALIDATION_CATEGORIES = frozenset(
     {
         "extra_assumption",
@@ -154,7 +158,7 @@ def build_repair_decision(
         if _validation_repairable(candidate, policy)
     ]
     if repairable_validated:
-        selected = max(repairable_validated, key=_candidate_quality_key)
+        selected = max(repairable_validated, key=validation_candidate_selection_key)
         return RepairDecision(
             True,
             "best Lean-passing candidate has repairable validation issues",
@@ -197,26 +201,17 @@ def build_repair_error_report(
     }
 
 
-def best_candidate_for_final_status(candidates: Sequence[Any]) -> Any | None:
-    if not candidates:
-        return None
-    return max(candidates, key=_candidate_quality_key)
-
-
-def best_reviewable_candidate(candidates: Sequence[Any]) -> Any | None:
-    reviewable = [candidate for candidate in candidates if candidate_is_reviewable(candidate)]
-    if reviewable:
-        return max(reviewable, key=_candidate_quality_key)
-    return None
-
-
-def candidate_is_reviewable(candidate: Any) -> bool:
-    return _passed_lean(candidate) and _validation_verdict(candidate) in ACCEPTABLE_REVIEW_VERDICTS
-
-
 def sanitize_repair_error_details(details: Mapping[str, Any]) -> JsonDict:
     sanitized = _sanitize_value(details, depth=0)
     return dict(sanitized) if isinstance(sanitized, Mapping) else {}
+
+
+def repair_source_fingerprint(lean_code: str) -> str:
+    return _normalized_source_fingerprint(lean_code)
+
+
+def candidate_is_reviewable(candidate: Any) -> bool:
+    return validation_candidate_is_reviewable(candidate)
 
 
 def _candidate_acceptable(candidate: Any, policy: RepairPolicy) -> bool:
@@ -251,21 +246,29 @@ def _validation_repairable(candidate: Any, policy: RepairPolicy) -> bool:
 
 
 def _best_attempt(candidates: Sequence[Any]) -> Any:
-    return max(candidates, key=_candidate_quality_key)
+    return max(candidates, key=validation_candidate_selection_key)
 
 
-def _candidate_quality_key(candidate: Any) -> tuple[float, float, float, float, float]:
-    reviewable = 1.0 if candidate_is_reviewable(candidate) else 0.0
-    lean = 1.0 if _passed_lean(candidate) else 0.0
-    verdict_rank = {
-        "HIGH_CONFIDENCE": 3.0,
-        "HUMAN_REVIEW": 2.0,
-        "NEEDS_REPAIR": 1.0,
-        "REJECTED": 0.0,
-    }.get(_validation_verdict(candidate), 0.0)
-    score = _validation_score(candidate)
-    confidence = _confidence(candidate)
-    return (reviewable, lean, verdict_rank, score if score is not None else 0.0, confidence)
+def _normalized_source_fingerprint(lean_code: str) -> str:
+    normalized_lines: list[str] = []
+    for line in lean_code.replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("--"):
+            continue
+        if stripped.startswith("/-") and stripped.endswith("-/"):
+            continue
+        if stripped.startswith("theorem "):
+            stripped = _normalize_theorem_declaration_line(stripped)
+        normalized_lines.append(re.sub(r"\s+", " ", stripped))
+    return "\n".join(normalized_lines)
+
+
+def _normalize_theorem_declaration_line(line: str) -> str:
+    line = re.sub(r"\btheorem\s+[A-Za-z0-9_']+", "theorem <name>", line, count=1)
+    line = re.sub(r"\blemma\s+[A-Za-z0-9_']+", "lemma <name>", line, count=1)
+    return line
 
 
 def _compact_lean_report(lean_result: Mapping[str, Any]) -> JsonDict:

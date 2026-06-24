@@ -17,7 +17,7 @@ from app.probability_examples import (
 from app.validation import SemanticValidationInput, SemanticValidator
 from app.validation.assumption_check import check_hidden_assumptions
 from app.validation.hard_gates import evaluate_hard_gates
-from app.validation.scoring import score_validation
+from app.validation.scoring import normalize_validation_record, score_validation
 
 
 ODD_SUM_LEAN = """\
@@ -1808,14 +1808,15 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
             hard_gates_passed=True,
             hidden_assumption_passed=True,
             roundtrip_verdict="PASS",
-            roundtrip_confidence=0.8,
+            roundtrip_confidence=0.95,
             critic_verdict="PASS",
-            critic_score=0.8,
+            critic_score=0.95,
             lean_code=NAT_EQ_SELF_LEAN,
+            candidate_confidence=0.96,
         )
 
-        self.assertIn(result.verdict, {"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
-        self.assertGreaterEqual(result.normalized_score, 0.75)
+        self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertGreaterEqual(result.normalized_score, 0.88)
 
     def test_scoring_policy_uncertain_roundtrip_with_clean_critic_is_human_review(self) -> None:
         result = score_validation(
@@ -1826,6 +1827,7 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
             critic_verdict="PASS",
             critic_score=0.7,
             lean_code=NAT_EQ_SELF_LEAN,
+            candidate_confidence=0.9,
         )
 
         self.assertEqual(result.verdict, "HUMAN_REVIEW")
@@ -1859,6 +1861,55 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
 
         self.assertEqual(result.verdict, "REJECTED")
         self.assertLess(result.normalized_score, 0.55)
+
+    def test_clean_reviewable_candidate_is_not_rejected_by_stale_low_score(self) -> None:
+        validation = {
+            "candidate_id": "stale-score-reviewable",
+            "lean_typecheck_passed": True,
+            "hard_gates_passed": True,
+            "hidden_assumption_passed": True,
+            "roundtrip_passed": True,
+            "critic_passed": True,
+            "score": 0.54,
+            "normalized_score": 0.54,
+            "verdict": "REJECTED",
+            "confidence": 0.99,
+            "report": {
+                "lean_check_result": {
+                    "passed": True,
+                    "classification": "PASS_WITH_SORRY",
+                },
+                "hard_gates": {
+                    "passed": True,
+                    "lean_typecheck_passed": True,
+                },
+                "hidden_assumption_check": {"passed": True},
+                "roundtrip": {
+                    "verdict": "PASS",
+                    "confidence": 0.99,
+                },
+                "critic": {
+                    "effective_verdict": "PASS",
+                    "effective_score": 0.99,
+                },
+                "policy_calibration": {
+                    "hard_reject": False,
+                    "blocking_semantic_drift": False,
+                    "soft_warning_review_floor": False,
+                },
+                "issue_taxonomy": [],
+                "scoring": {
+                    "score": 0.54,
+                    "normalized_score": 0.54,
+                    "verdict": "REJECTED",
+                },
+            },
+        }
+
+        normalized = normalize_validation_record(validation)
+        self.assertNotEqual(normalized["verdict"], "REJECTED")
+        self.assertEqual(normalized["verdict"], "HIGH_CONFIDENCE")
+        self.assertGreaterEqual(normalized["normalized_score"], 0.88)
 
     def test_true_false_empty_hard_domain_theorems_are_rejected(self) -> None:
         for lean_code in (TRUE_PLACEHOLDER_LEAN, FALSE_PLACEHOLDER_LEAN):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 import uuid
 import copy
+import re
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import datetime
@@ -17,10 +18,9 @@ from app.core.llm_factory import create_llm_client
 from app.core.observability import log_event
 from app.core.repair import (
     RepairPolicy,
-    best_candidate_for_final_status,
-    best_reviewable_candidate,
     build_repair_decision,
     build_repair_error_report,
+    repair_source_fingerprint,
     sanitize_repair_error_details,
 )
 from app.core.status import TaskStatus
@@ -50,6 +50,7 @@ from app.llm.schemas import (
 from app.retrieval import RetrievalRequest, RetrievalService, RetrievalServiceSettings
 from app.validation import SemanticValidationInput, SemanticValidator
 from app.validation.scoring import (
+    blocking_rejection_reasons,
     candidate_is_reviewable,
     candidate_selection_key,
     normalize_validation_record,
@@ -327,17 +328,14 @@ class FormalizationTask:
             and data.get("best_candidate") is not None
         ):
             stored_best_candidate = CandidateResult.from_dict(data["best_candidate"])
-        reviewable_candidate = best_reviewable_candidate(candidates)
+        normalized_best_candidate = _best_ranked_candidate(candidates)
         best_candidate = (
             stored_best_candidate
             if stored_best_candidate is not None
             and candidate_is_reviewable(stored_best_candidate)
-            else reviewable_candidate
-            if reviewable_candidate is not None
-            and candidate_is_reviewable(reviewable_candidate)
-            else None
+            else normalized_best_candidate
         )
-        selected_candidate = best_candidate or best_candidate_for_final_status(candidates)
+        selected_candidate = best_candidate or normalized_best_candidate
         resolved_status = str(data["status"])
         resolved_errors = [dict(item) for item in data.get("errors") or []]
         if (
@@ -1320,6 +1318,7 @@ class FormalizationPipeline:
                     normalized_intent=task.normalized_intent or {},
                     lean_code=candidate.lean_code,
                     lean_check_result=candidate.lean_check_result,
+                    candidate_confidence=candidate.confidence,
                     candidate_possible_issues=candidate.possible_issues,
                 )
                 cache_key = _validation_cache_key(validation_input)
@@ -1438,7 +1437,7 @@ class FormalizationPipeline:
 
             source_candidate = _candidate_by_id(task.candidates, decision.candidate_id)
             if source_candidate is None:
-                source_candidate = best_candidate_for_final_status(task.candidates)
+                source_candidate = _best_ranked_candidate(task.candidates)
             if source_candidate is None:
                 metadata = {
                     "attempted": bool(rounds),
@@ -1519,18 +1518,48 @@ class FormalizationPipeline:
                 repaired_from_candidate_id=source_candidate.candidate_id,
             )
             repair_drafts = list(repaired.data.candidates[: policy.max_repair_candidates])
-            new_candidates = [
-                CandidateResult.from_draft(candidate, provenance=provenance)
-                for candidate in repair_drafts
-            ]
-            for candidate in new_candidates:
+            source_fingerprint = repair_source_fingerprint(source_candidate.lean_code)
+            seen_fingerprints = {
+                repair_source_fingerprint(candidate.lean_code) for candidate in task.candidates
+            }
+            new_candidates: list[CandidateResult] = []
+            changed_features_by_candidate: dict[str, list[str]] = {}
+            for draft in repair_drafts:
+                candidate = CandidateResult.from_draft(draft, provenance=provenance)
+                fingerprint = repair_source_fingerprint(candidate.lean_code)
+                if fingerprint == source_fingerprint or fingerprint in seen_fingerprints:
+                    continue
+                seen_fingerprints.add(fingerprint)
+                changed_features = _repair_changed_features(source_candidate, candidate)
+                changed_features_by_candidate[candidate.candidate_id] = changed_features
                 candidate.formalization_notes = [
                     (
                         f"Repair round {repair_round}; repaired from candidate "
                         f"{source_candidate.candidate_id}."
                     ),
+                    (
+                        "Changed features: "
+                        + (", ".join(changed_features) if changed_features else "none")
+                    ),
                     *candidate.formalization_notes,
                 ]
+                new_candidates.append(candidate)
+
+            if not new_candidates:
+                rounds.append(
+                    {
+                        "round": repair_round,
+                        "cache_hit": cache_hit,
+                        "repaired_from_candidate_id": source_candidate.candidate_id,
+                        "candidate_count": 0,
+                        "no_op": True,
+                        "source_fingerprint": source_fingerprint,
+                        "decision": decision.to_dict(),
+                    }
+                )
+                break
+
+            for candidate in new_candidates:
                 self.store.save_lean_candidate(
                     task.task_id,
                     candidate.to_dict(),
@@ -1557,6 +1586,11 @@ class FormalizationPipeline:
                     "cache_hit": cache_hit,
                     "repaired_from_candidate_id": source_candidate.candidate_id,
                     "candidate_count": len(new_candidates),
+                    "changed_features": [
+                        feature
+                        for candidate in new_candidates
+                        for feature in changed_features_by_candidate.get(candidate.candidate_id, [])
+                    ],
                     "lean_check": lean_metadata,
                     "validation": validation_metadata,
                     "decision": decision.to_dict(),
@@ -1626,65 +1660,52 @@ class FormalizationPipeline:
         }
 
     def rank_candidates(self, task: FormalizationTask, *, persist: bool = True) -> None:
-        reviewable_candidates = [
-            candidate
-            for candidate in task.candidates
-            if candidate_is_reviewable(candidate)
-        ]
-        selected_candidate = (
-            max(reviewable_candidates, key=candidate_selection_key)
-            if reviewable_candidates
-            else None
-        )
-        if selected_candidate is not None and candidate_is_reviewable(selected_candidate):
+        selected_candidate = _best_ranked_candidate(task.candidates)
+        if selected_candidate is not None:
             task.best_candidate = selected_candidate
             _sync_task_from_candidate(task, selected_candidate)
             task.errors = _clear_candidate_selection_errors(task.errors)
             task.set_status(TaskStatus.HUMAN_REVIEW)
-            if persist:
-                self._persist_task(task)
-            return
-
-        diagnostic_candidate = (
-            max(task.candidates, key=candidate_selection_key)
-            if task.candidates
-            else None
-        )
-        task.best_candidate = None
-        if diagnostic_candidate is not None:
-            _sync_task_from_candidate(task, diagnostic_candidate)
         else:
-            task.lean_check_result = None
-            task.validation_report = None
-            task.validation_score = None
-            task.validation_verdict = None
-        error_stage = (
-            "lean_check"
-            if not any(candidate.passed_lean for candidate in task.candidates)
-            else "validation"
-        )
-        error_message = (
-            "No generated Lean candidate passed the checker"
-            if error_stage == "lean_check"
-            else "No generated Lean candidate passed semantic validation"
-        )
-        task.add_error(
-            stage=error_stage,
-            message=error_message,
-            details={
-                "candidate_count": len(task.candidates),
-                **(
-                    {
-                        "best_attempt_candidate_id": diagnostic_candidate.candidate_id,
-                        "best_attempt_validation_score": diagnostic_candidate.validation_score,
-                        "best_attempt_validation_verdict": diagnostic_candidate.validation_verdict,
-                    }
-                    if diagnostic_candidate is not None
-                    else {}
-                ),
-            },
-        )
-        task.set_status(TaskStatus.REJECTED)
+            task.best_candidate = None
+            if task.candidates:
+                diagnostic_candidate = max(task.candidates, key=candidate_selection_key)
+                _sync_task_from_candidate(task, diagnostic_candidate)
+            else:
+                task.lean_check_result = None
+                task.validation_report = None
+                task.validation_score = None
+                task.validation_verdict = None
+                diagnostic_candidate = None
+            rejection_reasons = _task_blocking_rejection_reasons(task)
+            error_stage = (
+                "lean_check"
+                if not any(candidate.passed_lean for candidate in task.candidates)
+                else "validation"
+            )
+            error_message = (
+                "No generated Lean candidate passed the checker"
+                if error_stage == "lean_check"
+                else "No generated Lean candidate passed semantic validation"
+            )
+            task.add_error(
+                stage=error_stage,
+                message=error_message,
+                details={
+                    "candidate_count": len(task.candidates),
+                    "blocking_rejection_reasons": rejection_reasons,
+                    **(
+                        {
+                            "best_attempt_candidate_id": diagnostic_candidate.candidate_id,
+                            "best_attempt_validation_score": diagnostic_candidate.validation_score,
+                            "best_attempt_validation_verdict": diagnostic_candidate.validation_verdict,
+                        }
+                        if diagnostic_candidate is not None
+                        else {}
+                    ),
+                },
+            )
+            task.set_status(TaskStatus.REJECTED)
         if persist:
             self._persist_task(task)
 
@@ -1979,6 +2000,58 @@ def _normalize_validation_run_consistency(
     validation_run: Mapping[str, Any],
 ) -> JsonDict:
     return normalize_validation_record(validation_run)
+
+
+def _best_ranked_candidate(candidates: Sequence[CandidateResult]) -> CandidateResult | None:
+    if not candidates:
+        return None
+    reviewable = [candidate for candidate in candidates if candidate_is_reviewable(candidate)]
+    if reviewable:
+        return max(reviewable, key=candidate_selection_key)
+    return None
+
+
+def _task_blocking_rejection_reasons(task: FormalizationTask) -> list[str]:
+    reasons: list[str] = []
+    for candidate in task.candidates:
+        for reason in blocking_rejection_reasons(candidate):
+            if reason not in reasons:
+                reasons.append(reason)
+    if not reasons and task.candidates:
+        reasons.append("missing_reviewable_candidate")
+    return reasons
+
+
+def _repair_changed_features(
+    source_candidate: CandidateResult,
+    repaired_candidate: CandidateResult,
+) -> list[str]:
+    changed: list[str] = []
+    if _normalized_imports(source_candidate.imports) != _normalized_imports(repaired_candidate.imports):
+        changed.append("changed_imports")
+    if source_candidate.theorem_name != repaired_candidate.theorem_name:
+        changed.append("changed_theorem_name")
+    if _normalized_lean_source(source_candidate.lean_code) != _normalized_lean_source(
+        repaired_candidate.lean_code
+    ):
+        changed.append("changed_statement_shape")
+    if source_candidate.confidence != repaired_candidate.confidence:
+        changed.append("changed_candidate_confidence")
+    return changed
+
+
+def _normalized_imports(imports: Sequence[str]) -> tuple[str, ...]:
+    return tuple(sorted(str(module).strip() for module in imports if str(module).strip()))
+
+
+def _normalized_lean_source(lean_code: str) -> str:
+    lines: list[str] = []
+    for line in lean_code.replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        lines.append(re.sub(r"\s+", " ", stripped))
+    return "\n".join(lines)
 
 
 def _clear_candidate_selection_errors(

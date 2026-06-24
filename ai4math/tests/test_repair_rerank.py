@@ -23,7 +23,7 @@ BAD_LEAN = (
 REPAIRED_LEAN = (
     "import Mathlib\n\n"
     "set_option autoImplicit false\n\n"
-    "theorem repaired_candidate (n : Nat) : n = n := by\n"
+    "theorem repaired_candidate (n : Nat) : n = n + 0 := by\n"
     "  sorry"
 )
 WORSE_REPAIR_LEAN = (

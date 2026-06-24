@@ -25,6 +25,7 @@ from app.db.models import (
 )
 from app.db.session import create_database_engine, create_session_factory, init_db
 from app.validation.scoring import (
+    blocking_rejection_reasons,
     candidate_is_reviewable,
     candidate_selection_key,
     normalize_validation_record,
@@ -1220,20 +1221,8 @@ def _validation_record(validation: Mapping[str, Any]) -> JsonDict:
 
 def _task_model_to_record(task: FormalizationTaskModel) -> JsonDict:
     candidates = [_candidate_model_to_record(candidate) for candidate in task.candidates]
-    stored_best_candidate = next(
-        (candidate for candidate in candidates if candidate["candidate_id"] == task.best_candidate_id),
-        None,
-    )
-    reviewable_candidate = _best_reviewable_candidate_record(candidates)
-    best_candidate = (
-        stored_best_candidate
-        if stored_best_candidate is not None and _candidate_record_is_reviewable(stored_best_candidate)
-        else reviewable_candidate
-        if reviewable_candidate is not None
-        and _candidate_record_is_reviewable(reviewable_candidate)
-        else None
-    )
-    diagnostic_candidate = best_candidate or _best_candidate_record_for_status(candidates)
+    best_candidate = _best_selected_candidate_record(candidates, task.best_candidate_id)
+    diagnostic_candidate = _best_diagnostic_candidate_record(candidates, best_candidate)
     if best_candidate is not None:
         best_candidate_id = best_candidate.get("candidate_id")
         lean_check_result = best_candidate.get("lean_check_result")
@@ -1303,25 +1292,11 @@ def _task_record_for_summary(task: Mapping[str, Any]) -> JsonDict:
         if isinstance(candidate, Mapping)
     ]
     record["candidates"] = candidates
-    stored_best_candidate = next(
-        (
-            candidate
-            for candidate in candidates
-            if candidate.get("candidate_id") == record.get("best_candidate_id")
-        ),
-        None,
+    best_candidate = _best_selected_candidate_record(
+        candidates,
+        record.get("best_candidate_id"),
     )
-    reviewable_candidate = _best_reviewable_candidate_record(candidates)
-    best_candidate = (
-        stored_best_candidate
-        if stored_best_candidate is not None
-        and _candidate_record_is_reviewable(stored_best_candidate)
-        else reviewable_candidate
-        if reviewable_candidate is not None
-        and _candidate_record_is_reviewable(reviewable_candidate)
-        else None
-    )
-    diagnostic_candidate = best_candidate or _best_candidate_record_for_status(candidates)
+    diagnostic_candidate = _best_diagnostic_candidate_record(candidates, best_candidate)
     if best_candidate is not None:
         record["best_candidate_id"] = best_candidate.get("candidate_id")
         record["lean_check_result"] = copy.deepcopy(best_candidate.get("lean_check_result"))
@@ -1434,7 +1409,34 @@ def _candidate_model_to_record(candidate: LeanCandidateModel) -> JsonDict:
     }
 
 
-def _best_candidate_record_for_status(candidates: Sequence[Mapping[str, Any]]) -> JsonDict | None:
+def _best_selected_candidate_record(
+    candidates: Sequence[Mapping[str, Any]],
+    best_candidate_id: str | None,
+) -> JsonDict | None:
+    if not candidates:
+        return None
+    stored_best_candidate = next(
+        (
+            candidate
+            for candidate in candidates
+            if candidate.get("candidate_id") == best_candidate_id
+        ),
+        None,
+    )
+    if stored_best_candidate is not None and _candidate_record_is_reviewable(stored_best_candidate):
+        return dict(stored_best_candidate)
+    reviewable_candidate = _best_reviewable_candidate_record(candidates)
+    if reviewable_candidate is not None:
+        return dict(reviewable_candidate)
+    return None
+
+
+def _best_diagnostic_candidate_record(
+    candidates: Sequence[Mapping[str, Any]],
+    best_candidate: Mapping[str, Any] | None,
+) -> JsonDict | None:
+    if best_candidate is not None:
+        return dict(best_candidate)
     if not candidates:
         return None
     return dict(max(candidates, key=_candidate_record_quality_key))

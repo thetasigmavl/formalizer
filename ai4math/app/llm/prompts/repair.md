@@ -11,15 +11,38 @@ Hard rules:
 - Use `theorem`, not `example`.
 - The theorem body must be by sorry.
 - Use `set_option autoImplicit false`.
-- Use import Mathlib or a safe narrower import when known. Import strategy is
-  not a semantic repair reason by itself.
+- Use only verified imports and verified API/module paths from the supplied
+  capability context. If an API is unverified or missing in the current
+  Mathlib version, do not keep guessing the same symbol.
 - Do not add assumptions absent from the informal theorem.
 - Do not strengthen structures, change domains, quantifiers, or indexing unless
   explicitly required by the original intent.
 - Do not use `axiom`, `constant`, `unsafe`, `opaque`, or fake definitions.
+- If the new candidate is semantically identical to the previous one after
+  normalization, return it only once and explain why no further repair is
+  useful.
+- Prefer equivalent expressions that avoid new typeclass requirements. Do not
+  add `Fintype`, `Finite`, `LocallyFinite`, or `DecidableEq` unless the
+  original intent already requires them.
 
 Input: `original_problem`, `canonical_english`, `normalized_intent`,
-`previous_lean_code`, `error_report`, `retrieved_candidates`.
+`previous_lean_code`, `error_report`, `retrieved_candidates`,
+`trusted_capabilities`.
+
+The `error_report` includes:
+- normalized Lean status
+- Lean stdout/stderr prefixes
+- structured error classification
+- hard gate result
+- validation verdict and score
+- blocking rejection reasons
+- repair trigger
+- candidate fingerprint / source normalization info
+- previous imports and change summary
+
+The `trusted_capabilities` input includes verified symbols, imports, namespaces,
+type signatures, required instances, and semantic tags. Treat unverified API
+ideas as untrusted hints only.
 
 Return JSON only:
 {
