@@ -87,8 +87,8 @@ def _default_cases() -> list[GateCase]:
             domain="graph_theory",
             language="en",
             problem="If a simple graph contains a cycle, then some vertex on that cycle has two distinct neighbors.",
-            expected_statuses=("HUMAN_REVIEW", "REJECTED"),
-            expected_verdicts=("HUMAN_REVIEW", "REJECTED", "HIGH_CONFIDENCE"),
+            expected_statuses=("HUMAN_REVIEW",),
+            expected_verdicts=("HUMAN_REVIEW", "HIGH_CONFIDENCE"),
             expect_lean_pass=True,
         ),
         GateCase(

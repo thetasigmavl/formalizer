@@ -100,6 +100,10 @@ def _category_for_issue(issue: str) -> str | None:
         return "import_strategy"
     if _is_style_only_issue(lowered):
         return "style_issue"
+    if "missing_api" in lowered or "missing api" in lowered:
+        return "missing_api"
+    if any(term in lowered for term in ("modeling_choice", "modeling choice", "model choice", "equivalent formalization", "alternative equivalent formalization")):
+        return "modeling_choice"
     if "extra assumption" in lowered or "additional assumption" in lowered:
         return "extra_assumption"
     if "missing assumption" in lowered:
@@ -116,7 +120,7 @@ def _category_for_issue(issue: str) -> str | None:
         return "stronger_statement"
     if "weaker" in lowered:
         return "weaker_statement"
-    if "model" in lowered:
+    if "wrong object model" in lowered or "object model" in lowered:
         return "wrong_object_model"
     if "conclusion" in lowered or "claim" in lowered:
         return "wrong_conclusion"
@@ -132,7 +136,6 @@ def _is_import_only_issue(lowered_issue: str) -> bool:
         "conclusion",
         "domain",
         "index",
-        "model",
         "quantifier",
         "statement",
         "stronger",
@@ -163,7 +166,6 @@ def _is_style_only_issue(lowered_issue: str) -> bool:
         "conclusion",
         "domain",
         "index",
-        "model",
         "quantifier",
         "stronger",
         "weaker",

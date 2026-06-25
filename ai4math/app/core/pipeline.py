@@ -243,6 +243,10 @@ class CandidateResult:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "CandidateResult":
+        validation_runs = [dict(item) for item in data.get("validation_runs") or []]
+        latest_validation_report = _latest_validation_report(validation_runs)
+        latest_validation_score = _latest_validation_value(validation_runs, "normalized_score")
+        latest_validation_verdict = _latest_validation_value(validation_runs, "verdict")
         return cls(
             candidate_id=str(data["candidate_id"]),
             theorem_name=str(data["theorem_name"]),
@@ -256,24 +260,32 @@ class CandidateResult:
                 if data.get("lean_check_result") is not None
                 else None
             ),
-            validation_runs=[dict(item) for item in data.get("validation_runs") or []],
+            validation_runs=validation_runs,
             generated_by=data.get("generated_by"),
             generation_model=data.get("generation_model"),
             generation_prompt_hash=data.get("generation_prompt_hash"),
             generation_prompt_version=data.get("generation_prompt_version"),
             validation_report=(
-                dict(data["validation_report"])
+                latest_validation_report
+                if latest_validation_report is not None
+                else dict(data["validation_report"])
                 if data.get("validation_report") is not None
-                else _latest_validation_report(data.get("validation_runs") or [])
+                else None
             ),
             validation_score=_optional_float(
-                data.get("validation_score")
+                latest_validation_score
+                if latest_validation_score is not None
+                else data.get("validation_score")
                 if data.get("validation_score") is not None
-                else _latest_validation_value(data.get("validation_runs") or [], "normalized_score")
+                else None
             ),
             validation_verdict=(
-                data.get("validation_verdict")
-                or _latest_validation_value(data.get("validation_runs") or [], "verdict")
+                latest_validation_verdict
+                or (
+                    str(data["validation_verdict"])
+                    if data.get("validation_verdict") is not None
+                    else None
+                )
             ),
         )
 
@@ -375,9 +387,11 @@ class FormalizationTask:
             validation_report=(
                 selected_candidate.validation_report
                 if selected_candidate is not None
-                else dict(data["validation_report"])
-                if data.get("validation_report") is not None
-                else None
+                else (
+                    dict(data["validation_report"])
+                    if data.get("validation_report") is not None
+                    else None
+                )
             ),
             validation_score=_optional_float(
                 selected_candidate.validation_score
@@ -2491,9 +2505,16 @@ def _exception_lean_result(exc: Exception) -> JsonDict:
 
 
 def _latest_validation_value(validation_runs: list[Any], key: str) -> Any:
-    if not validation_runs:
+    ordered_runs = sorted(
+        [run for run in validation_runs if isinstance(run, Mapping)],
+        key=lambda run: (
+            str(run.get("created_at") or ""),
+            str(run.get("validation_run_id") or ""),
+        ),
+    )
+    if not ordered_runs:
         return None
-    latest = validation_runs[-1]
+    latest = ordered_runs[-1]
     if isinstance(latest, Mapping):
         return latest.get(key)
     return None

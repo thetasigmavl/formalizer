@@ -203,7 +203,11 @@ def _latest_validation(candidate: Mapping[str, Any]) -> Mapping[str, Any] | None
 def _validation_verdict(validation: Mapping[str, Any] | None) -> str | None:
     if validation is None:
         return None
-    verdict = validation.get("verdict")
+    verdict = (
+        validation.get("verdict")
+        if validation.get("verdict") is not None
+        else validation.get("validation_verdict")
+    )
     return str(verdict) if verdict is not None else None
 
 

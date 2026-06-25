@@ -395,6 +395,48 @@ class RepairRerankTests(unittest.TestCase):
         self.assertIn(WORSE_REPAIR_LEAN, validator.calls)
         self.assertEqual(task.best_candidate.theorem_name, "repair_one")
 
+    def test_repair_skips_duplicate_fingerprint_candidates(self) -> None:
+        provider = _provider(
+            formalizer_candidates=[
+                _candidate_response(theorem_name="bad_initial", lean_code=BAD_LEAN)
+            ],
+            repair_candidates=[
+                _candidate_response(theorem_name="duplicate_initial", lean_code=BAD_LEAN),
+                _candidate_response(theorem_name="fresh_repair", lean_code=REPAIRED_LEAN),
+            ],
+        )
+        lean_checker = MappingLeanChecker(
+            {
+                BAD_LEAN: LeanCheckStatus.TYPE_MISMATCH,
+                REPAIRED_LEAN: LeanCheckStatus.PASS_WITH_SORRY,
+            }
+        )
+        validator = FakeSemanticValidator(
+            {
+                BAD_LEAN: ("REJECTED", 0.0, ["lean_typecheck"]),
+                REPAIRED_LEAN: ("HIGH_CONFIDENCE", 0.95, []),
+            }
+        )
+        task = _run_pipeline(
+            provider=provider,
+            lean_checker=lean_checker,
+            validator=validator,
+        )
+
+        self.assertEqual(_repair_call_count(provider), 1)
+        self.assertEqual(len(task.candidates), 2)
+        self.assertEqual(len({candidate.lean_code.strip() for candidate in task.candidates}), 2)
+        self.assertEqual(task.best_candidate.theorem_name, "fresh_repair")
+        self.assertEqual(
+            [candidate.theorem_name for candidate in task.candidates],
+            ["bad_initial", "fresh_repair"],
+        )
+        self.assertEqual(len(lean_checker.calls), 2)
+        self.assertEqual(
+            [code.strip() for code in validator.calls],
+            [BAD_LEAN.strip(), REPAIRED_LEAN.strip()],
+        )
+
     def test_original_remains_best_when_repair_is_worse(self) -> None:
         provider = _provider(
             formalizer_candidates=[

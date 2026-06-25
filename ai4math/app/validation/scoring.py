@@ -140,10 +140,10 @@ def candidate_selection_key(candidate: Any) -> tuple[float, float, float, float,
         1.0 if normalized["passed_lean"] else 0.0,
         1.0 if normalized["hard_gates_passed"] else 0.0,
         1.0 if not normalized["blocking_semantic_drift"] else 0.0,
-        float(normalized["critic_rank"]),
         float(_verdict_rank(normalized["validation_verdict"])),
         float(normalized["validation_score"] or 0.0),
         float(normalized["confidence"]),
+        float(normalized["critic_rank"]),
     )
 
 
@@ -160,9 +160,11 @@ def normalize_validation_record(validation: Mapping[str, Any]) -> JsonDict:
 
     policy = _normalize_validation_policy(record, report)
     raw_score = policy["raw_score"]
+    raw_normalized_score = policy["raw_normalized_score"]
+    raw_verdict = policy["raw_verdict"]
     normalized_score, verdict, adjustments = _apply_validation_policy(
         raw_score=raw_score,
-        raw_verdict=policy["raw_verdict"],
+        raw_verdict=raw_verdict,
         hard_gates_passed=policy["hard_gates_passed"],
         hidden_assumption_passed=policy["hidden_assumption_passed"],
         roundtrip_verdict=policy["roundtrip_verdict"],
@@ -173,19 +175,75 @@ def normalize_validation_record(validation: Mapping[str, Any]) -> JsonDict:
         blocking_semantic_drift=policy["blocking_semantic_drift"],
         soft_warning_review_floor=policy["soft_warning_review_floor"],
     )
+    explicit_final_verdict = _coerce_verdict(
+        _report_scoring_verdict(report)
+        if _report_scoring_verdict(report) is not None
+        else record.get("validation_verdict")
+        if record.get("validation_verdict") is not None
+        else record.get("verdict")
+        if record.get("verdict") is not None
+        else None
+    )
+    explicit_final_score = _coerce_score(
+        record.get("validation_score")
+        if record.get("validation_score") is not None
+        else record.get("normalized_score")
+        if record.get("normalized_score") is not None
+        else record.get("score")
+        if record.get("score") is not None
+        else _report_scoring_score(report)
+    )
+    final_verdict = verdict
+    if not policy["blocking_rejection_reasons"] and explicit_final_verdict is not None:
+        if _verdict_rank(explicit_final_verdict) > _verdict_rank(final_verdict):
+            final_verdict = explicit_final_verdict
+    if final_verdict == "REJECTED":
+        normalized_score = min(normalized_score, REJECTED_SCORE_CAP)
+    elif final_verdict in REVIEWABLE_VALIDATION_VERDICTS:
+        normalized_score = max(
+            normalized_score,
+            explicit_final_score,
+            _floor_for_verdict(final_verdict),
+        )
     synced_report = _sync_validation_report_scoring(
         report,
+        raw_score=raw_score,
+        raw_normalized_score=raw_normalized_score,
+        raw_verdict=raw_verdict,
         score=normalized_score,
         normalized_score=normalized_score,
-        verdict=verdict,
+        verdict=final_verdict,
     )
+    record["raw_score"] = raw_score
+    record["raw_normalized_score"] = raw_normalized_score
+    record["raw_verdict"] = raw_verdict
     record["score"] = normalized_score
     record["normalized_score"] = normalized_score
-    record["verdict"] = verdict
+    record["validation_score"] = normalized_score
+    record["verdict"] = final_verdict
+    record["validation_verdict"] = final_verdict
     record["report"] = synced_report
-    record["normalized_validation"] = policy
+    record["reviewable"] = (
+        final_verdict in REVIEWABLE_VALIDATION_VERDICTS
+        and policy["passed_lean"]
+        and policy["hard_gates_passed"]
+        and policy["hidden_assumption_passed"]
+        and not policy["blocking_semantic_drift"]
+    )
+    record["normalized_validation"] = {
+        **policy,
+        "raw_score": raw_score,
+        "raw_normalized_score": raw_normalized_score,
+        "raw_verdict": raw_verdict,
+        "normalized_score": normalized_score,
+        "validation_score": normalized_score,
+        "verdict": final_verdict,
+        "validation_verdict": final_verdict,
+        "final_score": normalized_score,
+        "final_verdict": final_verdict,
+        "reviewable": record["reviewable"],
+    }
     record["blocking_rejection_reasons"] = list(policy["blocking_rejection_reasons"])
-    record["reviewable"] = policy["reviewable"]
     record["passed_lean"] = policy["passed_lean"]
     record["hard_gates_passed"] = policy["hard_gates_passed"]
     record["hidden_assumption_passed"] = policy["hidden_assumption_passed"]
@@ -198,6 +256,7 @@ def normalize_validation_record(validation: Mapping[str, Any]) -> JsonDict:
     record["confidence"] = policy["confidence"]
     if adjustments:
         record["score_adjustments"] = adjustments
+    record["adjusted_score"] = normalized_score
     return record
 
 
@@ -382,6 +441,20 @@ def _apply_validation_policy(
 
     score = raw_score
     verdict = raw_verdict
+    full_semantic_pass = (
+        hard_gates_passed
+        and hidden_assumption_passed
+        and not blocking_semantic_drift
+        and roundtrip_verdict == "PASS"
+        and critic_verdict == "PASS"
+    )
+    reviewable_semantic_pass = (
+        hard_gates_passed
+        and hidden_assumption_passed
+        and not blocking_semantic_drift
+        and roundtrip_verdict in {"PASS", "UNCERTAIN"}
+        and critic_verdict in {"PASS", "UNCERTAIN"}
+    )
     if apply_review_floor:
         review_floor = REVIEWABLE_SCORE_FLOOR
         if candidate_confidence is not None:
@@ -399,19 +472,27 @@ def _apply_validation_policy(
                     ),
                 }
             )
-        verdict = (
-            "HIGH_CONFIDENCE"
-            if _is_high_confidence_candidate(
-                score=score,
-                roundtrip_verdict=roundtrip_verdict,
-                critic_verdict=critic_verdict,
-                roundtrip_confidence=roundtrip_confidence,
-                critic_score=critic_score,
-                candidate_confidence=candidate_confidence,
-            )
-            else "HUMAN_REVIEW"
-        )
-    if verdict in {"REJECTED", "NEEDS_REPAIR"} and apply_review_floor:
+        if full_semantic_pass:
+            score_floor = HIGH_CONFIDENCE_SCORE_FLOOR
+            if candidate_confidence is not None:
+                score_floor = max(score_floor, _coerce_score(candidate_confidence))
+            if score < score_floor:
+                score = score_floor
+                adjustments.append(
+                    {
+                        "kind": "high_confidence_floor",
+                        "floor_or_cap": score_floor,
+                        "raw_normalized_score": raw_score,
+                        "reason": (
+                            "Lean hard gates, round-trip, and critic all passed; "
+                            "low soft score only reflects conservative calibration."
+                        ),
+                    }
+                )
+            verdict = "HIGH_CONFIDENCE"
+        elif reviewable_semantic_pass:
+            verdict = "HUMAN_REVIEW"
+    if verdict in {"REJECTED", "NEEDS_REPAIR"} and reviewable_semantic_pass:
         verdict = "HUMAN_REVIEW"
     return score, verdict, adjustments
 
@@ -577,6 +658,26 @@ def _report_critic_score(report: Mapping[str, Any]) -> float | None:
     return _coerce_score(score)
 
 
+def _report_scoring_score(report: Mapping[str, Any]) -> float | None:
+    scoring = report.get("scoring")
+    if not isinstance(scoring, Mapping):
+        return None
+    score = scoring.get("normalized_score")
+    if score is None:
+        score = scoring.get("score")
+    return _coerce_score(score)
+
+
+def _floor_for_verdict(verdict: str | None) -> float:
+    if verdict == "HIGH_CONFIDENCE":
+        return HIGH_CONFIDENCE_SCORE_FLOOR
+    if verdict == "HUMAN_REVIEW":
+        return REVIEWABLE_SCORE_FLOOR
+    if verdict == "NEEDS_REPAIR":
+        return 0.55
+    return 0.0
+
+
 def _report_scoring_verdict(report: Mapping[str, Any]) -> str | None:
     scoring = report.get("scoring")
     if not isinstance(scoring, Mapping):
@@ -676,22 +777,40 @@ def _normalize_validation_policy(
     blocking_semantic_drift = _report_has_blocking_drift(report)
     scoring = report.get("scoring")
     scoring_score = None
+    scoring_raw_score = None
+    scoring_raw_verdict = None
     if isinstance(scoring, Mapping):
+        scoring_raw_score = scoring.get("raw_normalized_score")
+        if scoring_raw_score is None:
+            scoring_raw_score = scoring.get("raw_score")
         scoring_score = scoring.get("normalized_score")
         if scoring_score is None:
             scoring_score = scoring.get("score")
-    raw_score = _coerce_score(
-        record.get("normalized_score")
+    raw_score_source = (
+        record.get("raw_normalized_score")
+        if record.get("raw_normalized_score") is not None
+        else record.get("raw_score")
+        if record.get("raw_score") is not None
+        else scoring_raw_score
+        if scoring_raw_score is not None
+        else record.get("normalized_score")
         if record.get("normalized_score") is not None
         else record.get("score")
         if record.get("score") is not None
         else scoring_score
     )
+    raw_score = _coerce_score(raw_score_source)
     scoring_verdict = _coerce_verdict(_report_scoring_verdict(report))
+    if isinstance(scoring, Mapping):
+        scoring_raw_verdict = _coerce_verdict(scoring.get("raw_verdict"))
     raw_verdict = _coerce_verdict(
-        record.get("verdict")
-        if record.get("verdict") is not None
-        else _report_scoring_verdict(report)
+        record.get("raw_verdict")
+        if record.get("raw_verdict") is not None
+        else scoring_raw_verdict
+        if scoring_raw_verdict is not None
+        else scoring_verdict
+        if scoring_verdict is not None
+        else validation_verdict_for_score(raw_score)
     )
     if roundtrip_verdict is None:
         if record.get("roundtrip_passed") is True:
@@ -708,11 +827,6 @@ def _normalize_validation_policy(
             raw_verdict = "HIGH_CONFIDENCE"
         elif _coerce_bool(record.get("roundtrip_passed")) or _coerce_bool(record.get("critic_passed")):
             raw_verdict = "HUMAN_REVIEW"
-    if raw_verdict == "REJECTED" and scoring_verdict in REVIEWABLE_VALIDATION_VERDICTS:
-        raw_verdict = scoring_verdict
-    if raw_verdict is None:
-        raw_verdict = validation_verdict_for_score(raw_score)
-
     has_policy_inputs = roundtrip_verdict is not None or critic_verdict is not None
     soft_warning_review_floor = bool(
         has_policy_inputs
@@ -750,26 +864,20 @@ def _normalize_validation_policy(
         critic_verdict=critic_verdict,
         roundtrip_verdict=roundtrip_verdict,
     )
-    if reviewable and not blocking_rejection_reasons:
-        raw_score = max(raw_score, REVIEWABLE_SCORE_FLOOR)
-        if (
-            roundtrip_verdict == "PASS"
-            and critic_verdict == "PASS"
-            and raw_score >= HIGH_CONFIDENCE_SCORE_FLOOR
-        ):
-            raw_verdict = "HIGH_CONFIDENCE"
-        else:
-            raw_verdict = "HUMAN_REVIEW"
-
     if reviewable:
-        raw_score = max(raw_score, REVIEWABLE_SCORE_FLOOR, candidate_confidence)
-        if raw_verdict == "HIGH_CONFIDENCE" and raw_score < HIGH_CONFIDENCE_SCORE_FLOOR:
-            raw_verdict = "HUMAN_REVIEW"
-        if raw_verdict in {"REJECTED", "NEEDS_REPAIR"}:
-            raw_verdict = "HUMAN_REVIEW"
+        reviewable = not blocking_rejection_reasons
+    else:
+        reviewable = False
 
     return {
         "raw_score": raw_score,
+        "raw_normalized_score": _coerce_score(
+            record.get("raw_normalized_score")
+            if record.get("raw_normalized_score") is not None
+            else scoring_raw_score
+            if scoring_raw_score is not None
+            else raw_score
+        ),
         "raw_verdict": raw_verdict,
         "hard_gates_passed": hard_gates_passed,
         "hidden_assumption_passed": hidden_assumption_passed,
@@ -816,13 +924,44 @@ def _blocking_rejection_reasons(
     if not hidden_assumption_passed:
         reasons.append("hidden_assumption_failure")
     if blocking_semantic_drift:
-        reasons.extend(_issue_categories(report))
+        reasons.extend(_blocking_issue_categories(report))
     if critic_verdict == "FAIL":
         reasons.append("critic_failure")
     if roundtrip_verdict not in {None, "PASS", "UNCERTAIN"}:
         reasons.append("roundtrip_failure")
-    reasons.extend(_issue_categories(report))
     return _unique([reason for reason in reasons if reason])
+
+
+def _blocking_issue_categories(report: Mapping[str, Any]) -> list[str]:
+    categories: list[str] = []
+    for issue in _blocking_issue_items(report):
+        category = issue.get("category")
+        if category:
+            categories.append(str(category))
+    return _unique(categories)
+
+
+def _blocking_issue_items(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    items: list[Mapping[str, Any]] = []
+    for key in ("issue_taxonomy", "detected_drifts"):
+        raw_items = report.get(key)
+        if not isinstance(raw_items, list):
+            continue
+        for item in raw_items:
+            if (
+                isinstance(item, Mapping)
+                and item.get("severity") == "fail"
+                and str(item.get("category") or "") in BLOCKING_VALIDATION_CATEGORIES
+            ):
+                items.append(item)
+    primary = report.get("primary_rejection_reason")
+    if (
+        isinstance(primary, Mapping)
+        and primary.get("severity") == "fail"
+        and str(primary.get("category") or "") in BLOCKING_VALIDATION_CATEGORIES
+    ):
+        items.append(primary)
+    return items
 
 
 def _issue_categories(report: Mapping[str, Any]) -> list[str]:
@@ -883,6 +1022,10 @@ def _normalize_candidate_validation(candidate: Any) -> JsonDict:
     normalized["critic_verdict"] = critic_verdict
     normalized["validation_score"] = normalized.get("normalized_score")
     normalized["validation_verdict"] = normalized.get("verdict")
+    normalized["adjusted_score"] = normalized.get("normalized_score")
+    normalized["raw_score"] = normalized.get("raw_score")
+    normalized["raw_normalized_score"] = normalized.get("raw_normalized_score")
+    normalized["raw_verdict"] = normalized.get("raw_verdict")
     normalized["passed_lean"] = bool(lean.get("passed"))
     normalized["hard_gates_passed"] = bool(normalized.get("hard_gates_passed"))
     normalized["hidden_assumption_passed"] = bool(normalized.get("hidden_assumption_passed"))
@@ -932,6 +1075,9 @@ def _coerce_verdict(value: Any) -> str | None:
 def _sync_validation_report_scoring(
     report: Mapping[str, Any],
     *,
+    raw_score: Any = None,
+    raw_normalized_score: Any = None,
+    raw_verdict: Any = None,
     score: Any,
     normalized_score: Any,
     verdict: Any,
@@ -941,6 +1087,12 @@ def _sync_validation_report_scoring(
     if not isinstance(scoring, Mapping):
         return synced
     scoring_record = dict(scoring)
+    if raw_score is not None:
+        scoring_record["raw_score"] = raw_score
+    if raw_normalized_score is not None:
+        scoring_record["raw_normalized_score"] = raw_normalized_score
+    if raw_verdict is not None:
+        scoring_record["raw_verdict"] = raw_verdict
     if score is not None:
         scoring_record["score"] = score
     if normalized_score is not None:

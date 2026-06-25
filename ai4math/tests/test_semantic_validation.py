@@ -101,6 +101,15 @@ theorem int_eq_self (n : Int) : n = n := by
   sorry
 """
 
+LINEAR_EQ_SELF_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem linear_eq_self (x : Real) : x = x := by
+  sorry
+"""
+
 BAD_RANDOM_WALK_FAKE_PREDICATE_LEAN = """\
 import Mathlib
 
@@ -145,6 +154,18 @@ theorem continuous_image_of_compact_space_is_compact
     {X : Type u} {Y : Type v} [TopologicalSpace X] [TopologicalSpace Y]
     [CompactSpace X] [T2Space Y] (f : X -> Y) (hf : Continuous f) :
     IsCompact (Set.range f) := by
+  sorry
+"""
+
+TOPOLOGY_IDEMPOTENT_INTERIOR_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+universe u
+
+theorem topology_interior_idempotent {X : Type u} [TopologicalSpace X] (s : Set X) :
+    interior (interior s) = interior s := by
   sorry
 """
 
@@ -1862,6 +1883,21 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertEqual(result.verdict, "REJECTED")
         self.assertLess(result.normalized_score, 0.55)
 
+    def test_scoring_policy_lean_failure_is_rejected_even_with_high_raw_signals(self) -> None:
+        result = score_validation(
+            hard_gates_passed=False,
+            hidden_assumption_passed=True,
+            roundtrip_verdict="PASS",
+            roundtrip_confidence=1.0,
+            critic_verdict="PASS",
+            critic_score=1.0,
+            lean_code=ODD_SUM_LEAN,
+            candidate_confidence=1.0,
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        self.assertEqual(result.normalized_score, 0.0)
+
     def test_clean_reviewable_candidate_is_not_rejected_by_stale_low_score(self) -> None:
         validation = {
             "candidate_id": "stale-score-reviewable",
@@ -1910,6 +1946,344 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertNotEqual(normalized["verdict"], "REJECTED")
         self.assertEqual(normalized["verdict"], "HIGH_CONFIDENCE")
         self.assertGreaterEqual(normalized["normalized_score"], 0.88)
+
+    def test_normalize_validation_record_is_idempotent(self) -> None:
+        record = {
+            "candidate_id": "idempotent",
+            "lean_typecheck_passed": True,
+            "hard_gates_passed": True,
+            "hidden_assumption_passed": True,
+            "roundtrip_passed": True,
+            "critic_passed": True,
+            "score": 0.54,
+            "normalized_score": 0.54,
+            "verdict": "REJECTED",
+            "confidence": 0.99,
+            "report": {
+                "lean_check_result": {"passed": True, "classification": "PASS_WITH_SORRY"},
+                "hard_gates": {"passed": True, "lean_typecheck_passed": True},
+                "hidden_assumption_check": {"passed": True},
+                "roundtrip": {"verdict": "PASS", "confidence": 0.99},
+                "critic": {"effective_verdict": "PASS", "effective_score": 0.99},
+                "issue_taxonomy": [
+                    {"category": "ambiguous_original", "severity": "warning", "message": "ambiguous"},
+                    {"category": "import_strategy", "severity": "info", "message": "imports"},
+                    {"category": "style_issue", "severity": "info", "message": "style"},
+                ],
+                "primary_rejection_reason": None,
+                "policy_calibration": {
+                    "hard_reject": False,
+                    "blocking_semantic_drift": False,
+                    "soft_warning_review_floor": False,
+                },
+                "scoring": {
+                    "score": 0.54,
+                    "normalized_score": 0.54,
+                    "verdict": "REJECTED",
+                },
+            },
+        }
+
+        first = normalize_validation_record(record)
+        second = normalize_validation_record(first)
+        self.assertEqual(first, second)
+        self.assertEqual(first["verdict"], "HIGH_CONFIDENCE")
+        self.assertGreaterEqual(first["normalized_score"], 0.88)
+        self.assertFalse(first["blocking_rejection_reasons"])
+
+    def test_warning_only_metadata_does_not_block_reviewable_pass(self) -> None:
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="warning-only-reviewable",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english="For every natural number n, the sum of the first n odd numbers is n squared.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                    "ambiguities": ["Missing API only affects import choice."],
+                    "possible_issues": ["missing_api: local Mathlib has no canonical API"],
+                },
+                lean_code=ODD_SUM_LEAN,
+                lean_check_result=passing_lean_result(ODD_SUM_LEAN),
+            )
+        )
+
+        self.assertIn(result.verdict, {"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertGreaterEqual(result.normalized_score, 0.75)
+        self.assertNotIn("missing_api", str(result.report["primary_rejection_reason"]))
+
+    def test_validation_matrix_across_domains(self) -> None:
+        cases = [
+            (
+                "number_theory",
+                ODD_SUM_LEAN,
+                {
+                    "original_problem": "The sum of the first n odd numbers is n squared.",
+                    "canonical_english": "For every natural number n, the sum of the first n odd numbers is n squared.",
+                    "normalized_intent": {
+                        "domain": "number_theory",
+                        "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                        "assumptions": [],
+                        "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                        "formal_choices": ["Use Finset.range n"],
+                        "ambiguities": [],
+                    },
+                    "lean_check_result": passing_lean_result(ODD_SUM_LEAN),
+                    "candidate_possible_issues": [],
+                    "expected_verdict": "HIGH_CONFIDENCE",
+                    "min_score": 0.88,
+                    "responses": {
+                        "backtranslator": {
+                            "natural_language": "For every natural number n, the sum of the first n odd numbers is n squared.",
+                            "variables": ["n : Nat"],
+                            "assumptions": [],
+                            "claim": "The first n odd numbers sum to n squared.",
+                            "ambiguities": [],
+                            "confidence": 0.98,
+                        },
+                        "critic": {
+                            "label": "PASS",
+                            "score": 0.98,
+                            "issues": [],
+                            "reasoning": "The Lean theorem preserves the odd-sum identity exactly.",
+                            "confidence": 0.98,
+                        },
+                    },
+                },
+            ),
+            (
+                "topology",
+                TOPOLOGY_IDEMPOTENT_INTERIOR_LEAN,
+                {
+                    "original_problem": "The interior operator is idempotent.",
+                    "canonical_english": "The interior operator is idempotent.",
+                    "normalized_intent": {
+                        "domain": "topology",
+                        "variables": [
+                            {"name": "X", "type": "Type", "role": "topological_space"},
+                            {"name": "s", "type": "Set X", "role": "subset"},
+                        ],
+                        "assumptions": ["TopologicalSpace X"],
+                        "claim": "interior (interior s) = interior s",
+                        "formal_choices": ["Use the interior operator."],
+                        "ambiguities": ["Equivalent topology APIs may vary."],
+                    },
+                    "lean_check_result": passing_lean_result(TOPOLOGY_IDEMPOTENT_INTERIOR_LEAN),
+                    "candidate_possible_issues": [],
+                    "expected_verdict": "HUMAN_REVIEW",
+                    "min_score": 0.75,
+                    "responses": {
+                        "backtranslator": {
+                            "natural_language": "The interior operator is idempotent.",
+                            "variables": ["X : Type", "s : Set X"],
+                            "assumptions": ["X has a topology"],
+                            "claim": "Taking interior twice is the same as taking it once.",
+                            "ambiguities": [],
+                            "confidence": 0.5,
+                        },
+                        "critic": {
+                            "label": "PASS",
+                            "score": 0.82,
+                            "issues": [],
+                            "reasoning": "The theorem states idempotence of the interior operator without changing the semantic intent.",
+                            "confidence": 0.82,
+                        },
+                    },
+                },
+            ),
+            (
+                "graph_theory",
+                BAD_RANDOM_WALK_FAKE_PREDICATE_LEAN,
+                {
+                    "original_problem": "Every graph contains a cycle.",
+                    "canonical_english": "Every graph contains a cycle.",
+                    "normalized_intent": {
+                        "domain": "graph_theory",
+                        "variables": [{"name": "G", "type": "SimpleGraph V", "role": "graph"}],
+                        "assumptions": [],
+                        "claim": "There exists a cycle",
+                        "formal_choices": [],
+                        "ambiguities": [],
+                    },
+                    "lean_check_result": passing_lean_result(BAD_RANDOM_WALK_FAKE_PREDICATE_LEAN),
+                    "candidate_possible_issues": [],
+                    "expected_verdict": "REJECTED",
+                    "min_score": 0.0,
+                    "responses": {
+                        "backtranslator": {
+                            "natural_language": "Every graph contains a cycle.",
+                            "variables": ["G"],
+                            "assumptions": ["G is a graph"],
+                            "claim": "There exists a cycle.",
+                            "ambiguities": [],
+                            "confidence": 0.95,
+                        },
+                        "critic": {
+                            "label": "PASS",
+                            "score": 0.92,
+                            "issues": [],
+                            "reasoning": "The critic sees no semantic drift in the Lean statement itself.",
+                            "confidence": 0.92,
+                        },
+                    },
+                },
+            ),
+            (
+                "analysis",
+                LINEAR_EQ_SELF_LEAN,
+                {
+                    "original_problem": "Every real number is equal to itself.",
+                    "canonical_english": "Every real number is equal to itself.",
+                    "normalized_intent": {
+                        "domain": "real_analysis",
+                        "variables": [{"name": "x", "type": "Real", "role": "quantity"}],
+                        "assumptions": [],
+                        "claim": "x = x",
+                        "formal_choices": [],
+                        "ambiguities": [],
+                    },
+                    "lean_check_result": passing_lean_result(LINEAR_EQ_SELF_LEAN),
+                    "candidate_possible_issues": [],
+                    "expected_verdict": "HIGH_CONFIDENCE",
+                    "min_score": 0.88,
+                    "responses": {
+                        "backtranslator": {
+                            "natural_language": "Every real number is equal to itself.",
+                            "variables": ["x : Real"],
+                            "assumptions": [],
+                            "claim": "x is equal to x.",
+                            "ambiguities": [],
+                            "confidence": 0.98,
+                        },
+                        "critic": {
+                            "label": "PASS",
+                            "score": 0.98,
+                            "issues": [],
+                            "reasoning": "The Lean theorem matches the real-number reflexivity statement.",
+                            "confidence": 0.98,
+                        },
+                    },
+                },
+            ),
+            (
+                "probability",
+                POLYA_RANDOM_WALK_LEAN,
+                {
+                    "original_problem": POLYA_RANDOM_WALK_PROBLEM,
+                    "canonical_english": POLYA_RANDOM_WALK_CANONICAL,
+                    "normalized_intent": polya_normalizer_response(),
+                    "lean_check_result": passing_lean_result(POLYA_RANDOM_WALK_LEAN),
+                    "candidate_possible_issues": [
+                        "missing_api: local Mathlib lacks a canonical random-walk API",
+                        "modeling_choice: recurrence is represented as almost surely infinitely many returns to origin",
+                    ],
+                    "expected_verdict": "HUMAN_REVIEW",
+                    "min_score": 0.75,
+                    "responses": {
+                        "backtranslator": {
+                            "natural_language": (
+                                "For a simple symmetric random walk on the integer lattice Z^d, recurrence means almost surely infinitely many returns to the origin, and this holds exactly when d = 1 or d = 2."
+                            ),
+                            "variables": ["d", "X"],
+                            "assumptions": [
+                                "X is a simple symmetric random walk on Z^d",
+                                "X starts at the origin almost surely",
+                            ],
+                            "claim": "X is recurrent iff d = 1 or d = 2.",
+                            "ambiguities": [
+                                "missing_api: random-walk transition law is represented by a semantic prelude"
+                            ],
+                            "confidence": 0.8,
+                        },
+                        "critic": {
+                            "label": "PASS",
+                            "score": 0.82,
+                            "issues": [
+                                "missing_api: local Mathlib lacks a canonical random-walk API; human review required"
+                            ],
+                            "reasoning": "The theorem preserves probability-space structure and the recurrence classification.",
+                            "confidence": 0.82,
+                        },
+                    },
+                },
+            ),
+            (
+                "negative_control",
+                BAD_RANDOM_WALK_FAKE_PREDICATE_LEAN,
+                {
+                    "original_problem": "A simple symmetric random walk on Z^d is recurrent in dimensions one and two.",
+                    "canonical_english": "A simple symmetric random walk on Z^d is recurrent in dimensions one and two.",
+                    "normalized_intent": polya_normalizer_response(),
+                    "lean_check_result": passing_lean_result(BAD_RANDOM_WALK_FAKE_PREDICATE_LEAN),
+                    "candidate_possible_issues": [],
+                    "expected_verdict": "REJECTED",
+                    "min_score": 0.0,
+                    "responses": {
+                        "backtranslator": {
+                            "natural_language": "A simple symmetric random walk on Z^d is recurrent in dimensions one and two.",
+                            "variables": ["d", "X"],
+                            "assumptions": ["X is a random walk on Z^d"],
+                            "claim": "X is recurrent when d = 1 or d = 2.",
+                            "ambiguities": [],
+                            "confidence": 0.95,
+                        },
+                        "critic": {
+                            "label": "PASS",
+                            "score": 0.9,
+                            "issues": [],
+                            "reasoning": "The Lean statement is internally consistent, but the semantic diagnostics should catch the fake predicate.",
+                            "confidence": 0.9,
+                        },
+                    },
+                },
+            ),
+        ]
+
+        for domain, lean_code, payload in cases:
+            with self.subTest(domain=domain):
+                provider = MockLLMProvider(responses=payload["responses"])
+                result = SemanticValidator(LLMClient(provider)).validate(
+                    SemanticValidationInput(
+                        candidate_id=f"matrix-{domain}",
+                        original_problem=payload["original_problem"],
+                        canonical_english=payload["canonical_english"],
+                        normalized_intent=payload["normalized_intent"],
+                        lean_code=lean_code,
+                        lean_check_result=payload["lean_check_result"],
+                        candidate_possible_issues=payload["candidate_possible_issues"],
+                    )
+                )
+                self.assertEqual(result.verdict, payload["expected_verdict"])
+                self.assertGreaterEqual(result.normalized_score, payload["min_score"])
+                if payload["expected_verdict"] == "REJECTED":
+                    self.assertLess(result.normalized_score, 0.55)
+
+    def test_semantic_clean_pass_with_low_raw_score_becomes_high_confidence(self) -> None:
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="clean-low-score",
+                original_problem="For every natural number n, n is equal to itself.",
+                canonical_english="For every natural number n, n is equal to itself.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "formal_choices": ["Use Nat for n"],
+                    "ambiguities": [],
+                },
+                lean_code=NAT_EQ_SELF_LEAN,
+                lean_check_result=passing_lean_result(NAT_EQ_SELF_LEAN),
+            )
+        )
+
+        self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertGreaterEqual(result.normalized_score, 0.88)
+        self.assertGreaterEqual(result.score, 0.88)
 
     def test_true_false_empty_hard_domain_theorems_are_rejected(self) -> None:
         for lean_code in (TRUE_PLACEHOLDER_LEAN, FALSE_PLACEHOLDER_LEAN):

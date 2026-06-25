@@ -125,6 +125,15 @@ theorem compact_image_fail {X : Type u} {Y : Type v}
   sorry
 """
 
+NAT_EQ_SELF_LEAN = """\
+import Std
+
+set_option autoImplicit false
+
+theorem nat_eq_self (n : Nat) : n = n := by
+  sorry
+"""
+
 
 def _lean_result_dict(
     *,
@@ -357,6 +366,18 @@ class DatabasePersistenceTests(unittest.TestCase):
                     "report": {
                         "hard_gates": {"passed": True},
                         "hidden_assumption_check": {"passed": True},
+                        "roundtrip": {
+                            "verdict": "UNCERTAIN",
+                            "confidence": 0.5,
+                            "backtranslation": "The identity map on any topological space is continuous.",
+                        },
+                        "critic": {
+                            "verdict": "PASS",
+                            "effective_verdict": "PASS",
+                            "score": 0.82,
+                            "effective_score": 0.82,
+                            "reasoning": "The theorem states continuity of the identity map without changing the semantic intent.",
+                        },
                         "primary_rejection_reason": None,
                         "issue_taxonomy": [],
                         "scoring": {
@@ -766,6 +787,102 @@ class DatabasePersistenceTests(unittest.TestCase):
                 fetched_candidate["validation_report"]["scoring"]["verdict"],
                 "HUMAN_REVIEW",
             )
+
+    def test_validation_roundtrip_preserves_reviewable_verdict_and_score(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, session_factory = self.make_repository(tmp_dir)
+            pipeline = self.make_pipeline(repository)
+            task = pipeline.run(
+                FormalizationInput(problem="The sum of the first n odd numbers is n squared.")
+            )
+            assert task.best_candidate is not None
+            candidate_id = task.best_candidate.candidate_id
+
+            fetched_candidate = repository.get_candidate(candidate_id)
+            fetched_task = repository.get_task(task.task_id)
+            assert fetched_candidate is not None
+            assert fetched_task is not None
+
+            self.assertEqual(fetched_candidate["validation_verdict"], "HIGH_CONFIDENCE")
+            self.assertGreaterEqual(fetched_candidate["validation_score"], 0.88)
+            self.assertEqual(fetched_task["validation_verdict"], fetched_candidate["validation_verdict"])
+            self.assertEqual(fetched_task["validation_score"], fetched_candidate["validation_score"])
+            self.assertEqual(fetched_task["best_candidate_id"], candidate_id)
+            self.assertNotIn("No generated Lean candidate passed semantic validation", str(fetched_task.get("errors") or []))
+
+            with session_factory() as session:
+                task_row = session.get(FormalizationTaskModel, task.task_id)
+                candidate_row = session.get(LeanCandidateModel, candidate_id)
+                assert task_row is not None
+                assert candidate_row is not None
+                self.assertEqual(task_row.best_candidate_id, candidate_id)
+                self.assertEqual(candidate_row.validation_runs[-1].verdict, "HIGH_CONFIDENCE")
+                self.assertGreaterEqual(candidate_row.validation_runs[-1].normalized_score, 0.88)
+
+    def test_candidate_summary_uses_latest_validation_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, _session_factory = self.make_repository(tmp_dir)
+            pipeline = self.make_pipeline(repository)
+            task = pipeline.run(
+                FormalizationInput(problem="For every natural number n, n is equal to itself.")
+            )
+            assert task.best_candidate is not None
+            candidate_id = task.best_candidate.candidate_id
+            repository.save_validation_run(
+                candidate_id,
+                {
+                    "validation_run_id": "latest-reviewable",
+                    "candidate_id": candidate_id,
+                    "lean_typecheck_passed": True,
+                    "hard_gates_passed": True,
+                    "hidden_assumption_passed": True,
+                    "roundtrip_passed": True,
+                    "critic_passed": True,
+                    "small_test_passed": None,
+                    "retrieval_consistency_passed": None,
+                    "score": 0.54,
+                    "normalized_score": 0.54,
+                    "verdict": "REJECTED",
+                    "report": {
+                        "lean_check_result": _lean_result_dict(
+                            passed=True,
+                            status=LeanCheckStatus.PASS_WITH_SORRY,
+                            lean_code=NAT_EQ_SELF_LEAN,
+                        ),
+                        "hard_gates": {"passed": True, "lean_typecheck_passed": True},
+                        "hidden_assumption_check": {"passed": True},
+                        "roundtrip": {"verdict": "PASS", "confidence": 0.99},
+                        "critic": {"effective_verdict": "PASS", "effective_score": 0.99},
+                        "policy_calibration": {
+                            "hard_reject": False,
+                            "blocking_semantic_drift": False,
+                            "soft_warning_review_floor": False,
+                        },
+                        "issue_taxonomy": [],
+                        "scoring": {"score": 0.54, "normalized_score": 0.54, "verdict": "REJECTED"},
+                    },
+                },
+            )
+
+            fetched_candidate = repository.get_candidate(candidate_id)
+            fetched_task = repository.get_task(task.task_id)
+            assert fetched_candidate is not None
+            assert fetched_task is not None
+            self.assertEqual(fetched_candidate["validation_verdict"], "HIGH_CONFIDENCE")
+            self.assertEqual(fetched_task["validation_verdict"], "HIGH_CONFIDENCE")
+            self.assertGreaterEqual(fetched_candidate["validation_score"], 0.88)
+            self.assertGreaterEqual(fetched_task["validation_score"], 0.88)
+
+    def test_stale_generated_candidate_error_is_cleared_for_reviewable_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, _session_factory = self.make_repository(tmp_dir)
+            pipeline = self.make_pipeline(repository)
+            task = pipeline.run(
+                FormalizationInput(problem="The sum of the first n odd numbers is n squared.")
+            )
+            fetched_task = repository.get_task(task.task_id)
+            assert fetched_task is not None
+            self.assertNotIn("No generated Lean candidate passed semantic validation", str(fetched_task.get("errors") or []))
 
     def test_polya_reviewable_task_and_candidate_summaries_agree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

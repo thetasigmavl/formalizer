@@ -424,13 +424,11 @@ BLOCKING_SEMANTIC_CATEGORIES = {
 
 BLOCKING_REASON_KEYWORDS = {
     "additional assumption",
-    "ambiguous",
     "commgroup",
     "conclusion",
     "domain",
     "extra assumption",
     "missing assumption",
-    "model",
     "off by one",
     "off-by-one",
     "quantifier",
@@ -440,12 +438,18 @@ BLOCKING_REASON_KEYWORDS = {
 }
 
 LOW_RISK_POSSIBLE_ISSUE_KEYWORDS = {
+    "ambiguous",
+    "api",
+    "equivalent",
     "format",
     "import",
     "low risk",
     "minor",
     "name",
     "naming",
+    "mathlib",
+    "modeling",
+    "missing_api",
     "notation",
     "style",
     "warning",
@@ -664,7 +668,11 @@ def _drift_categories(drifts: Sequence[Mapping[str, Any]]) -> list[str]:
     categories: list[str] = []
     for drift in drifts:
         category = drift.get("category")
-        if isinstance(category, str) and category in BLOCKING_SEMANTIC_CATEGORIES:
+        if (
+            isinstance(category, str)
+            and category in BLOCKING_SEMANTIC_CATEGORIES
+            and str(drift.get("severity") or "").lower() == "fail"
+        ):
             categories.append(category)
     return _ordered_unique(categories)
 
@@ -678,7 +686,11 @@ def _diagnostic_categories(diagnostics: Mapping[str, Any]) -> list[str]:
         if not isinstance(issue, Mapping):
             continue
         category = issue.get("category")
-        if isinstance(category, str) and category in BLOCKING_SEMANTIC_CATEGORIES:
+        if (
+            isinstance(category, str)
+            and category in BLOCKING_SEMANTIC_CATEGORIES
+            and str(issue.get("severity") or "").lower() == "fail"
+        ):
             categories.append(category)
     return _ordered_unique(categories)
 

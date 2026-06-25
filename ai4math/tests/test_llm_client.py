@@ -239,7 +239,7 @@ class LLMClientTests(unittest.TestCase):
         critic_prompt = load_prompt("critic")
         backtranslator_prompt = load_prompt("backtranslator")
 
-        self.assertEqual(critic_prompt.version, "v3")
+        self.assertEqual(critic_prompt.version, "v4")
         self.assertEqual(backtranslator_prompt.version, "v3")
         self.assertNotIn("It must use import Mathlib", critic_prompt.text)
         self.assertNotIn("It should use import Mathlib", backtranslator_prompt.text)

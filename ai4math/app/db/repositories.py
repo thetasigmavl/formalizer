@@ -1334,6 +1334,10 @@ def _candidate_record_for_summary(candidate: Mapping[str, Any]) -> JsonDict:
         for run in record.get("validation_runs") or []
         if isinstance(run, Mapping)
     ]
+    runs.sort(key=lambda run: (
+        _normalize_datetime(run.get("created_at")),
+        str(run.get("validation_run_id") or ""),
+    ))
     record["validation_runs"] = runs
     latest_run = runs[-1] if runs else None
     if latest_run is not None:
@@ -1341,8 +1345,12 @@ def _candidate_record_for_summary(candidate: Mapping[str, Any]) -> JsonDict:
         if lean_check_result is not None:
             record["lean_check_result"] = copy.deepcopy(lean_check_result)
         record["validation_report"] = copy.deepcopy(latest_run.get("report"))
-        record["validation_score"] = latest_run.get("normalized_score")
-        record["validation_verdict"] = latest_run.get("verdict")
+        record["validation_score"] = latest_run.get("validation_score")
+        if record["validation_score"] is None:
+            record["validation_score"] = latest_run.get("normalized_score")
+        record["validation_verdict"] = latest_run.get("validation_verdict")
+        if record["validation_verdict"] is None:
+            record["validation_verdict"] = latest_run.get("verdict")
     return record
 
 
