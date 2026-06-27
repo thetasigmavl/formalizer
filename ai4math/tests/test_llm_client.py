@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from app.llm.client import LLMClient, LLMProviderCallError, MalformedLLMResponseError
 from app.llm.errors import (
+    CONTENT_PARSE_ERROR,
     PROVIDER_BAD_RESPONSE,
     PROVIDER_RETRYABLE_STATUS_ERROR,
     PROVIDER_UNKNOWN_ERROR,
@@ -367,6 +368,10 @@ class LLMClientTests(unittest.TestCase):
             1,
         )
         self.assertEqual(context.exception.error_info.details["llm_attempt_count"], 2)
+        self.assertIn(
+            "raw_response_prefix",
+            context.exception.error_info.details["llm_retry_events"][0],
+        )
 
     def test_bad_response_retries_once_and_then_succeeds(self) -> None:
         responses = iter(
@@ -397,7 +402,135 @@ class LLMClientTests(unittest.TestCase):
             result.record.retry_events[0]["error_type"],
             PROVIDER_BAD_RESPONSE,
         )
+        self.assertEqual(result.record.retry_events[0]["retry_mode"], "no_json_mode")
+        self.assertEqual(provider.calls[0].response_format, {"type": "json_object"})
+        self.assertIsNone(provider.calls[1].response_format)
         self.assertIn("previous response", provider.calls[1].prompt)
+        self.assertIn("Return only a JSON object, no markdown.", provider.calls[1].prompt)
+
+    def test_fenced_json_content_is_extracted(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "canonicalizer": (
+                    "```json\n"
+                    '{"language":"en","canonical_english":"For every natural number n, n = n.",'
+                    '"ambiguities":[],"confidence":0.99}'
+                    "\n```"
+                )
+            }
+        )
+        client = LLMClient(provider, bad_response_retries=0)
+
+        result = client.canonicalize(CanonicalizerRequest(problem="n = n."))
+
+        self.assertEqual(result.data.language, "en")
+        self.assertEqual(result.record.parse_mode, "fenced_json")
+        self.assertEqual(result.record.response_metadata["parse_mode"], "fenced_json")
+
+    def test_noisy_response_extracts_first_json_object(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "canonicalizer": (
+                    "\ufeffgateway-prefix "
+                    '{"language":"en","canonical_english":"For every natural number n, n = n.",'
+                    '"ambiguities":[],"confidence":0.99}'
+                    " trailing text"
+                )
+            }
+        )
+        client = LLMClient(provider, bad_response_retries=0)
+
+        result = client.canonicalize(CanonicalizerRequest(problem="n = n."))
+
+        self.assertEqual(result.data.canonical_english, "For every natural number n, n = n.")
+        self.assertEqual(result.record.parse_mode, "extracted_json")
+
+    def test_openai_envelope_content_json_is_unwrapped(self) -> None:
+        content = (
+            '{"language":"en","canonical_english":"For every natural number n, n = n.",'
+            '"ambiguities":[],"confidence":0.99}'
+        )
+        provider = MockLLMProvider(
+            responses={
+                "canonicalizer": {
+                    "object": "chat.completion",
+                    "choices": [{"message": {"content": content}}],
+                }
+            }
+        )
+        client = LLMClient(provider, bad_response_retries=0)
+
+        result = client.canonicalize(CanonicalizerRequest(problem="n = n."))
+
+        self.assertEqual(result.data.language, "en")
+        self.assertEqual(result.record.parse_mode, "content_json")
+
+    def test_openai_envelope_content_non_json_is_content_parse_error(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "canonicalizer": {
+                    "object": "chat.completion",
+                    "choices": [{"message": {"content": "not json api_key=sk-testsecret"}}],
+                }
+            }
+        )
+        client = LLMClient(provider, bad_response_retries=0)
+
+        with self.assertRaises(MalformedLLMResponseError) as context:
+            client.canonicalize(CanonicalizerRequest(problem="n = n."))
+
+        info = context.exception.error_info
+        self.assertEqual(info.error_type, CONTENT_PARSE_ERROR)
+        self.assertEqual(info.details["content_prefix"], "not json api_key=[redacted]")
+        self.assertNotIn("sk-testsecret", str(info.to_dict()))
+
+    def test_json_mode_bad_response_retries_no_json_mode_and_succeeds(self) -> None:
+        class JsonModeSensitiveProvider:
+            provider_name = "openai"
+            model_name = "test-model"
+
+            def __init__(self) -> None:
+                self.calls: list[dict[str, object]] = []
+
+            def complete(
+                self,
+                *,
+                prompt_name: str,
+                prompt: str,
+                temperature: float,
+                max_tokens: int,
+                response_format: dict[str, object] | None = None,
+            ) -> str:
+                self.calls.append(
+                    {
+                        "prompt_name": prompt_name,
+                        "prompt": prompt,
+                        "response_format": response_format,
+                    }
+                )
+                if response_format is not None:
+                    return "<html>not json</html>"
+                return (
+                    '{"language":"en","canonical_english":"For every natural number n, n = n.",'
+                    '"ambiguities":[],"confidence":0.99}'
+                )
+
+        provider = JsonModeSensitiveProvider()
+        client = LLMClient(
+            provider,
+            bad_response_retries=1,
+            provider_retries=0,
+            retry_backoff_seconds=0.0,
+        )
+
+        result = client.canonicalize(CanonicalizerRequest(problem="n = n."))
+
+        self.assertEqual(result.data.language, "en")
+        self.assertEqual(len(provider.calls), 2)
+        self.assertEqual(provider.calls[0]["response_format"], {"type": "json_object"})
+        self.assertIsNone(provider.calls[1]["response_format"])
+        self.assertEqual(result.record.retry_events[0]["retry_mode"], "no_json_mode")
+        self.assertIn("raw_response_prefix", result.record.retry_events[0])
 
     def test_bad_response_retry_exhaustion_keeps_clear_error_type(self) -> None:
         provider = MockLLMProvider(responses={"canonicalizer": "not json"})

@@ -6,9 +6,10 @@ import json
 import time
 from dataclasses import dataclass
 from json import JSONDecodeError
-from typing import Any, Generic, Protocol, Sequence, TypeVar
+from typing import Any, Generic, Mapping, Protocol, Sequence, TypeVar
 
 from app.llm.errors import (
+    CONTENT_PARSE_ERROR,
     PROVIDER_BAD_RESPONSE,
     PROVIDER_NETWORK_ERROR,
     PROVIDER_RATE_LIMITED,
@@ -17,6 +18,7 @@ from app.llm.errors import (
     ProviderErrorInfo,
     classify_provider_error,
     provider_error_info_from_exception,
+    sanitized_response_prefix,
 )
 from app.llm.prompts import PromptStore, render_prompt
 from app.llm.schemas import (
@@ -47,6 +49,7 @@ _PROVIDER_RETRY_ERROR_TYPES = frozenset(
         PROVIDER_TIMEOUT,
     }
 )
+_BAD_RESPONSE_ERROR_TYPES = frozenset({PROVIDER_BAD_RESPONSE, CONTENT_PARSE_ERROR})
 
 
 class LLMProvider(Protocol):
@@ -60,6 +63,7 @@ class LLMProvider(Protocol):
         prompt: str,
         temperature: float,
         max_tokens: int,
+        response_format: Mapping[str, object] | None = None,
     ) -> str:
         """Return the provider's raw text response."""
 
@@ -102,6 +106,13 @@ class LLMProviderCallError(RuntimeError):
 class LLMCallResult(Generic[ResponseT]):
     data: ResponseT
     record: LLMCallRecord
+
+
+@dataclass(frozen=True)
+class _ParsedJSON:
+    data: dict[str, Any]
+    parse_mode: str
+    metadata: dict[str, Any]
 
 
 class LLMClient:
@@ -240,17 +251,29 @@ class LLMClient:
         total_started_at = time.monotonic()
         prompt_for_attempt = prompt
         max_attempts = self.bad_response_retries + self.provider_retries + 1
+        use_json_mode = True
 
         for attempt_index in range(max_attempts):
             attempt_number = attempt_index + 1
             attempt_started_at = time.monotonic()
+            response_format = {"type": "json_object"} if use_json_mode else None
+            provider_metadata = _provider_request_metadata(
+                prompt_name=prompt_name,
+                prompt_template_version=prompt_template.version,
+                model=self._model_name,
+                temperature=resolved_temperature,
+                max_tokens=resolved_max_tokens,
+                response_format=response_format,
+            )
             try:
-                raw_response = self.provider.complete(
+                raw_response = self._provider_complete(
                     prompt_name=prompt_name,
                     prompt=prompt_for_attempt,
                     temperature=resolved_temperature,
                     max_tokens=resolved_max_tokens,
+                    response_format=response_format,
                 )
+                provider_metadata.update(_provider_response_metadata(self.provider))
             except Exception as exc:
                 attempt_duration_ms = _elapsed_ms(attempt_started_at)
                 error_info = (
@@ -265,12 +288,17 @@ class LLMClient:
                     error_info,
                 )
                 if self._should_retry_error(error_info, retry_events):
+                    retry_mode = _retry_mode_for_error(
+                        error_info,
+                        use_json_mode=use_json_mode,
+                    )
                     retry_events.append(
                         _retry_event(
                             attempt_number=attempt_number,
                             error_info=error_info,
                             duration_ms=attempt_duration_ms,
                             retry_after_seconds=retry_after_seconds,
+                            retry_mode=retry_mode,
                         )
                     )
                     self._sleep_before_retry(retry_after_seconds)
@@ -280,6 +308,7 @@ class LLMClient:
                             prompt_name=prompt_name,
                             reason=error_info.message,
                         )
+                        use_json_mode = False
                     else:
                         prompt_for_attempt = prompt
                     continue
@@ -300,7 +329,8 @@ class LLMClient:
                 ) from exc
 
             try:
-                parsed_response = self._parse_json(raw_response, prompt_name)
+                parse_result = self._parse_json(raw_response, prompt_name, provider_metadata)
+                parsed_response = parse_result.data
                 response = response_schema.from_dict(parsed_response)  # type: ignore[attr-defined]
             except LLMResponseError as exc:
                 attempt_duration_ms = _elapsed_ms(attempt_started_at)
@@ -314,12 +344,17 @@ class LLMClient:
                     error_info,
                 )
                 if self._should_retry_error(error_info, retry_events):
+                    retry_mode = _retry_mode_for_error(
+                        error_info,
+                        use_json_mode=use_json_mode,
+                    )
                     retry_events.append(
                         _retry_event(
                             attempt_number=attempt_number,
                             error_info=error_info,
                             duration_ms=attempt_duration_ms,
                             retry_after_seconds=retry_after_seconds,
+                            retry_mode=retry_mode,
                         )
                     )
                     self._sleep_before_retry(retry_after_seconds)
@@ -328,6 +363,7 @@ class LLMClient:
                         prompt_name=prompt_name,
                         reason=error_info.message,
                     )
+                    use_json_mode = False
                     continue
                 _raise_response_error_with_retry_metadata(
                     exc,
@@ -353,12 +389,17 @@ class LLMClient:
                     error_info,
                 )
                 if self._should_retry_error(error_info, retry_events):
+                    retry_mode = _retry_mode_for_error(
+                        error_info,
+                        use_json_mode=use_json_mode,
+                    )
                     retry_events.append(
                         _retry_event(
                             attempt_number=attempt_number,
                             error_info=error_info,
                             duration_ms=attempt_duration_ms,
                             retry_after_seconds=retry_after_seconds,
+                            retry_mode=retry_mode,
                         )
                     )
                     self._sleep_before_retry(retry_after_seconds)
@@ -367,6 +408,7 @@ class LLMClient:
                         prompt_name=prompt_name,
                         reason=error_info.message,
                     )
+                    use_json_mode = False
                     continue
                 _raise_response_error_with_retry_metadata(
                     response_error,
@@ -392,27 +434,81 @@ class LLMClient:
                 retry_count=len(retry_events),
                 retry_events=retry_events,
                 duration_ms=_elapsed_ms(total_started_at),
+                response_metadata=parse_result.metadata,
+                parse_mode=parse_result.parse_mode,
             )
             return LLMCallResult(data=response, record=record)
 
         raise RuntimeError("LLM retry loop exhausted without returning or raising")
 
-    def _parse_json(self, raw_response: str, prompt_name: str) -> dict[str, Any]:
+    def _provider_complete(
+        self,
+        *,
+        prompt_name: str,
+        prompt: str,
+        temperature: float,
+        max_tokens: int,
+        response_format: Mapping[str, object] | None,
+    ) -> str:
         try:
-            parsed = json.loads(raw_response)
-        except JSONDecodeError as exc:
+            return self.provider.complete(
+                prompt_name=prompt_name,
+                prompt=prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format=response_format,
+            )
+        except TypeError as exc:
+            if "response_format" not in str(exc):
+                raise
+            return self.provider.complete(
+                prompt_name=prompt_name,
+                prompt=prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+
+    def _parse_json(
+        self,
+        raw_response: str,
+        prompt_name: str,
+        provider_metadata: Mapping[str, Any],
+    ) -> "_ParsedJSON":
+        text = _coerce_response_text(raw_response)
+        metadata = dict(provider_metadata)
+        metadata["raw_response_prefix"] = sanitized_response_prefix(text)
+
+        parsed, parse_mode, parse_error = _parse_json_object_lenient(text)
+        if parsed is None:
+            metadata["json_parse_error"] = parse_error
+            content_prefix = _openai_content_prefix(text)
+            if content_prefix is not None:
+                metadata["content_prefix"] = content_prefix
+            error_type = (
+                CONTENT_PARSE_ERROR
+                if parse_mode == "content_parse_error"
+                else PROVIDER_BAD_RESPONSE
+            )
+            message = (
+                "OpenAI chat completion content was not valid JSON"
+                if error_type == CONTENT_PARSE_ERROR
+                else "Provider response was not valid JSON"
+            )
             raise MalformedLLMResponseError(
                 "Malformed JSON from "
                 f"provider {self._provider_name!r}, model {self._model_name!r}, "
-                f"prompt {prompt_name!r}: {exc.msg} at line {exc.lineno} column {exc.colno}.",
+                f"prompt {prompt_name!r}: {parse_error}. "
+                f"raw_response_prefix={metadata['raw_response_prefix']!r}",
                 error_info=ProviderErrorInfo(
-                    error_type=PROVIDER_BAD_RESPONSE,
-                    message="Provider response was not valid JSON",
+                    error_type=error_type,
+                    message=message,
                     retryable=False,
+                    details=metadata,
                 ),
-            ) from exc
+            )
 
         if not isinstance(parsed, dict):
+            metadata["json_parse_error"] = "expected a top-level JSON object"
             raise MalformedLLMResponseError(
                 "Malformed JSON from "
                 f"provider {self._provider_name!r}, model {self._model_name!r}, "
@@ -421,16 +517,18 @@ class LLMClient:
                     error_type=PROVIDER_BAD_RESPONSE,
                     message="Provider response JSON was not a top-level object",
                     retryable=False,
+                    details=metadata,
                 ),
             )
-        return parsed
+        metadata["parse_mode"] = parse_mode
+        return _ParsedJSON(data=parsed, parse_mode=parse_mode, metadata=metadata)
 
     def _should_retry_error(
         self,
         error_info: ProviderErrorInfo,
         retry_events: Sequence[dict[str, Any]],
     ) -> bool:
-        if error_info.error_type == PROVIDER_BAD_RESPONSE:
+        if error_info.error_type in _BAD_RESPONSE_ERROR_TYPES:
             return self._bad_response_retry_count(retry_events) < self.bad_response_retries
         if error_info.error_type in _PROVIDER_RETRY_ERROR_TYPES:
             return self._provider_retry_count(retry_events) < self.provider_retries
@@ -443,7 +541,7 @@ class LLMClient:
     ) -> float:
         retry_count = (
             self._bad_response_retry_count(retry_events)
-            if error_info.error_type == PROVIDER_BAD_RESPONSE
+            if error_info.error_type in _BAD_RESPONSE_ERROR_TYPES
             else self._provider_retry_count(retry_events)
         )
         return round(self.retry_backoff_seconds * (2**retry_count), 3)
@@ -457,7 +555,7 @@ class LLMClient:
         return sum(
             1
             for event in retry_events
-            if event.get("error_type") == PROVIDER_BAD_RESPONSE
+            if event.get("error_type") in _BAD_RESPONSE_ERROR_TYPES
         )
 
     @staticmethod
@@ -465,7 +563,7 @@ class LLMClient:
         return sum(
             1
             for event in retry_events
-            if event.get("error_type") != PROVIDER_BAD_RESPONSE
+            if event.get("error_type") not in _BAD_RESPONSE_ERROR_TYPES
         )
 
     @property
@@ -488,20 +586,215 @@ def _elapsed_ms(started_at: float) -> float:
     return round(max(0.0, time.monotonic() - started_at) * 1000.0, 3)
 
 
+def _provider_request_metadata(
+    *,
+    prompt_name: str,
+    prompt_template_version: str,
+    model: str,
+    temperature: float,
+    max_tokens: int,
+    response_format: Mapping[str, object] | None,
+) -> dict[str, Any]:
+    return {
+        "request_model": model,
+        "request_prompt_name": prompt_name,
+        "request_prompt_version": prompt_template_version,
+        "request_max_tokens": max_tokens,
+        "request_temperature": temperature,
+        "request_response_format_enabled": response_format is not None,
+        "request_response_format": dict(response_format) if response_format is not None else None,
+    }
+
+
+def _provider_response_metadata(provider: Any) -> dict[str, Any]:
+    metadata = getattr(provider, "last_response_metadata", None)
+    if not isinstance(metadata, Mapping):
+        return {}
+    return {str(key): value for key, value in metadata.items()}
+
+
+def _coerce_response_text(raw_response: Any) -> str:
+    if isinstance(raw_response, (bytes, bytearray)):
+        return raw_response.decode("utf-8", errors="replace").lstrip("\ufeff")
+    return str(raw_response).lstrip("\ufeff")
+
+
+def _parse_json_object_lenient(text: str) -> tuple[Any | None, str, str | None]:
+    stripped = text.strip()
+    if not stripped:
+        return None, "empty", "empty response"
+
+    parsed, error = _loads_json(stripped)
+    if parsed is not None:
+        if isinstance(parsed, str):
+            inner, inner_mode, inner_error = _parse_json_object_lenient(parsed)
+            if inner is not None:
+                return inner, f"json_string_{inner_mode}", None
+            return None, "invalid", inner_error or error
+        return _unwrap_openai_json_if_needed(parsed)
+
+    fenced = _extract_fenced_json(stripped)
+    if fenced is not None:
+        parsed, fenced_error = _loads_json(fenced)
+        if parsed is not None:
+            value, mode, unwrap_error = _unwrap_openai_json_if_needed(parsed)
+            return value, "fenced_json" if mode == "json_mode" else f"fenced_{mode}", unwrap_error
+        error = fenced_error or error
+
+    embedded = _extract_first_json_object(stripped)
+    if embedded is not None:
+        parsed, embedded_error = _loads_json(embedded)
+        if parsed is not None:
+            value, mode, unwrap_error = _unwrap_openai_json_if_needed(parsed)
+            return value, "extracted_json" if mode == "json_mode" else f"extracted_{mode}", unwrap_error
+        error = embedded_error or error
+
+    return None, "invalid", error or "response did not contain a JSON object"
+
+
+def _unwrap_openai_json_if_needed(value: Any) -> tuple[Any | None, str, str | None]:
+    content = _extract_openai_content(value)
+    if content is None:
+        return value, "json_mode", None
+    parsed, mode, error = _parse_json_object_lenient(content)
+    if parsed is None:
+        return None, "content_parse_error", error
+    return parsed, "content_json" if mode == "json_mode" else f"content_{mode}", None
+
+
+def _openai_content_prefix(text: str) -> str | None:
+    parsed, _error = _loads_json(text.strip())
+    if parsed is None:
+        embedded = _extract_first_json_object(text)
+        if embedded is not None:
+            parsed, _error = _loads_json(embedded)
+    if parsed is None:
+        return None
+    content = _extract_openai_content(parsed)
+    return sanitized_response_prefix(content) if content is not None else None
+
+
+def _extract_openai_content(value: Any) -> str | None:
+    choices = value.get("choices") if isinstance(value, Mapping) else None
+    if not isinstance(choices, list) or not choices:
+        return None
+    choice = choices[0]
+    if not isinstance(choice, Mapping):
+        return None
+    message = choice.get("message")
+    if isinstance(message, Mapping) and isinstance(message.get("content"), str):
+        return str(message["content"])
+    delta = choice.get("delta")
+    if isinstance(delta, Mapping) and isinstance(delta.get("content"), str):
+        return str(delta["content"])
+    return None
+
+
+def _loads_json(text: str) -> tuple[Any | None, str | None]:
+    try:
+        return json.loads(text), None
+    except JSONDecodeError as exc:
+        return None, f"{exc.msg} at line {exc.lineno} column {exc.colno}"
+
+
+def _extract_fenced_json(text: str) -> str | None:
+    fence = "```"
+    start = text.find(fence)
+    if start < 0:
+        return None
+    content_start = start + len(fence)
+    first_newline = text.find("\n", content_start)
+    if first_newline < 0:
+        return None
+    header = text[content_start:first_newline].strip().lower()
+    if header and header not in {"json", "jsonc"}:
+        return None
+    end = text.find(fence, first_newline + 1)
+    if end < 0:
+        return None
+    return text[first_newline + 1:end].strip()
+
+
+def _extract_first_json_object(text: str) -> str | None:
+    start = text.find("{")
+    while start >= 0:
+        end = _matching_json_object_end(text, start)
+        if end is not None:
+            return text[start:end]
+        start = text.find("{", start + 1)
+    return None
+
+
+def _matching_json_object_end(text: str, start: int) -> int | None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return None
+
+
+def _retry_mode_for_error(
+    error_info: ProviderErrorInfo,
+    *,
+    use_json_mode: bool,
+) -> str:
+    mode = "no_json_mode" if use_json_mode and error_info.error_type in {PROVIDER_BAD_RESPONSE, CONTENT_PARSE_ERROR} else "json_mode"
+    parse_mode = error_info.details.get("parse_mode")
+    if parse_mode in {"extracted_json", "fenced_json"}:
+        return str(parse_mode)
+    return mode
+
+
 def _retry_event(
     *,
     attempt_number: int,
     error_info: ProviderErrorInfo,
     duration_ms: float,
     retry_after_seconds: float,
+    retry_mode: str,
 ) -> dict[str, Any]:
-    return {
+    event = {
         "attempt": attempt_number,
         "error_type": error_info.error_type,
         "reason": error_info.message,
         "duration_ms": duration_ms,
         "retry_after_seconds": retry_after_seconds,
+        "retry_mode": retry_mode,
     }
+    for key in (
+        "http_status",
+        "content_type",
+        "json_parse_error",
+        "raw_response_prefix",
+        "content_prefix",
+        "request_model",
+        "request_prompt_name",
+        "request_prompt_version",
+        "request_max_tokens",
+        "request_temperature",
+        "request_response_format_enabled",
+        "request_response_format",
+    ):
+        if key in error_info.details:
+            event[key] = error_info.details[key]
+    return event
 
 
 def _retry_prompt(original_prompt: str, *, prompt_name: str, reason: str) -> str:
@@ -510,7 +803,7 @@ def _retry_prompt(original_prompt: str, *, prompt_name: str, reason: str) -> str
         "The previous response for this AI4Math "
         f"{prompt_name} request was rejected because: {reason}. "
         "Retry once by returning exactly one valid JSON object for the same schema. "
-        "Do not include Markdown fences, prose, comments, or extra text."
+        "Return only a JSON object, no markdown."
     )
 
 
@@ -530,13 +823,13 @@ def _with_retry_metadata(
             "llm_bad_response_retry_count": sum(
                 1
                 for event in retry_events
-                if event.get("error_type") == PROVIDER_BAD_RESPONSE
+                if event.get("error_type") in _BAD_RESPONSE_ERROR_TYPES
             ),
             "llm_bad_response_retries_configured": retries_configured,
             "llm_provider_retry_count": sum(
                 1
                 for event in retry_events
-                if event.get("error_type") != PROVIDER_BAD_RESPONSE
+                if event.get("error_type") not in _BAD_RESPONSE_ERROR_TYPES
             ),
             "llm_provider_retries_configured": provider_retries_configured,
             "llm_retry_events": [dict(event) for event in retry_events],

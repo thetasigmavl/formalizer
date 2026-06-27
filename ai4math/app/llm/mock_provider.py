@@ -17,6 +17,7 @@ class MockLLMProviderCall:
     prompt: str
     temperature: float
     max_tokens: int
+    response_format: Mapping[str, object] | None = None
 
 
 class MockLLMProvider:
@@ -41,6 +42,7 @@ class MockLLMProvider:
         prompt: str,
         temperature: float,
         max_tokens: int,
+        response_format: Mapping[str, object] | None = None,
     ) -> str:
         self.calls.append(
             MockLLMProviderCall(
@@ -48,6 +50,7 @@ class MockLLMProvider:
                 prompt=prompt,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                response_format=response_format,
             )
         )
         try:

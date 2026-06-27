@@ -2135,6 +2135,7 @@ def _safe_llm_record(
         "duration_ms": 0.0 if cache_hit else record.duration_ms,
         "provider_duration_ms": record.duration_ms,
         "cache_hit": cache_hit,
+        **_safe_llm_response_metadata(record.response_metadata),
     }
 
 
@@ -2199,19 +2200,61 @@ def _annotate_timing_stage(
 
 
 def _safe_retry_event(event: Mapping[str, Any]) -> JsonDict:
-    return {
+    safe = {
         "attempt": event.get("attempt"),
         "error_type": event.get("error_type"),
         "retry_after_seconds": event.get("retry_after_seconds"),
         "duration_ms": event.get("duration_ms"),
     }
+    for key in (
+        "retry_mode",
+        "http_status",
+        "content_type",
+        "json_parse_error",
+        "raw_response_prefix",
+        "content_prefix",
+        "request_model",
+        "request_prompt_name",
+        "request_prompt_version",
+        "request_max_tokens",
+        "request_temperature",
+        "request_response_format_enabled",
+        "request_response_format",
+    ):
+        if key in event:
+            safe[key] = event[key]
+    return safe
+
+
+def _safe_llm_response_metadata(metadata: Mapping[str, Any] | None) -> JsonDict:
+    if not isinstance(metadata, Mapping):
+        return {}
+    safe: JsonDict = {}
+    for key in (
+        "http_status",
+        "content_type",
+        "json_parse_error",
+        "raw_response_prefix",
+        "content_prefix",
+        "request_model",
+        "request_prompt_name",
+        "request_prompt_version",
+        "request_max_tokens",
+        "request_temperature",
+        "request_response_format_enabled",
+        "request_response_format",
+        "parse_mode",
+    ):
+        if key in metadata and metadata[key] is not None:
+            safe[key] = metadata[key]
+    return safe
 
 
 def _provider_retry_count(events: Sequence[Mapping[str, Any]]) -> int:
     return sum(
         1
         for event in events
-        if event.get("error_type") != "provider_bad_response"
+        if event.get("error_type") not in {"provider_bad_response", "content_parse_error"}
     )
 
 
@@ -2219,7 +2262,7 @@ def _bad_response_retry_count(events: Sequence[Mapping[str, Any]]) -> int:
     return sum(
         1
         for event in events
-        if event.get("error_type") == "provider_bad_response"
+        if event.get("error_type") in {"provider_bad_response", "content_parse_error"}
     )
 
 

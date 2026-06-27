@@ -13,8 +13,10 @@ PROVIDER_AUTH_ERROR = "provider_auth_error"
 PROVIDER_TIMEOUT = "provider_timeout"
 PROVIDER_NETWORK_ERROR = "provider_network_error"
 PROVIDER_BAD_RESPONSE = "provider_bad_response"
+CONTENT_PARSE_ERROR = "content_parse_error"
 PROVIDER_UNKNOWN_ERROR = "provider_unknown_error"
 PROVIDER_RETRYABLE_STATUS_ERROR = "provider_retryable_status_error"
+PROVIDER_CONFIG_ERROR = "provider_config_error"
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,18 @@ class ProviderErrorInfo:
             if value is not None:
                 data[str(key)] = value
         return data
+
+    def with_details(self, details: Mapping[str, Any]) -> "ProviderErrorInfo":
+        merged = dict(self.details)
+        merged.update({str(key): value for key, value in details.items()})
+        return ProviderErrorInfo(
+            error_type=self.error_type,
+            message=self.message,
+            status_code=self.status_code,
+            provider_code=self.provider_code,
+            retryable=self.retryable,
+            details=merged,
+        )
 
 
 class ProviderRequestError(RuntimeError):
@@ -75,7 +89,9 @@ def classify_provider_error(
         if part
     ).lower()
 
-    if _is_auth_error(status_code, normalized):
+    if _is_config_error(status_code, normalized):
+        error_type = PROVIDER_CONFIG_ERROR
+    elif _is_auth_error(status_code, normalized):
         error_type = PROVIDER_AUTH_ERROR
     elif _is_timeout_error(exception, normalized):
         error_type = PROVIDER_TIMEOUT
@@ -179,6 +195,15 @@ def sanitize_provider_message(message: str) -> str:
     return redacted
 
 
+def sanitized_response_prefix(value: Any, *, limit: int = 1500) -> str:
+    text = (
+        value.decode("utf-8", errors="replace")
+        if isinstance(value, (bytes, bytearray))
+        else str(value)
+    )
+    return sanitize_provider_message(text.replace("\x00", "")[: max(0, limit)])
+
+
 def _is_auth_error(status_code: int | None, normalized: str) -> bool:
     return status_code in {401, 403} or any(
         token in normalized
@@ -193,6 +218,22 @@ def _is_auth_error(status_code: int | None, normalized: str) -> bool:
             "authorization",
             "auth error",
             "permission denied",
+        )
+    )
+
+
+def _is_config_error(status_code: int | None, normalized: str) -> bool:
+    return status_code == 404 or any(
+        token in normalized
+        for token in (
+            "model_not_found",
+            "model not found",
+            "unknown model",
+            "model does not exist",
+            "deployment not found",
+            "subscription_not_found",
+            "subscription not found",
+            "no active subscription",
         )
     )
 
@@ -297,6 +338,7 @@ def _has_classifiable_name(exc: BaseException) -> bool:
             "quota",
             "invalid_api_key",
             "authentication",
+            "subscription_not_found",
         )
     )
 
@@ -325,6 +367,6 @@ _AUTHORIZATION_RE = re.compile(
 )
 _BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+")
 _API_KEY_RE = re.compile(
-    r"(?i)((?:api[_-]?key|openai_api_key)\s*[:=]\s*)[^\s,;\"']+"
+    r"(?i)((?:api[_-]?key|openai_api_key|access[_-]?token|refresh[_-]?token|token)\s*[:=]\s*)[^\s,;\"']+"
 )
 _OPENAI_KEY_RE = re.compile(r"sk-[A-Za-z0-9][A-Za-z0-9._\-]{7,}")

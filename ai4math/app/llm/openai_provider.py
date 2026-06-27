@@ -16,6 +16,7 @@ from app.llm.errors import (
     extract_provider_code,
     extract_provider_message,
     extract_status_code,
+    sanitized_response_prefix,
 )
 
 
@@ -24,6 +25,7 @@ OPENAI_JSON_INSTRUCTIONS = (
     "Return exactly one JSON object that matches the requested schema. "
     "Do not include Markdown fences, prose, comments, or extra text."
 )
+_DEFAULT_RESPONSE_FORMAT: Mapping[str, object] = {"type": "json_object"}
 
 
 class OpenAIProviderError(ProviderRequestError):
@@ -68,6 +70,7 @@ class OpenAIProvider:
         self.timeout_seconds = float(timeout_seconds)
         self._api_key = normalized_api_key
         self._http_client = http_client
+        self.last_response_metadata: dict[str, object] = {}
         self._uses_direct_httpx = self.base_url_configured and client is None
         self._client = (
             None
@@ -82,13 +85,16 @@ class OpenAIProvider:
         prompt: str,
         temperature: float,
         max_tokens: int,
+        response_format: Mapping[str, object] | None = _DEFAULT_RESPONSE_FORMAT,
     ) -> str:
         payload = _chat_completion_payload(
             model=self.model_name,
             prompt=prompt,
             temperature=temperature,
             max_tokens=max_tokens,
+            response_format=response_format,
         )
+        self.last_response_metadata = _request_payload_metadata(payload)
 
         if self._uses_direct_httpx:
             return self._complete_with_httpx(prompt_name=prompt_name, payload=payload)
@@ -96,12 +102,18 @@ class OpenAIProvider:
         try:
             response = self._client.chat.completions.create(**payload)
         except Exception as exc:
-            self._raise_provider_exception(prompt_name, exc)
+            self._raise_provider_exception(prompt_name, exc, payload=payload)
 
         raw_text = _extract_response_text(response)
+        self.last_response_metadata = _provider_response_details(
+            payload=payload,
+            raw_response=raw_text,
+        )
         if not raw_text.strip():
-            error_info = bad_response_error_info(
-                "OpenAI response did not contain text output"
+            error_info = _bad_response_info(
+                message="OpenAI response did not contain text output",
+                payload=payload,
+                raw_response=response,
             )
             raise OpenAIProviderError(
                 "OpenAI response did not contain text output for "
@@ -119,16 +131,26 @@ class OpenAIProvider:
         try:
             response = self._post_chat_completion(payload)
         except Exception as exc:
-            self._raise_provider_exception(prompt_name, exc)
+            self._raise_provider_exception(prompt_name, exc, payload=payload)
 
         if not 200 <= response.status_code < 300:
-            error_info = self._classify_http_status_error(response)
+            error_info = self._classify_http_status_error(response, payload=payload)
             raise self._provider_error(prompt_name, error_info)
 
-        raw_text = _extract_response_text(response.text)
+        raw_text = _extract_httpx_response_text(response, payload=payload)
+        self.last_response_metadata = _provider_response_details(
+            payload=payload,
+            http_status=response.status_code,
+            content_type=response.headers.get("content-type"),
+            raw_response=raw_text,
+        )
         if not raw_text.strip():
-            error_info = bad_response_error_info(
-                "OpenAI response did not contain text output"
+            error_info = _bad_response_info(
+                message="OpenAI response did not contain text output",
+                payload=payload,
+                http_status=response.status_code,
+                content_type=response.headers.get("content-type"),
+                raw_response=response.text,
             )
             raise OpenAIProviderError(
                 "OpenAI response did not contain text output for "
@@ -168,7 +190,12 @@ class OpenAIProvider:
                 timeout=self.timeout_seconds,
             )
 
-    def _classify_http_status_error(self, response: httpx.Response) -> ProviderErrorInfo:
+    def _classify_http_status_error(
+        self,
+        response: httpx.Response,
+        *,
+        payload: Mapping[str, object],
+    ) -> ProviderErrorInfo:
         provider_message, provider_code = _extract_http_error(response)
         provider_message = _redact_provider_error(
             provider_message,
@@ -185,9 +212,22 @@ class OpenAIProvider:
             message=provider_message,
             status_code=response.status_code,
             provider_code=provider_code,
+        ).with_details(
+            _provider_response_details(
+                payload=payload,
+                http_status=response.status_code,
+                content_type=response.headers.get("content-type"),
+                raw_response=response.text,
+            )
         )
 
-    def _raise_provider_exception(self, prompt_name: str, exc: BaseException) -> None:
+    def _raise_provider_exception(
+        self,
+        prompt_name: str,
+        exc: BaseException,
+        *,
+        payload: Mapping[str, object],
+    ) -> None:
         provider_message = _redact_provider_error(
             extract_provider_message(exc),
             api_key=self._api_key,
@@ -205,7 +245,7 @@ class OpenAIProvider:
             status_code=extract_status_code(exc),
             provider_code=provider_code,
             exception=exc,
-        )
+        ).with_details(_request_payload_metadata(payload))
         raise self._provider_error(prompt_name, error_info) from None
 
     def _provider_error(
@@ -257,8 +297,9 @@ def _chat_completion_payload(
     prompt: str,
     temperature: float,
     max_tokens: int,
+    response_format: Mapping[str, object] | None = _DEFAULT_RESPONSE_FORMAT,
 ) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "model": model,
         "messages": [
             {
@@ -272,8 +313,10 @@ def _chat_completion_payload(
         ],
         "temperature": temperature,
         "max_tokens": max_tokens,
-        "response_format": {"type": "json_object"},
     }
+    if response_format is not None:
+        payload["response_format"] = dict(response_format)
+    return payload
 
 
 def _extract_response_text(response: Any) -> str:
@@ -296,8 +339,27 @@ def _extract_response_text(response: Any) -> str:
     raise OpenAIProviderError(message, error_info=bad_response_error_info(message))
 
 
+def _extract_httpx_response_text(
+    response: httpx.Response,
+    *,
+    payload: Mapping[str, object],
+) -> str:
+    text = _strip_bom(response.text)
+    extracted = _extract_text_response_content(text)
+    if extracted is not None:
+        return extracted
+    error_info = _bad_response_info(
+        message="OpenAI HTTP response body was not a JSON chat completion or SSE stream",
+        payload=payload,
+        http_status=response.status_code,
+        content_type=response.headers.get("content-type"),
+        raw_response=text,
+    )
+    raise OpenAIProviderError(error_info.message, error_info=error_info)
+
+
 def _extract_text_response_content(text: str) -> str | None:
-    stripped = text.strip()
+    stripped = _strip_bom(text).strip()
     if not stripped:
         return ""
 
@@ -324,7 +386,11 @@ def _extract_chat_completion_content(value: Any) -> str | None:
 
 def _extract_choice_message_content(choice: Any) -> Any:
     message = _get(choice, "message")
-    return _get(message, "content")
+    content = _get(message, "content")
+    if content is not None:
+        return content
+    delta = _get(choice, "delta")
+    return _get(delta, "content")
 
 
 def _looks_like_sse(text: str) -> bool:
@@ -346,14 +412,15 @@ def _extract_sse_response_content(text: str) -> str | None:
         except JSONDecodeError:
             continue
 
+        delta_content = _extract_sse_delta_content(event)
+        if delta_content:
+            delta_parts.append(delta_content)
+            continue
+
         message_content = _extract_chat_completion_content(event)
         if message_content is not None:
             last_message_content = message_content
             continue
-
-        delta_content = _extract_sse_delta_content(event)
-        if delta_content:
-            delta_parts.append(delta_content)
 
     if last_message_content is not None:
         return last_message_content
@@ -414,6 +481,65 @@ def _extract_http_error(response: httpx.Response) -> tuple[str, str | None]:
     if not isinstance(code, str) or not code.strip():
         code = None
     return message.strip(), code.strip() if isinstance(code, str) else None
+
+
+def _bad_response_info(
+    *,
+    message: str,
+    payload: Mapping[str, object],
+    http_status: int | None = None,
+    content_type: str | None = None,
+    raw_response: Any | None = None,
+    json_parse_error: str | None = None,
+) -> ProviderErrorInfo:
+    return ProviderErrorInfo(
+        error_type="provider_bad_response",
+        message=message,
+        status_code=http_status,
+        retryable=False,
+        details=_provider_response_details(
+            payload=payload,
+            http_status=http_status,
+            content_type=content_type,
+            raw_response=raw_response,
+            json_parse_error=json_parse_error,
+        ),
+    )
+
+
+def _provider_response_details(
+    *,
+    payload: Mapping[str, object],
+    http_status: int | None = None,
+    content_type: str | None = None,
+    raw_response: Any | None = None,
+    json_parse_error: str | None = None,
+) -> dict[str, object]:
+    details = _request_payload_metadata(payload)
+    if http_status is not None:
+        details["http_status"] = http_status
+    if content_type:
+        details["content_type"] = str(content_type)
+    if raw_response is not None:
+        details["raw_response_prefix"] = sanitized_response_prefix(raw_response)
+    if json_parse_error:
+        details["json_parse_error"] = json_parse_error
+    return details
+
+
+def _request_payload_metadata(payload: Mapping[str, object]) -> dict[str, object]:
+    response_format = payload.get("response_format")
+    return {
+        "request_model": payload.get("model"),
+        "request_max_tokens": payload.get("max_tokens"),
+        "request_temperature": payload.get("temperature"),
+        "request_response_format_enabled": response_format is not None,
+        "request_response_format": response_format if response_format is not None else None,
+    }
+
+
+def _strip_bom(text: str) -> str:
+    return text.lstrip("\ufeff")
 
 
 def _get(value: Any, name: str) -> Any:

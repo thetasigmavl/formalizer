@@ -918,7 +918,6 @@ class FormalizeApiTests(unittest.TestCase):
         serialized_llm_calls = str(payload["llm_calls"])
         serialized_timings = str(payload["timings"])
         for forbidden in (
-            "raw_response",
             "parsed_response",
             "Return JSON",
             "sk-test-secret",
@@ -933,6 +932,11 @@ class FormalizeApiTests(unittest.TestCase):
             self.assertIn("prompt_name", call)
             self.assertIn("attempt_count", call)
             self.assertIn("retry_count", call)
+            self.assertIn("request_model", call)
+            self.assertIn("request_prompt_name", call)
+            self.assertIn("request_prompt_version", call)
+            self.assertIn("request_response_format_enabled", call)
+            self.assertIn("raw_response_prefix", call)
             self.assertNotIn("raw_response", call)
             self.assertNotIn("parsed_response", call)
         stage_by_name = {

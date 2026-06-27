@@ -10,6 +10,7 @@ from app.llm.client import LLMClient, MalformedLLMResponseError
 from app.llm.errors import (
     PROVIDER_AUTH_ERROR,
     PROVIDER_BAD_RESPONSE,
+    PROVIDER_CONFIG_ERROR,
     PROVIDER_NETWORK_ERROR,
     PROVIDER_QUOTA_EXCEEDED,
     PROVIDER_RATE_LIMITED,
@@ -417,6 +418,10 @@ class OpenAIProviderTests(unittest.TestCase):
         self.assertEqual(payload["response_format"], {"type": "json_object"})
         self.assertIn("JSON", payload["messages"][0]["content"])
         self.assertEqual(payload["messages"][1]["content"], "Return canonical English.")
+        self.assertEqual(provider.last_response_metadata["http_status"], 200)
+        self.assertIn("application/json", str(provider.last_response_metadata["content_type"]))
+        self.assertTrue(provider.last_response_metadata["request_response_format_enabled"])
+        self.assertIn("raw_response_prefix", provider.last_response_metadata)
 
     def test_openai_provider_direct_httpx_accepts_event_stream_header_plain_json(
         self,
@@ -448,6 +453,8 @@ class OpenAIProviderTests(unittest.TestCase):
             )
 
         self.assertEqual(output, content)
+        self.assertEqual(provider.last_response_metadata["http_status"], 200)
+        self.assertIn("text/event-stream", str(provider.last_response_metadata["content_type"]))
 
     def test_openai_provider_direct_httpx_extracts_sse_data_content(self) -> None:
         content = (
@@ -484,6 +491,127 @@ class OpenAIProviderTests(unittest.TestCase):
             )
 
         self.assertEqual(output, content)
+        self.assertEqual(provider.last_response_metadata["http_status"], 200)
+        self.assertIn("text/event-stream", str(provider.last_response_metadata["content_type"]))
+
+    def test_openai_provider_direct_httpx_extracts_sse_delta_content(self) -> None:
+        content = (
+            '{"language":"en","canonical_english":"For every natural number n, n = n.",'
+            '"ambiguities":[],"confidence":0.99}'
+        )
+        body = (
+            "data: "
+            + json.dumps({"choices": [{"delta": {"content": content[:40]}}]})
+            + "\n\n"
+            + "data: "
+            + json.dumps({"choices": [{"delta": {"content": content[40:]}}]})
+            + "\n\n"
+            + "data: [DONE]\n\n"
+        )
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=body.encode("utf-8"),
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+            provider = OpenAIProvider(
+                api_key="test-key",
+                model_name="test-model",
+                base_url="https://gateway.example/v1",
+                http_client=http_client,
+            )
+
+            output = provider.complete(
+                prompt_name="canonicalizer",
+                prompt="Return JSON.",
+                temperature=0.0,
+                max_tokens=10,
+            )
+
+        self.assertEqual(output, content)
+
+    def test_openai_provider_direct_httpx_non_json_body_includes_safe_prefix(self) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                content=b"<html>gateway error api_key=test-key</html>",
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+            provider = OpenAIProvider(
+                api_key="test-key",
+                model_name="test-model",
+                base_url="https://gateway.example/v1",
+                http_client=http_client,
+            )
+
+            with self.assertRaises(OpenAIProviderError) as context:
+                provider.complete(
+                    prompt_name="canonicalizer",
+                    prompt="Return JSON.",
+                    temperature=0.0,
+                    max_tokens=10,
+                )
+
+        info = context.exception.error_info
+        self.assertEqual(info.error_type, PROVIDER_BAD_RESPONSE)
+        self.assertEqual(info.status_code, 200)
+        self.assertEqual(info.details["http_status"], 200)
+        self.assertIn("text/html", str(info.details["content_type"]))
+        self.assertIn("<html>gateway error", str(info.details["raw_response_prefix"]))
+        self.assertIn("[redacted]", str(info.details["raw_response_prefix"]))
+        self.assertNotIn("test-key", str(info.to_dict()))
+
+    def test_openai_provider_direct_httpx_json_mode_fallback_records_diagnostics(self) -> None:
+        requests: list[httpx.Request] = []
+        content = (
+            '{"language":"en","canonical_english":"For every natural number n, n = n.",'
+            '"ambiguities":[],"confidence":0.99}'
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            if len(requests) == 1:
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/html"},
+                    content=b"<html>upstream proxy api_key=test-key</html>",
+                )
+            return _chat_completion_response(content)
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+            provider = OpenAIProvider(
+                api_key="test-key",
+                model_name="test-model",
+                base_url="https://gateway.example/v1",
+                http_client=http_client,
+            )
+            client = LLMClient(
+                provider,
+                bad_response_retries=1,
+                provider_retries=0,
+                retry_backoff_seconds=0.0,
+            )
+
+            result = client.canonicalize(CanonicalizerRequest(problem="n = n."))
+
+        self.assertEqual(result.data.language, "en")
+        self.assertEqual(len(requests), 2)
+        first_payload = json.loads(requests[0].content.decode("utf-8"))
+        second_payload = json.loads(requests[1].content.decode("utf-8"))
+        self.assertEqual(first_payload["response_format"], {"type": "json_object"})
+        self.assertNotIn("response_format", second_payload)
+        retry = result.record.retry_events[0]
+        self.assertEqual(retry["error_type"], PROVIDER_BAD_RESPONSE)
+        self.assertEqual(retry["retry_mode"], "no_json_mode")
+        self.assertEqual(retry["http_status"], 200)
+        self.assertIn("text/html", str(retry["content_type"]))
+        self.assertIn("[redacted]", str(retry["raw_response_prefix"]))
+        self.assertNotIn("test-key", str(retry))
 
     def test_openai_provider_direct_httpx_classifies_502_status_errors(self) -> None:
         def handler(_request: httpx.Request) -> httpx.Response:
@@ -520,6 +648,52 @@ class OpenAIProviderTests(unittest.TestCase):
         self.assertTrue(info.retryable)
         self.assertIn("[redacted]", str(context.exception))
         self.assertNotIn("test-key", str(context.exception))
+
+    def test_openai_provider_direct_httpx_classifies_subscription_and_model_config_errors(self) -> None:
+        responses = [
+            httpx.Response(
+                403,
+                json={
+                    "error": {
+                        "message": "SUBSCRIPTION_NOT_FOUND: No active subscription found",
+                        "code": "SUBSCRIPTION_NOT_FOUND",
+                    }
+                },
+            ),
+            httpx.Response(
+                404,
+                json={
+                    "error": {
+                        "message": "model_not_found",
+                        "code": "model_not_found",
+                    }
+                },
+            ),
+        ]
+
+        for response in responses:
+            with self.subTest(status=response.status_code):
+                def handler(_request: httpx.Request, response: httpx.Response = response) -> httpx.Response:
+                    return response
+
+                with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+                    provider = OpenAIProvider(
+                        api_key="test-key",
+                        model_name="test-model",
+                        base_url="https://gateway.example/v1",
+                        http_client=http_client,
+                    )
+
+                    with self.assertRaises(OpenAIProviderError) as context:
+                        provider.complete(
+                            prompt_name="canonicalizer",
+                            prompt="Return JSON.",
+                            temperature=0.0,
+                            max_tokens=10,
+                        )
+
+                self.assertEqual(context.exception.error_info.error_type, PROVIDER_CONFIG_ERROR)
+                self.assertEqual(context.exception.error_info.status_code, response.status_code)
 
     def test_openai_provider_direct_httpx_classifies_timeout_and_network_errors(
         self,
