@@ -140,10 +140,10 @@ def candidate_selection_key(candidate: Any) -> tuple[float, float, float, float,
         1.0 if normalized["passed_lean"] else 0.0,
         1.0 if normalized["hard_gates_passed"] else 0.0,
         1.0 if not normalized["blocking_semantic_drift"] else 0.0,
+        float(normalized["critic_rank"]),
         float(_verdict_rank(normalized["validation_verdict"])),
         float(normalized["validation_score"] or 0.0),
         float(normalized["confidence"]),
-        float(normalized["critic_rank"]),
     )
 
 

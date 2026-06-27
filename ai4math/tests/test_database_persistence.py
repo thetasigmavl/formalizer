@@ -808,6 +808,7 @@ class DatabasePersistenceTests(unittest.TestCase):
             self.assertEqual(fetched_task["validation_verdict"], fetched_candidate["validation_verdict"])
             self.assertEqual(fetched_task["validation_score"], fetched_candidate["validation_score"])
             self.assertEqual(fetched_task["best_candidate_id"], candidate_id)
+            self.assertEqual(task.to_dict()["best_candidate_id"], candidate_id)
             self.assertNotIn("No generated Lean candidate passed semantic validation", str(fetched_task.get("errors") or []))
 
             with session_factory() as session:

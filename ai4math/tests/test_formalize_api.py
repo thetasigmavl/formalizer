@@ -354,6 +354,7 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(created.status_code, 200)
         assert repository_record is not None
         self.assertEqual(final_payload["task_id"], get_payload["task_id"])
+        self.assertEqual(get_payload["best_candidate_id"], candidate_id)
         self.assertEqual(get_payload["best_candidate"]["candidate_id"], candidate_id)
         self.assertEqual(repository_record["best_candidate_id"], candidate_id)
         self.assertEqual(detail["candidate_id"], candidate_id)

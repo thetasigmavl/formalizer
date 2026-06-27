@@ -454,7 +454,7 @@ class FormalizationTask:
         self.updated_at = time.time()
 
     def to_dict(self) -> JsonDict:
-        return {
+        data = {
             "task_id": self.task_id,
             "status": self.status.value,
             "original_problem": self.original_problem,
@@ -476,6 +476,10 @@ class FormalizationTask:
             "errors": self.errors,
             "timings": self.timings,
         }
+        data["best_candidate_id"] = (
+            self.best_candidate.candidate_id if self.best_candidate is not None else None
+        )
+        return data
 
     def to_repository_record(self) -> JsonDict:
         return {
