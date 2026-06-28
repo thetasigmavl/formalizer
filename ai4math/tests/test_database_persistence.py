@@ -936,6 +936,122 @@ class DatabasePersistenceTests(unittest.TestCase):
                 str(fetched_task.get("errors") or []),
             )
 
+    def test_repository_summary_normalizes_alias_fields_and_clears_stale_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repository, _session_factory = self.make_repository(tmp_dir)
+            pipeline = self.make_pipeline(repository)
+            task = pipeline.run(
+                FormalizationInput(
+                    problem="The sum of the first n odd numbers is n squared.",
+                    language_hint="en",
+                    domain_hint="number_theory",
+                    max_candidates=1,
+                )
+            )
+            assert task.best_candidate is not None
+            candidate_id = task.best_candidate.candidate_id
+
+            repository.save_validation_run(
+                candidate_id,
+                {
+                    "validation_run_id": "production-alias-reviewable-run",
+                    "candidate_id": candidate_id,
+                    "score": 0.54,
+                    "normalized_score": 0.54,
+                    "verdict": "REJECTED",
+                    "report": {
+                        "lean_check_result": _lean_result_dict(
+                            passed=True,
+                            status=LeanCheckStatus.PASS_WITH_SORRY,
+                            lean_code=NAT_EQ_SELF_LEAN,
+                        ),
+                        "hard_gates": {
+                            "passed": True,
+                            "lean_typecheck_passed": True,
+                        },
+                        "hidden_assumption_check": {"passed": True},
+                        "roundtrip": {
+                            "status": "UNCERTAIN",
+                            "confidence": 0.62,
+                        },
+                        "critic": {
+                            "label": "PASS",
+                            "score": 0.94,
+                            "confidence": 0.93,
+                            "issues": [],
+                        },
+                        "policy_calibration": {
+                            "hard_reject": False,
+                            "blocking_semantic_drift": False,
+                        },
+                        "issue_taxonomy": [
+                            {
+                                "category": "import_strategy",
+                                "severity": "warning",
+                                "message": "Equivalent import strategy.",
+                            }
+                        ],
+                        "scoring": {
+                            "score": 0.54,
+                            "normalized_score": 0.54,
+                            "verdict": "REJECTED",
+                        },
+                    },
+                    "confidence": 0.97,
+                },
+            )
+            repository.update_task(
+                task.task_id,
+                {
+                    "status": TaskStatus.REJECTED.value,
+                    "best_candidate_id": "stale-nonexistent-candidate",
+                    "validation_score": 0.54,
+                    "validation_verdict": "REJECTED",
+                    "errors": [
+                        {
+                            "stage": "validation",
+                            "message": "No generated Lean candidate passed semantic validation",
+                            "details": {
+                                "best_attempt_candidate_id": candidate_id,
+                                "best_attempt_validation_score": 0.54,
+                                "best_attempt_validation_verdict": "REJECTED",
+                            },
+                            "retryable": False,
+                        }
+                    ],
+                },
+            )
+
+            fetched_task = repository.get_task(task.task_id)
+            fetched_candidate = repository.get_candidate(candidate_id)
+            assert fetched_task is not None
+            assert fetched_candidate is not None
+
+            self.assertEqual(fetched_task["status"], TaskStatus.HUMAN_REVIEW.value)
+            self.assertEqual(fetched_task["best_candidate_id"], candidate_id)
+            self.assertEqual(fetched_task["validation_verdict"], "HUMAN_REVIEW")
+            self.assertGreaterEqual(fetched_task["validation_score"], 0.75)
+            self.assertEqual(
+                fetched_task["validation_verdict"],
+                fetched_candidate["validation_verdict"],
+            )
+            self.assertEqual(
+                fetched_task["validation_score"],
+                fetched_candidate["validation_score"],
+            )
+            self.assertEqual(
+                fetched_task["lean_check_result"]["classification"],
+                LeanCheckStatus.PASS_WITH_SORRY.value,
+            )
+            self.assertEqual(
+                fetched_task["validation_report"]["scoring"]["verdict"],
+                "HUMAN_REVIEW",
+            )
+            self.assertNotIn(
+                "No generated Lean candidate passed semantic validation",
+                str(fetched_task.get("errors") or []),
+            )
+
     def test_sqlite_task_round_trips_timing_trace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             repository, _session_factory = self.make_repository(tmp_dir)

@@ -1395,8 +1395,20 @@ def _candidate_model_to_record(candidate: LeanCandidateModel) -> JsonDict:
         else None
     )
     validation_report = latest_run.get("report") if latest_run is not None else None
-    validation_score = latest_run.get("normalized_score") if latest_run is not None else None
-    validation_verdict = latest_run.get("verdict") if latest_run is not None else None
+    validation_score = (
+        latest_run.get("validation_score")
+        if latest_run is not None
+        else None
+    )
+    if latest_run is not None and validation_score is None:
+        validation_score = latest_run.get("normalized_score")
+    validation_verdict = (
+        latest_run.get("validation_verdict")
+        if latest_run is not None
+        else None
+    )
+    if latest_run is not None and validation_verdict is None:
+        validation_verdict = latest_run.get("verdict")
     return {
         "candidate_id": candidate.id,
         "theorem_name": candidate.theorem_name,

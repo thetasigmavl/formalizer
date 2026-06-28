@@ -243,10 +243,26 @@ class CandidateResult:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "CandidateResult":
-        validation_runs = [dict(item) for item in data.get("validation_runs") or []]
+        validation_runs = [
+            _normalize_validation_run_consistency(item)
+            for item in data.get("validation_runs") or []
+            if isinstance(item, Mapping)
+        ]
         latest_validation_report = _latest_validation_report(validation_runs)
-        latest_validation_score = _latest_validation_value(validation_runs, "normalized_score")
-        latest_validation_verdict = _latest_validation_value(validation_runs, "verdict")
+        latest_validation_score = (
+            _latest_validation_value(validation_runs, "validation_score")
+            if validation_runs
+            else None
+        )
+        if latest_validation_score is None:
+            latest_validation_score = _latest_validation_value(validation_runs, "normalized_score")
+        latest_validation_verdict = (
+            _latest_validation_value(validation_runs, "validation_verdict")
+            if validation_runs
+            else None
+        )
+        if latest_validation_verdict is None:
+            latest_validation_verdict = _latest_validation_value(validation_runs, "verdict")
         return cls(
             candidate_id=str(data["candidate_id"]),
             theorem_name=str(data["theorem_name"]),
@@ -2096,6 +2112,19 @@ def _sync_task_from_candidate(
     task: FormalizationTask,
     candidate: CandidateResult,
 ) -> None:
+    if candidate.validation_runs:
+        latest = _normalize_validation_run_consistency(candidate.validation_runs[-1])
+        candidate.validation_runs[-1] = latest
+        candidate.validation_report = dict(latest.get("report") or {})
+        candidate.validation_score = _optional_float(latest.get("validation_score"))
+        if candidate.validation_score is None:
+            candidate.validation_score = _optional_float(latest.get("normalized_score"))
+        candidate.validation_verdict = (
+            latest.get("validation_verdict") or latest.get("verdict")
+        )
+        lean_from_report = latest.get("report", {}).get("lean_check_result")
+        if isinstance(lean_from_report, Mapping):
+            candidate.lean_check_result = dict(lean_from_report)
     task.lean_check_result = candidate.lean_check_result
     task.validation_report = candidate.validation_report
     task.validation_score = candidate.validation_score

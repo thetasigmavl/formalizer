@@ -547,11 +547,17 @@ def _verdict_rank(verdict: str | None) -> int:
 
 def _validation_verdict(candidate: Any) -> str | None:
     verdict = _candidate_value(candidate, "validation_verdict")
+    if verdict is None:
+        verdict = _candidate_value(candidate, "verdict")
     return str(verdict) if verdict is not None else None
 
 
 def _validation_score(candidate: Any) -> float | None:
     value = _candidate_value(candidate, "validation_score")
+    if value is None:
+        value = _candidate_value(candidate, "normalized_score")
+    if value is None:
+        value = _candidate_value(candidate, "score")
     if value is None:
         return None
     try:
@@ -569,7 +575,10 @@ def _confidence(candidate: Any) -> float:
 
 def _passed_lean(candidate: Any) -> bool:
     lean = _candidate_lean_check_result(candidate)
-    return bool(lean.get("passed"))
+    if lean.get("passed") is not None:
+        return bool(lean.get("passed"))
+    status = str(lean.get("classification") or lean.get("status") or "").upper()
+    return status in {"PASS", "PASS_WITH_SORRY"}
 
 
 def _candidate_hard_gates_passed(candidate: Any) -> bool:
@@ -611,11 +620,16 @@ def _candidate_critic_rank(candidate: Any) -> int:
 
 def _candidate_validation_report(candidate: Any) -> Mapping[str, Any]:
     value = _candidate_value(candidate, "validation_report")
+    if not isinstance(value, Mapping):
+        value = _candidate_value(candidate, "report")
     return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _candidate_lean_check_result(candidate: Any) -> Mapping[str, Any]:
     value = _candidate_value(candidate, "lean_check_result")
+    if not isinstance(value, Mapping):
+        report = _candidate_validation_report(candidate)
+        value = report.get("lean_check_result")
     return dict(value) if isinstance(value, Mapping) else {}
 
 
@@ -629,7 +643,12 @@ def _report_roundtrip_verdict(report: Mapping[str, Any]) -> str | None:
     roundtrip = report.get("roundtrip")
     if not isinstance(roundtrip, Mapping):
         return None
-    verdict = roundtrip.get("verdict")
+    verdict = (
+        roundtrip.get("effective_verdict")
+        or roundtrip.get("verdict")
+        or roundtrip.get("label")
+        or roundtrip.get("status")
+    )
     return str(verdict) if verdict is not None else None
 
 
@@ -644,7 +663,7 @@ def _report_critic_verdict(report: Mapping[str, Any]) -> str | None:
     critic = report.get("critic")
     if not isinstance(critic, Mapping):
         return None
-    verdict = critic.get("effective_verdict") or critic.get("verdict")
+    verdict = critic.get("effective_verdict") or critic.get("verdict") or critic.get("label") or critic.get("status")
     return str(verdict) if verdict is not None else None
 
 
@@ -731,6 +750,14 @@ def _validation_record_hard_gates_passed(
     lean_check = report.get("lean_check_result")
     if isinstance(lean_check, Mapping) and lean_check.get("passed") is False:
         return False
+    if (
+        record.get("lean_typecheck_passed") is None
+        and isinstance(lean_check, Mapping)
+        and lean_check.get("passed") is None
+    ):
+        status = str(lean_check.get("classification") or lean_check.get("status") or "").upper()
+        if status and status not in {"PASS", "PASS_WITH_SORRY"}:
+            return False
     return True
 
 
@@ -846,6 +873,14 @@ def _normalize_validation_policy(
         if record.get("lean_typecheck_passed") is not None
         else hard_gates_passed
     )
+    lean_check = report.get("lean_check_result")
+    if record.get("lean_typecheck_passed") is None and isinstance(lean_check, Mapping):
+        if lean_check.get("passed") is not None:
+            passed_lean = bool(lean_check.get("passed"))
+        else:
+            status = str(lean_check.get("classification") or lean_check.get("status") or "").upper()
+            if status:
+                passed_lean = status in {"PASS", "PASS_WITH_SORRY"}
     critic_rank = _report_critic_rank(report)
     reviewable = (
         passed_lean
@@ -898,7 +933,13 @@ def _normalize_validation_policy(
 def _report_critic_rank(report: Mapping[str, Any]) -> int:
     critic = report.get("critic")
     if isinstance(critic, Mapping):
-        verdict = str(critic.get("effective_verdict") or critic.get("verdict") or "").upper()
+        verdict = str(
+            critic.get("effective_verdict")
+            or critic.get("verdict")
+            or critic.get("label")
+            or critic.get("status")
+            or ""
+        ).upper()
         if verdict == "PASS":
             return 2
         if verdict == "UNCERTAIN":

@@ -542,6 +542,60 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
         self.assertNotIn("finite_sum", concepts["missing_concepts"])
         self.assertEqual(result.verdict, result.report["scoring"]["verdict"])
 
+    def test_normalization_accepts_production_field_aliases_and_raw_low_score(self) -> None:
+        normalized = normalize_validation_record(
+            {
+                "candidate_id": "finite-sum-production-aliases",
+                "score": 0.54,
+                "normalized_score": 0.54,
+                "verdict": "REJECTED",
+                "report": {
+                    "lean_check_result": {
+                        "status": LeanCheckStatus.PASS_WITH_SORRY.value,
+                        "classification": LeanCheckStatus.PASS_WITH_SORRY.value,
+                    },
+                    "hard_gates": {"passed": True, "lean_typecheck_passed": True},
+                    "hidden_assumption_check": {"passed": True},
+                    "roundtrip": {
+                        "status": "UNCERTAIN",
+                        "confidence": 0.61,
+                        "differences": ["Equivalent wording requires review."],
+                    },
+                    "critic": {
+                        "label": "PASS",
+                        "score": 0.94,
+                        "confidence": 0.93,
+                        "issues": [],
+                    },
+                    "policy_calibration": {
+                        "hard_reject": False,
+                        "blocking_semantic_drift": False,
+                    },
+                    "issue_taxonomy": [
+                        {
+                            "category": "style_issue",
+                            "severity": "warning",
+                            "message": "Import style warning.",
+                        }
+                    ],
+                    "scoring": {
+                        "score": 0.54,
+                        "normalized_score": 0.54,
+                        "verdict": "REJECTED",
+                    },
+                },
+                "confidence": 0.97,
+            }
+        )
+
+        self.assertEqual(normalized["validation_verdict"], "HUMAN_REVIEW")
+        self.assertGreaterEqual(normalized["validation_score"], 0.75)
+        self.assertTrue(normalized["reviewable"])
+        self.assertTrue(normalized["passed_lean"])
+        self.assertEqual(normalized["raw_normalized_score"], 0.54)
+        self.assertEqual(normalized["report"]["scoring"]["verdict"], "HUMAN_REVIEW")
+        self.assertGreaterEqual(normalized["report"]["scoring"]["normalized_score"], 0.75)
+
     def test_fermat_like_nat_pass_with_sorry_is_high_confidence_not_rejected(self) -> None:
         provider = MockLLMProvider(
             responses={
