@@ -30,6 +30,7 @@ from app.probability_examples import (
     POLYA_RANDOM_WALK_PROBLEM,
     fake_true_polya_candidate,
     polya_candidate,
+    polya_base_normalizer_response,
     polya_normalizer_response,
 )
 from tests.test_formalize_api import wait_for_terminal_task
@@ -1127,7 +1128,8 @@ def _polya_responses() -> dict[str, object]:
             "ambiguities": ["Local Mathlib random-walk APIs are not canonical."],
             "confidence": 0.86,
         },
-        "normalizer": polya_normalizer_response(),
+        "normalizer": polya_base_normalizer_response(),
+        "normalizer_probability": polya_normalizer_response(),
         "formalizer": {"candidates": [polya_candidate()]},
         "backtranslator": {
             "natural_language": (

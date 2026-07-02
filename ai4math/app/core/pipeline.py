@@ -44,6 +44,7 @@ from app.llm.schemas import (
     LLMCallRecord,
     LeanCandidateDraft,
     NormalizerRequest,
+    ProbabilityNormalizerRequest,
     RepairRequest,
     to_jsonable,
 )
@@ -969,6 +970,69 @@ class FormalizationPipeline:
                 stage.metadata.update(_llm_stage_metadata(normalized.record, cache_hit))
             task.normalized_intent = normalized.data.to_dict()
             task.llm_calls.append(_record_to_dict(normalized.record))
+            if _requires_probability_normalizer_enrichment(
+                task.canonical_english or "",
+                request.domain_hint,
+                task.normalized_intent,
+            ):
+                current_llm_stage = "normalize_enrichment"
+                with timing.stage(
+                    "normalize_enrichment",
+                    metadata={
+                        "enrichment_required": True,
+                        "enrichment_domain": "probability",
+                    },
+                ) as enrichment_stage:
+                    enrichment_request = ProbabilityNormalizerRequest(
+                        canonical_english=task.canonical_english or "",
+                        domain_hint=request.domain_hint,
+                        base_normalized_intent=task.normalized_intent,
+                    )
+                    try:
+                        enriched, enrichment_cache_hit = self._cached_llm_call(
+                            run_cache,
+                            "normalizer_probability",
+                            lambda: self.llm_client.normalize_probability(
+                                enrichment_request
+                            ),
+                            enrichment_request,
+                        )
+                    except (LLMProviderCallError, LLMResponseError) as exc:
+                        warning = _normalizer_probability_enrichment_warning(exc)
+                        task.llm_calls.append(_failed_llm_call_record(warning))
+                        task.normalized_intent = (
+                            _normalized_intent_with_enrichment_warning(
+                                task.normalized_intent,
+                                warning,
+                            )
+                        )
+                        task.add_error(
+                            stage="normalizer_probability_enrichment",
+                            message=(
+                                "Probability normalizer enrichment failed; "
+                                "continuing with base normalized intent and "
+                                "requiring conservative review."
+                            ),
+                            details=warning,
+                            retryable=bool(warning.get("retryable", False)),
+                            error_type=str(
+                                warning.get("error_type") or "enrichment_failed"
+                            ),
+                        )
+                        enrichment_stage.metadata.update(
+                            _normalizer_enrichment_failure_metadata(warning)
+                        )
+                    else:
+                        task.normalized_intent = enriched.data.to_dict()
+                        task.llm_calls.append(_record_to_dict(enriched.record))
+                        enrichment_stage.metadata.update(
+                            _llm_stage_metadata(
+                                enriched.record,
+                                enrichment_cache_hit,
+                            )
+                        )
+                        enrichment_stage.metadata["enrichment_succeeded"] = True
+            current_llm_stage = "normalize"
             task.set_status(TaskStatus.NORMALIZED)
             self.store.save_normalized_intent(task.task_id, task.normalized_intent)
             task.timings = timing.snapshot()
@@ -986,7 +1050,7 @@ class FormalizationPipeline:
                 formalizer_request = FormalizerRequest(
                     original_problem=request.problem,
                     canonical_english=task.canonical_english,
-                    normalized_intent=normalized.data,
+                    normalized_intent=task.normalized_intent or normalized.data,
                     retrieved_candidates=_compress_retrieved_candidates(
                         task.retrieved_candidates
                     ),
@@ -1952,6 +2016,222 @@ def _semantic_ir_payload(normalized_intent: Mapping[str, Any] | None) -> Any | N
                 payload[key] = value
                 break
     return payload
+
+
+PROBABILITY_NORMALIZER_DOMAIN_TOKENS = frozenset(
+    {
+        "measure_theory",
+        "probability",
+        "random_walk",
+        "stochastic_process",
+    }
+)
+PROBABILITY_NORMALIZER_KEYWORDS = (
+    "probability",
+    "random walk",
+    "stochastic",
+    "markov",
+    "pólya",
+    "polya",
+    "recurrence",
+    "transience",
+    "almost surely",
+    "with probability one",
+)
+PROBABILITY_ENRICHMENT_WARNING_CODE = "normalizer_probability_enrichment_failed"
+
+
+def _requires_probability_normalizer_enrichment(
+    canonical_english: str,
+    domain_hint: str | None,
+    base_normalized_intent: Mapping[str, Any] | None,
+) -> bool:
+    domain_tokens = _probability_domain_tokens(domain_hint)
+    if isinstance(base_normalized_intent, Mapping):
+        domain_tokens.update(_probability_domain_tokens(base_normalized_intent.get("domain")))
+        semantic_ir = base_normalized_intent.get("semantic_ir")
+        if isinstance(semantic_ir, Mapping):
+            domain_tags = semantic_ir.get("domain_tags")
+            if isinstance(domain_tags, Sequence) and not isinstance(
+                domain_tags,
+                (str, bytes, bytearray),
+            ):
+                for tag in domain_tags:
+                    domain_tokens.update(_probability_domain_tokens(tag))
+    if domain_tokens & PROBABILITY_NORMALIZER_DOMAIN_TOKENS:
+        return True
+
+    text = str(canonical_english or "").casefold()
+    return any(keyword.casefold() in text for keyword in PROBABILITY_NORMALIZER_KEYWORDS)
+
+
+def _probability_domain_tokens(value: Any) -> set[str]:
+    if value is None:
+        return set()
+    parts = re.split(r"[^A-Za-z0-9]+", str(value).casefold())
+    tokens = {part for part in parts if part}
+    joined = "_".join(parts)
+    if joined:
+        tokens.add(joined)
+    if {"random", "walk"} <= tokens:
+        tokens.add("random_walk")
+    if {"stochastic", "process"} <= tokens:
+        tokens.add("stochastic_process")
+    if {"measure", "theory"} <= tokens:
+        tokens.add("measure_theory")
+    return tokens
+
+
+def _normalizer_probability_enrichment_warning(exc: Exception) -> JsonDict:
+    error_info = getattr(exc, "error_info", None)
+    provider_error_info = error_info if isinstance(error_info, ProviderErrorInfo) else None
+    details = _provider_error_details(exc, provider_error_info)
+    return {
+        "warning_code": PROBABILITY_ENRICHMENT_WARNING_CODE,
+        "error_type": (
+            provider_error_info.error_type
+            if provider_error_info is not None
+            else "enrichment_failed"
+        ),
+        "retryable": (
+            provider_error_info.retryable
+            if provider_error_info is not None
+            else isinstance(exc, LLMProviderCallError)
+        ),
+        "prompt_name": "normalizer_probability",
+        "details": details,
+    }
+
+
+def _normalized_intent_with_enrichment_warning(
+    normalized_intent: Mapping[str, Any] | None,
+    warning: Mapping[str, Any],
+) -> JsonDict:
+    data = copy.deepcopy(dict(normalized_intent or {}))
+    warning_text = (
+        f"{PROBABILITY_ENRICHMENT_WARNING_CODE}: "
+        "detailed probability_ir enrichment failed; base semantic_ir is incomplete "
+        "and requires conservative human review."
+    )
+    warnings = [
+        str(item)
+        for item in data.get("semantic_ir_warnings") or []
+        if isinstance(item, str)
+    ]
+    if warning_text not in warnings:
+        warnings.append(warning_text)
+    data["semantic_ir_warnings"] = warnings
+
+    ambiguities = [
+        str(item)
+        for item in data.get("ambiguities") or []
+        if isinstance(item, str)
+    ]
+    ambiguity_text = (
+        "normalizer_probability_enrichment_failed: detailed probability/random-walk "
+        "Semantic IR is unavailable; human review must treat probability_ir, "
+        "recurrence/transience, and safe semantic prelude choices as unresolved."
+    )
+    if ambiguity_text not in ambiguities:
+        ambiguities.append(ambiguity_text)
+    data["ambiguities"] = ambiguities
+
+    semantic_ir = data.get("semantic_ir")
+    if isinstance(semantic_ir, Mapping):
+        semantic_data = copy.deepcopy(dict(semantic_ir))
+        notes = [
+            dict(item)
+            for item in semantic_data.get("ambiguity_notes") or []
+            if isinstance(item, Mapping)
+        ]
+        if not any(
+            str(note.get("topic")) == PROBABILITY_ENRICHMENT_WARNING_CODE
+            for note in notes
+        ):
+            notes.append(
+                {
+                    "topic": PROBABILITY_ENRICHMENT_WARNING_CODE,
+                    "description": (
+                        "Detailed probability_ir enrichment failed; base Semantic IR "
+                        "does not contain enough probability/random-walk structure for "
+                        "high-confidence automation."
+                    ),
+                    "severity": "high",
+                    "resolution": "Require human review or rerun enrichment.",
+                }
+            )
+        semantic_data["ambiguity_notes"] = notes
+        expectations = semantic_data.get("validation_expectations")
+        if isinstance(expectations, Mapping):
+            expectation_data = copy.deepcopy(dict(expectations))
+        else:
+            expectation_data = {}
+        expectation_data["requires_human_ambiguity_resolution"] = True
+        semantic_data["validation_expectations"] = expectation_data
+        data["semantic_ir"] = semantic_data
+
+    metadata = dict(data.get("normalizer_enrichment") or {})
+    metadata.update(
+        {
+            "normalizer_probability": {
+                "status": "failed",
+                "warning_code": PROBABILITY_ENRICHMENT_WARNING_CODE,
+                "error_type": warning.get("error_type"),
+                "retryable": warning.get("retryable"),
+            }
+        }
+    )
+    data["normalizer_enrichment"] = metadata
+    return data
+
+
+def _normalizer_enrichment_failure_metadata(warning: Mapping[str, Any]) -> JsonDict:
+    details = warning.get("details")
+    error_details = dict(details) if isinstance(details, Mapping) else {}
+    retry_events = error_details.get("llm_retry_events") or []
+    return {
+        "enrichment_succeeded": False,
+        "provider_error": True,
+        "prompt_name": warning.get("prompt_name") or "normalizer_probability",
+        "error_type": warning.get("error_type"),
+        "retryable": bool(warning.get("retryable", False)),
+        "attempt_count": error_details.get("llm_attempt_count"),
+        "provider_retry_count": error_details.get("llm_provider_retry_count"),
+        "bad_response_retry_count": error_details.get("llm_bad_response_retry_count"),
+        "duration_ms": error_details.get("llm_total_duration_ms"),
+        "retry_after_seconds": _retry_after_seconds(retry_events),
+    }
+
+
+def _failed_llm_call_record(warning: Mapping[str, Any]) -> JsonDict:
+    details = warning.get("details")
+    error_details = dict(details) if isinstance(details, Mapping) else {}
+    retry_events = error_details.get("llm_retry_events") or []
+    attempt_count = error_details.get("llm_attempt_count")
+    provider_retry_count = error_details.get("llm_provider_retry_count")
+    bad_response_retry_count = error_details.get("llm_bad_response_retry_count")
+    return {
+        "provider": error_details.get("provider") or None,
+        "model": error_details.get("model") or None,
+        "prompt_name": warning.get("prompt_name") or "normalizer_probability",
+        "prompt_version": None,
+        "prompt_hash": None,
+        "temperature": None,
+        "max_tokens": None,
+        "attempt_count": attempt_count,
+        "provider_attempt_count": attempt_count,
+        "retry_count": (
+            int(provider_retry_count or 0) + int(bad_response_retry_count or 0)
+        ),
+        "provider_retry_count": provider_retry_count,
+        "bad_response_retry_count": bad_response_retry_count,
+        "retry_after_seconds": _retry_after_seconds(retry_events),
+        "retry_events": [_safe_retry_event(event) for event in retry_events],
+        "duration_ms": error_details.get("llm_total_duration_ms"),
+        "provider_duration_ms": error_details.get("llm_total_duration_ms"),
+        "cache_hit": False,
+        "error_type": warning.get("error_type"),
+    }
 
 
 def _llm_cache_key(prompt_name: str, request: Any) -> str:

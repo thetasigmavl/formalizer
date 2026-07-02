@@ -54,6 +54,22 @@ class NormalizerRequest:
 
 
 @dataclass(frozen=True)
+class ProbabilityNormalizerRequest:
+    canonical_english: str
+    base_normalized_intent: Mapping[str, Any] | "NormalizerResponse"
+    domain_hint: str | None = None
+
+    def to_dict(self) -> JsonDict:
+        return _drop_none(
+            {
+                "canonical_english": self.canonical_english,
+                "domain_hint": self.domain_hint,
+                "base_normalized_intent": to_jsonable(self.base_normalized_intent),
+            }
+        )
+
+
+@dataclass(frozen=True)
 class IntentVariable:
     name: str
     type: str

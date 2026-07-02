@@ -33,6 +33,7 @@ from app.llm.schemas import (
     LLMCallRecord,
     NormalizerRequest,
     NormalizerResponse,
+    ProbabilityNormalizerRequest,
     RepairRequest,
     RepairResponse,
     SchemaValidationError,
@@ -167,6 +168,21 @@ class LLMClient:
     ) -> LLMCallResult[NormalizerResponse]:
         return self._complete(
             "normalizer",
+            request,
+            NormalizerResponse,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+
+    def normalize_probability(
+        self,
+        request: ProbabilityNormalizerRequest,
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> LLMCallResult[NormalizerResponse]:
+        return self._complete(
+            "normalizer_probability",
             request,
             NormalizerResponse,
             temperature=temperature,

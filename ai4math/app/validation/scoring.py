@@ -174,6 +174,7 @@ def normalize_validation_record(validation: Mapping[str, Any]) -> JsonDict:
         candidate_confidence=policy["confidence"],
         blocking_semantic_drift=policy["blocking_semantic_drift"],
         soft_warning_review_floor=policy["soft_warning_review_floor"],
+        conservative_review_required=policy["conservative_review_required"],
     )
     explicit_final_verdict = _coerce_verdict(
         _report_scoring_verdict(report)
@@ -272,6 +273,7 @@ def score_validation(
     candidate_confidence: float | None = None,
     blocking_semantic_drift: bool = False,
     soft_warning_review_floor: bool = False,
+    conservative_review_required: bool = False,
 ) -> ScoringResult:
     if not hard_gates_passed or not hidden_assumption_passed:
         breakdown = ScoreBreakdown(
@@ -317,6 +319,7 @@ def score_validation(
         candidate_confidence=candidate_confidence,
         blocking_semantic_drift=blocking_semantic_drift,
         soft_warning_review_floor=soft_warning_review_floor,
+        conservative_review_required=conservative_review_required,
     )
     adjustments.extend(policy_adjustments)
     earned = normalized * IMPLEMENTED_MAX_POINTS
@@ -399,6 +402,7 @@ def _apply_validation_policy(
     candidate_confidence: float | None = None,
     blocking_semantic_drift: bool,
     soft_warning_review_floor: bool,
+    conservative_review_required: bool = False,
 ) -> tuple[float, str, list[JsonDict]]:
     adjustments: list[JsonDict] = []
     if not hard_gates_passed or not hidden_assumption_passed:
@@ -494,6 +498,21 @@ def _apply_validation_policy(
             verdict = "HUMAN_REVIEW"
     if verdict in {"REJECTED", "NEEDS_REPAIR"} and reviewable_semantic_pass:
         verdict = "HUMAN_REVIEW"
+    if conservative_review_required and verdict == "HIGH_CONFIDENCE":
+        score_cap = HIGH_CONFIDENCE_SCORE_FLOOR - 0.001
+        verdict = "HUMAN_REVIEW"
+        score = min(score, score_cap)
+        adjustments.append(
+            {
+                "kind": "conservative_review_cap",
+                "floor_or_cap": score_cap,
+                "raw_normalized_score": raw_score,
+                "reason": (
+                    "Normalizer probability enrichment failed, so the candidate "
+                    "must stay in human review rather than high confidence."
+                ),
+            }
+        )
     return score, verdict, adjustments
 
 
@@ -868,6 +887,11 @@ def _normalize_validation_policy(
             )
         )
     )
+    policy = report.get("policy_calibration")
+    conservative_review_required = bool(
+        isinstance(policy, Mapping)
+        and policy.get("conservative_review_required")
+    )
     passed_lean = bool(
         record.get("lean_typecheck_passed")
         if record.get("lean_typecheck_passed") is not None
@@ -922,6 +946,7 @@ def _normalize_validation_policy(
         "critic_score": critic_score,
         "blocking_semantic_drift": blocking_semantic_drift,
         "soft_warning_review_floor": soft_warning_review_floor,
+        "conservative_review_required": conservative_review_required,
         "passed_lean": passed_lean,
         "critic_rank": critic_rank,
         "confidence": candidate_confidence,

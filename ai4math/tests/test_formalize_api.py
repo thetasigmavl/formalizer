@@ -23,8 +23,14 @@ from app.llm.errors import (
     PROVIDER_QUOTA_EXCEEDED,
     PROVIDER_TIMEOUT,
 )
-from app.llm.mock_provider import MockLLMProvider
+from app.llm.mock_provider import MockLLMProvider, MockLLMProviderCall
 from app.main import create_app
+from app.probability_examples import (
+    POLYA_RANDOM_WALK_CANONICAL,
+    POLYA_RANDOM_WALK_PROBLEM,
+    polya_base_normalizer_response,
+    polya_normalizer_response,
+)
 
 
 PASSING_TOPOLOGY_LEAN = """\
@@ -672,6 +678,175 @@ class FormalizeApiTests(unittest.TestCase):
                 "backtranslator",
                 "critic",
             ],
+        )
+
+    def test_normalizer_probability_enrichment_dispatches_only_for_probability(self) -> None:
+        asyncio.run(
+            self._test_normalizer_probability_enrichment_dispatches_only_for_probability()
+        )
+
+    async def _test_normalizer_probability_enrichment_dispatches_only_for_probability(self) -> None:
+        number_client, number_provider = build_test_client()
+        async with number_client:
+            response = await number_client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+            number_payload = await wait_for_terminal_task(
+                number_client,
+                response.json()["task_id"],
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("semantic_ir", number_payload["normalized_intent"])
+        self.assertEqual(
+            [call.prompt_name for call in number_provider.calls],
+            [
+                "canonicalizer",
+                "normalizer",
+                "formalizer",
+                "backtranslator",
+                "critic",
+            ],
+        )
+        self.assertNotIn(
+            "normalize_enrichment",
+            [stage["name"] for stage in number_payload["timings"]["stages"]],
+        )
+
+        probability_provider = MockLLMProvider(
+            responses={
+                "canonicalizer": {
+                    "language": "en",
+                    "canonical_english": POLYA_RANDOM_WALK_CANONICAL,
+                    "ambiguities": [],
+                    "confidence": 0.9,
+                },
+                "normalizer": polya_base_normalizer_response(),
+                "normalizer_probability": polya_normalizer_response(),
+            }
+        )
+        probability_client, _provider = build_test_client(provider=probability_provider)
+        async with probability_client:
+            response = await probability_client.post(
+                "/formalize",
+                json={
+                    "problem": POLYA_RANDOM_WALK_PROBLEM,
+                    "domain_hint": "probability",
+                    "max_candidates": 1,
+                },
+            )
+            probability_payload = await wait_for_terminal_task(
+                probability_client,
+                response.json()["task_id"],
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [call.prompt_name for call in probability_provider.calls[:4]],
+            [
+                "canonicalizer",
+                "normalizer",
+                "normalizer_probability",
+                "formalizer",
+            ],
+        )
+        self.assertIn(
+            "normalize_enrichment",
+            [stage["name"] for stage in probability_payload["timings"]["stages"]],
+        )
+        semantic_ir = probability_payload["normalized_intent"]["semantic_ir"]
+        self.assertIn("probability_ir", semantic_ir)
+        probability_ir = semantic_ir["probability_ir"]
+        self.assertTrue(probability_ir["recurrence"])
+        self.assertTrue(probability_ir["classification"])
+        self.assertIn("random_walk", semantic_ir["domain_tags"])
+
+    def test_probability_enrichment_timeout_is_warning_not_generic_normalize_failure(self) -> None:
+        asyncio.run(
+            self._test_probability_enrichment_timeout_is_warning_not_generic_normalize_failure()
+        )
+
+    async def _test_probability_enrichment_timeout_is_warning_not_generic_normalize_failure(self) -> None:
+        class ProbabilityEnrichmentTimeoutProvider(MockLLMProvider):
+            def complete(self, **kwargs):  # type: ignore[no-untyped-def]
+                if kwargs.get("prompt_name") == "normalizer_probability":
+                    self.calls.append(
+                        MockLLMProviderCall(
+                            prompt_name=kwargs["prompt_name"],
+                            prompt=kwargs["prompt"],
+                            temperature=kwargs["temperature"],
+                            max_tokens=kwargs["max_tokens"],
+                            response_format=kwargs.get("response_format"),
+                        )
+                    )
+                    raise TimeoutError("provider timeout during probability enrichment")
+                return super().complete(**kwargs)
+
+        provider = ProbabilityEnrichmentTimeoutProvider(
+            responses={
+                "canonicalizer": {
+                    "language": "en",
+                    "canonical_english": POLYA_RANDOM_WALK_CANONICAL,
+                    "ambiguities": [],
+                    "confidence": 0.9,
+                },
+                "normalizer": polya_base_normalizer_response(),
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.98,
+                    "issues": [],
+                    "reasoning": "The candidate appears to match.",
+                    "confidence": 0.98,
+                },
+            }
+        )
+        client, _provider = build_test_client(provider=provider)
+
+        async with client:
+            response = await client.post(
+                "/formalize",
+                json={
+                    "problem": POLYA_RANDOM_WALK_PROBLEM,
+                    "domain_hint": "probability",
+                    "max_candidates": 1,
+                },
+            )
+            payload = await wait_for_terminal_task(
+                client,
+                response.json()["task_id"],
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("normalizer_probability", [call.prompt_name for call in provider.calls])
+        self.assertIn(
+            "normalizer_probability",
+            [call["prompt_name"] for call in payload["llm_calls"]],
+        )
+        enrichment_errors = [
+            error
+            for error in payload["errors"]
+            if error["stage"] == "normalizer_probability_enrichment"
+        ]
+        self.assertEqual(len(enrichment_errors), 1)
+        self.assertEqual(enrichment_errors[0]["error_type"], PROVIDER_TIMEOUT)
+        self.assertNotEqual(enrichment_errors[0]["stage"], "llm")
+        self.assertNotEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
+        self.assertIn(
+            "normalizer_probability_enrichment_failed",
+            str(payload["normalized_intent"].get("semantic_ir_warnings") or []),
+        )
+        stage_by_name = {
+            stage["name"]: stage
+            for stage in payload["timings"]["stages"]
+        }
+        self.assertEqual(
+            stage_by_name["normalize_enrichment"]["prompt_name"],
+            "normalizer_probability",
+        )
+        self.assertEqual(
+            stage_by_name["normalize_enrichment"]["error_type"],
+            PROVIDER_TIMEOUT,
         )
 
     def test_provider_failure_returns_rejected_task_not_500(self) -> None:

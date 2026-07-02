@@ -532,7 +532,7 @@ class SemanticIR:
                     path=f"{path}.probability_ir",
                 )
                 if data.get("probability_ir") is not None
-                else _derive_probability_ir_from_raw(data, path=path)
+                else None
             ),
             version=version,
             metadata=dict(_optional_mapping(data, "metadata", path=path) or {}),
@@ -594,8 +594,9 @@ class HardTheoremBenchmarkRow:
         path = f"line {line_number}"
         data = _require_mapping(data, path)
         row_id = _require_str(data, "id", path=path)
+        expected_ir_data = _require_mapping_field(data, "expected_ir", path=path)
         expected_ir = SemanticIR.from_dict(
-            _require_mapping_field(data, "expected_ir", path=path),
+            _with_legacy_probability_ir(expected_ir_data, path=f"{path}.expected_ir"),
             path=f"{path}.expected_ir",
         )
         if expected_ir.theorem_id != row_id:
@@ -730,6 +731,26 @@ def validate_hard_theorem_benchmark_jsonl(path: str | Path) -> JsonDict:
     report = validate_hard_theorem_benchmark_rows(rows)
     report["dataset_path"] = str(path)
     return report
+
+
+def _with_legacy_probability_ir(data: Mapping[str, Any], *, path: str) -> JsonDict:
+    migrated = dict(data)
+    if migrated.get("probability_ir") is None and _has_legacy_probability_ir(data, path=path):
+        derived = _derive_probability_ir_from_raw(data, path=path)
+        if derived is not None:
+            migrated["probability_ir"] = derived.to_dict()
+    return migrated
+
+
+def _has_legacy_probability_ir(data: Mapping[str, Any], *, path: str) -> bool:
+    domain_tags = set(_require_domain_tags(data, path=path))
+    if not ({"probability", "random_walk"} & domain_tags):
+        return False
+    theorem_id = _optional_str(data, "theorem_id", path=path) or ""
+    if theorem_id.startswith(("prob_", "measure_")):
+        return True
+    metadata = _optional_mapping(data, "metadata", path=path) or {}
+    return bool(metadata.get("legacy_probability_ir"))
 
 
 def canonical_ir_summary(ir: SemanticIR | Mapping[str, Any]) -> str:

@@ -18,6 +18,7 @@ from app.llm.schemas import (
     FormalizerRequest,
     NormalizerRequest,
     NormalizerResponse,
+    ProbabilityNormalizerRequest,
 )
 from app.validation.semantic_ir import load_hard_theorem_benchmark_jsonl
 
@@ -68,6 +69,31 @@ class LLMClientTests(unittest.TestCase):
         )
         self.assertIn("number_theory", semantic_ir.get("domain_tags", []))
         self.assertFalse(result.data.semantic_ir_warnings)
+
+    def test_mock_probability_normalizer_enrichment_uses_probability_prompt(self) -> None:
+        provider = MockLLMProvider()
+        client = LLMClient(provider)
+        base = client.normalize(
+            NormalizerRequest(
+                canonical_english=(
+                    "A simple symmetric random walk on Z^d is recurrent iff d is 1 or 2."
+                ),
+                domain_hint="probability",
+            )
+        ).data
+
+        enriched = client.normalize_probability(
+            ProbabilityNormalizerRequest(
+                canonical_english=(
+                    "A simple symmetric random walk on Z^d is recurrent iff d is 1 or 2."
+                ),
+                domain_hint="probability",
+                base_normalized_intent=base,
+            )
+        )
+
+        self.assertEqual(enriched.record.prompt_name, "normalizer_probability")
+        self.assertEqual(provider.calls[-1].prompt_name, "normalizer_probability")
 
     def test_normalizer_response_parses_old_response_without_semantic_ir(self) -> None:
         response = NormalizerResponse.from_dict(
@@ -256,24 +282,31 @@ class LLMClientTests(unittest.TestCase):
     def test_compacted_prompts_keep_required_schema_and_safety_constraints(self) -> None:
         canonicalizer = load_prompt("canonicalizer")
         normalizer = load_prompt("normalizer")
+        probability_normalizer = load_prompt("normalizer_probability")
         repair = load_prompt("repair")
 
         self.assertEqual(canonicalizer.version, "v3")
-        self.assertEqual(normalizer.version, "v6")
+        self.assertEqual(normalizer.version, "v7")
+        self.assertEqual(probability_normalizer.version, "v1")
         self.assertEqual(repair.version, "v3")
         for prompt in (canonicalizer, normalizer):
             self.assertIn("Return JSON only", prompt.text)
             self.assertIn('"confidence"', prompt.text)
             self.assertIn("do not", prompt.text.lower())
+        self.assertLess(len(normalizer.text), 3500)
         self.assertIn('"semantic_ir"', normalizer.text)
         self.assertIn('"domain_tags"', normalizer.text)
         self.assertIn('"quantifiers"', normalizer.text)
         self.assertIn('"theorem_family"', normalizer.text)
         self.assertIn('"mathlib_hints"', normalizer.text)
-        self.assertIn('"probability_ir"', normalizer.text)
+        self.assertNotIn('"probability_ir"', normalizer.text)
+        self.assertIn("detailed `probability_ir`", normalizer.text)
         self.assertIn("preserve quantifier order", normalizer.text.lower())
-        self.assertIn("random walks", normalizer.text)
         self.assertIn("linear algebra", normalizer.text)
+        self.assertIn('"probability_ir"', probability_normalizer.text)
+        self.assertIn("random walks on Z^d", probability_normalizer.text)
+        self.assertIn("safe semantic prelude", probability_normalizer.text)
+        self.assertIn("normalizer_probability", probability_normalizer.path.name)
         self.assertIn("The theorem body must be by sorry", repair.text)
         self.assertIn("Do not add assumptions", repair.text)
         self.assertIn('"candidates"', repair.text)

@@ -194,6 +194,9 @@ class SemanticValidator:
             blocking_semantic_drift=blocking_semantic_drift,
             diagnostics=diagnostics.to_dict(),
         )
+        conservative_review_required = _conservative_review_required(
+            request.normalized_intent
+        )
         scoring = score_validation(
             hard_gates_passed=hard_gates.passed,
             hidden_assumption_passed=assumption_check.passed,
@@ -205,6 +208,7 @@ class SemanticValidator:
             candidate_confidence=request.candidate_confidence,
             blocking_semantic_drift=blocking_semantic_drift,
             soft_warning_review_floor=soft_warning_review_floor,
+            conservative_review_required=conservative_review_required,
         )
         report = _build_report(
             normalized_intent=request.normalized_intent,
@@ -227,6 +231,7 @@ class SemanticValidator:
                 ),
                 "soft_warning_review_floor": soft_warning_review_floor,
                 "blocking_semantic_drift": blocking_semantic_drift,
+                "conservative_review_required": conservative_review_required,
             },
             candidate_possible_issues=request.candidate_possible_issues,
         )
@@ -345,6 +350,24 @@ def _not_run(reason: str) -> JsonDict:
         "status": "not_run",
         "reason": reason,
     }
+
+
+def _conservative_review_required(normalized_intent: Mapping[str, Any]) -> bool:
+    warning_values = normalized_intent.get("semantic_ir_warnings")
+    if isinstance(warning_values, str):
+        warning_text = warning_values
+    elif isinstance(warning_values, Sequence) and not isinstance(
+        warning_values,
+        (str, bytes, bytearray),
+    ):
+        warning_text = " ".join(str(item) for item in warning_values)
+    else:
+        warning_text = ""
+    metadata = normalized_intent.get("normalizer_enrichment")
+    metadata_text = str(metadata) if isinstance(metadata, Mapping) else ""
+    return "normalizer_probability_enrichment_failed" in (
+        warning_text + " " + metadata_text
+    )
 
 
 def _issues_from_diagnostics(items: list[JsonDict]) -> list[SemanticIssue]:

@@ -403,6 +403,66 @@ def polya_normalizer_response() -> JsonDict:
     }
 
 
+def polya_base_normalizer_response() -> JsonDict:
+    semantic_ir = polya_semantic_ir()
+    base_semantic_ir = {
+        **semantic_ir,
+        "domain_tags": ["probability", "measure_theory"],
+        "ambiguity_notes": [
+            {
+                "topic": "probability_random_walk_enrichment_required",
+                "description": (
+                    "Detailed probability_ir for the random-walk recurrence "
+                    "classification is handled by the probability normalizer "
+                    "enrichment prompt."
+                ),
+                "severity": "high",
+                "resolution": "Run normalizer_probability enrichment before Lean generation.",
+            }
+        ],
+        "validation_expectations": {
+            **dict(semantic_ir.get("validation_expectations") or {}),
+            "requires_human_ambiguity_resolution": True,
+        },
+    }
+    base_semantic_ir.pop("probability_ir", None)
+    base_semantic_ir.pop("metadata", None)
+    return {
+        "domain": "probability",
+        "variables": [
+            {"name": "d", "type": "Nat", "role": "lattice_dimension"},
+            {"name": "Omega", "type": "Type*", "role": "sample_space"},
+            {
+                "name": "mu",
+                "type": "MeasureTheory.Measure Omega",
+                "role": "probability_measure",
+            },
+            {
+                "name": "X",
+                "type": "Nat -> Omega -> Fin d -> Int",
+                "role": "simple_symmetric_random_walk_process",
+            },
+        ],
+        "assumptions": [
+            "1 <= d",
+            "mu is a probability measure",
+            "X is a simple symmetric nearest-neighbor random walk on Z^d",
+            "X starts at the origin almost surely",
+        ],
+        "claim": "W.Recurrent iff d = 1 or d = 2",
+        "formal_choices": [
+            "Use high-level probability and random-walk Semantic IR in base normalization.",
+            "Detailed probability_ir is supplied by normalizer_probability enrichment.",
+        ],
+        "ambiguities": [
+            "Detailed random-walk recurrence/transience modeling is handled by enrichment.",
+            "Local Mathlib random-walk and Polya recurrence APIs are not canonical.",
+        ],
+        "confidence": 0.68,
+        "semantic_ir": base_semantic_ir,
+    }
+
+
 def polya_candidate() -> JsonDict:
     return {
         "theorem_name": "simple_symmetric_random_walk_zd_recurrent_iff_dimension_one_or_two",

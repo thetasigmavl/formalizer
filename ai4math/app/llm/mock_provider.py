@@ -182,6 +182,7 @@ def _default_responses() -> dict[str, MockResponse]:
             "confidence": 0.93,
         },
         "normalizer": normalized,
+        "normalizer_probability": normalized,
         "formalizer": {"candidates": [candidate]},
         "backtranslator": {
             "natural_language": (

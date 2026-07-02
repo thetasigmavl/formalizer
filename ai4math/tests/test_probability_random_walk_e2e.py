@@ -26,6 +26,7 @@ from app.probability_examples import (
     POLYA_RANDOM_WALK_PROBLEM,
     fake_true_polya_candidate,
     polya_candidate,
+    polya_base_normalizer_response,
     polya_normalizer_response,
 )
 
@@ -364,7 +365,8 @@ def _polya_responses(*, fake_candidate: bool) -> dict[str, object]:
             ],
             "confidence": 0.86,
         },
-        "normalizer": polya_normalizer_response(),
+        "normalizer": polya_base_normalizer_response(),
+        "normalizer_probability": polya_normalizer_response(),
         "formalizer": {
             "candidates": [
                 fake_true_polya_candidate() if fake_candidate else polya_candidate()
