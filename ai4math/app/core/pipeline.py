@@ -15,6 +15,10 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from app.core.config import AppSettings, load_settings
 from app.core.llm_factory import create_llm_client
+from app.core.normalization_policy import (
+    PROBABILITY_ENRICHMENT,
+    decide_normalization_policy,
+)
 from app.core.observability import log_event
 from app.core.repair import (
     RepairPolicy,
@@ -36,6 +40,8 @@ from app.llm.client import (
     LLMClient,
     LLMProviderCallError,
     LLMResponseError,
+    LLMResponseSchemaError,
+    MalformedLLMResponseError,
 )
 from app.llm.errors import ProviderErrorInfo
 from app.llm.schemas import (
@@ -956,6 +962,7 @@ class FormalizationPipeline:
             _log_pipeline_stage(task, "canonicalize", task.timings)
 
             current_llm_stage = "normalize"
+            normalization_policy = None
             with timing.stage("normalize") as stage:
                 normalizer_request = NormalizerRequest(
                     canonical_english=task.canonical_english,
@@ -968,19 +975,29 @@ class FormalizationPipeline:
                     normalizer_request,
                 )
                 stage.metadata.update(_llm_stage_metadata(normalized.record, cache_hit))
+                normalization_policy = decide_normalization_policy(
+                    canonical_english=task.canonical_english or "",
+                    domain_hint=request.domain_hint,
+                    problem_text=request.problem,
+                    base_normalized_intent=normalized.data.to_dict(),
+                )
+                stage.metadata["normalization_policy"] = normalization_policy.to_dict()
+                stage.metadata["whether_enrichment_required"] = (
+                    normalization_policy.enrichment_required
+                )
             task.normalized_intent = normalized.data.to_dict()
             task.llm_calls.append(_record_to_dict(normalized.record))
-            if _requires_probability_normalizer_enrichment(
-                task.canonical_english or "",
-                request.domain_hint,
-                task.normalized_intent,
+            if (
+                normalization_policy is not None
+                and normalization_policy.decision == PROBABILITY_ENRICHMENT
             ):
                 current_llm_stage = "normalize_enrichment"
                 with timing.stage(
                     "normalize_enrichment",
                     metadata={
-                        "enrichment_required": True,
-                        "enrichment_domain": "probability",
+                        "enrichment_required": normalization_policy.enrichment_required,
+                        "enrichment_domain": normalization_policy.enrichment_domain,
+                        "normalization_policy": normalization_policy.to_dict(),
                     },
                 ) as enrichment_stage:
                     enrichment_request = ProbabilityNormalizerRequest(
@@ -1087,8 +1104,19 @@ class FormalizationPipeline:
             provider_error_info = (
                 error_info if isinstance(error_info, ProviderErrorInfo) else None
             )
+            failure_stage = _llm_failure_stage(current_llm_stage)
+            if current_llm_stage in {"normalize", "normalize_enrichment"}:
+                task.llm_calls.append(
+                    _failed_llm_call_record(
+                        _llm_failure_warning(
+                            provider_error_info,
+                            prompt_name=current_llm_stage,
+                            exc=exc,
+                        )
+                    )
+                )
             task.add_error(
-                stage="llm",
+                stage=failure_stage,
                 message=_provider_failure_message(provider_error_info),
                 details=_provider_error_details(exc, provider_error_info),
                 retryable=(
@@ -1114,7 +1142,7 @@ class FormalizationPipeline:
             self._persist_task(task)
             _log_pipeline_error(
                 task,
-                stage="llm",
+                stage=failure_stage,
                 error_type=(
                     provider_error_info.error_type
                     if provider_error_info is not None
@@ -1133,8 +1161,21 @@ class FormalizationPipeline:
             provider_error_info = (
                 error_info if isinstance(error_info, ProviderErrorInfo) else None
             )
+            failure_stage = _llm_failure_stage(current_llm_stage)
+            response_error_type = _llm_response_error_type(exc, provider_error_info)
+            if current_llm_stage in {"normalize", "normalize_enrichment"}:
+                task.llm_calls.append(
+                    _failed_llm_call_record(
+                        _llm_failure_warning(
+                            provider_error_info,
+                            prompt_name=current_llm_stage,
+                            exc=exc,
+                            error_type=response_error_type,
+                        )
+                    )
+                )
             task.add_error(
-                stage="llm",
+                stage=failure_stage,
                 message="LLM response could not be parsed",
                 details=_provider_error_details(exc, provider_error_info),
                 retryable=(
@@ -1142,11 +1183,7 @@ class FormalizationPipeline:
                     if provider_error_info is not None
                     else False
                 ),
-                error_type=(
-                    provider_error_info.error_type
-                    if provider_error_info is not None
-                    else None
-                ),
+                error_type=response_error_type,
             )
             task.set_status(TaskStatus.REJECTED)
             timing.finish()
@@ -1154,18 +1191,17 @@ class FormalizationPipeline:
             _annotate_timing_stage(
                 task.timings,
                 current_llm_stage,
-                _provider_error_stage_metadata(provider_error_info),
+                _provider_error_stage_metadata(
+                    provider_error_info,
+                    error_type=response_error_type,
+                ),
             )
             task.add_missing_timing_stages()
             self._persist_task(task)
             _log_pipeline_error(
                 task,
-                stage="llm",
-                error_type=(
-                    provider_error_info.error_type
-                    if provider_error_info is not None
-                    else "provider_bad_response"
-                ),
+                stage=failure_stage,
+                error_type=response_error_type,
                 retryable=(
                     provider_error_info.retryable
                     if provider_error_info is not None
@@ -2018,68 +2054,7 @@ def _semantic_ir_payload(normalized_intent: Mapping[str, Any] | None) -> Any | N
     return payload
 
 
-PROBABILITY_NORMALIZER_DOMAIN_TOKENS = frozenset(
-    {
-        "measure_theory",
-        "probability",
-        "random_walk",
-        "stochastic_process",
-    }
-)
-PROBABILITY_NORMALIZER_KEYWORDS = (
-    "probability",
-    "random walk",
-    "stochastic",
-    "markov",
-    "pólya",
-    "polya",
-    "recurrence",
-    "transience",
-    "almost surely",
-    "with probability one",
-)
 PROBABILITY_ENRICHMENT_WARNING_CODE = "normalizer_probability_enrichment_failed"
-
-
-def _requires_probability_normalizer_enrichment(
-    canonical_english: str,
-    domain_hint: str | None,
-    base_normalized_intent: Mapping[str, Any] | None,
-) -> bool:
-    domain_tokens = _probability_domain_tokens(domain_hint)
-    if isinstance(base_normalized_intent, Mapping):
-        domain_tokens.update(_probability_domain_tokens(base_normalized_intent.get("domain")))
-        semantic_ir = base_normalized_intent.get("semantic_ir")
-        if isinstance(semantic_ir, Mapping):
-            domain_tags = semantic_ir.get("domain_tags")
-            if isinstance(domain_tags, Sequence) and not isinstance(
-                domain_tags,
-                (str, bytes, bytearray),
-            ):
-                for tag in domain_tags:
-                    domain_tokens.update(_probability_domain_tokens(tag))
-    if domain_tokens & PROBABILITY_NORMALIZER_DOMAIN_TOKENS:
-        return True
-
-    text = str(canonical_english or "").casefold()
-    return any(keyword.casefold() in text for keyword in PROBABILITY_NORMALIZER_KEYWORDS)
-
-
-def _probability_domain_tokens(value: Any) -> set[str]:
-    if value is None:
-        return set()
-    parts = re.split(r"[^A-Za-z0-9]+", str(value).casefold())
-    tokens = {part for part in parts if part}
-    joined = "_".join(parts)
-    if joined:
-        tokens.add(joined)
-    if {"random", "walk"} <= tokens:
-        tokens.add("random_walk")
-    if {"stochastic", "process"} <= tokens:
-        tokens.add("stochastic_process")
-    if {"measure", "theory"} <= tokens:
-        tokens.add("measure_theory")
-    return tokens
 
 
 def _normalizer_probability_enrichment_warning(exc: Exception) -> JsonDict:
@@ -2100,6 +2075,33 @@ def _normalizer_probability_enrichment_warning(exc: Exception) -> JsonDict:
         ),
         "prompt_name": "normalizer_probability",
         "details": details,
+    }
+
+
+def _llm_failure_warning(
+    error_info: ProviderErrorInfo | None,
+    *,
+    prompt_name: str | None,
+    exc: Exception,
+    error_type: str | None = None,
+) -> JsonDict:
+    resolved_prompt_name = {
+        "normalize": "normalizer",
+        "normalize_enrichment": "normalizer_probability",
+    }.get(str(prompt_name or ""), str(prompt_name or "unknown"))
+    return {
+        "warning_code": "llm_call_failed",
+        "error_type": (
+            error_type
+            or (error_info.error_type if error_info is not None else "llm_failed")
+        ),
+        "retryable": (
+            error_info.retryable
+            if error_info is not None
+            else isinstance(exc, LLMProviderCallError)
+        ),
+        "prompt_name": resolved_prompt_name,
+        "details": _provider_error_details(exc, error_info),
     }
 
 
@@ -2193,12 +2195,20 @@ def _normalizer_enrichment_failure_metadata(warning: Mapping[str, Any]) -> JsonD
         "enrichment_succeeded": False,
         "provider_error": True,
         "prompt_name": warning.get("prompt_name") or "normalizer_probability",
+        "prompt_version": error_details.get("request_prompt_version"),
         "error_type": warning.get("error_type"),
         "retryable": bool(warning.get("retryable", False)),
         "attempt_count": error_details.get("llm_attempt_count"),
         "provider_retry_count": error_details.get("llm_provider_retry_count"),
         "bad_response_retry_count": error_details.get("llm_bad_response_retry_count"),
+        "provider_retries_used": error_details.get("llm_provider_retry_count"),
+        "bad_response_retries_used": error_details.get(
+            "llm_bad_response_retry_count"
+        ),
         "duration_ms": error_details.get("llm_total_duration_ms"),
+        "input_chars": error_details.get("request_input_chars"),
+        "rendered_prompt_chars": error_details.get("request_rendered_prompt_chars"),
+        "max_tokens": error_details.get("request_max_tokens"),
         "retry_after_seconds": _retry_after_seconds(retry_events),
     }
 
@@ -2211,13 +2221,13 @@ def _failed_llm_call_record(warning: Mapping[str, Any]) -> JsonDict:
     provider_retry_count = error_details.get("llm_provider_retry_count")
     bad_response_retry_count = error_details.get("llm_bad_response_retry_count")
     return {
-        "provider": error_details.get("provider") or None,
-        "model": error_details.get("model") or None,
+        "provider": error_details.get("request_provider") or error_details.get("provider") or None,
+        "model": error_details.get("request_model") or error_details.get("model") or None,
         "prompt_name": warning.get("prompt_name") or "normalizer_probability",
-        "prompt_version": None,
+        "prompt_version": error_details.get("request_prompt_version"),
         "prompt_hash": None,
-        "temperature": None,
-        "max_tokens": None,
+        "temperature": error_details.get("request_temperature"),
+        "max_tokens": error_details.get("request_max_tokens"),
         "attempt_count": attempt_count,
         "provider_attempt_count": attempt_count,
         "retry_count": (
@@ -2231,6 +2241,19 @@ def _failed_llm_call_record(warning: Mapping[str, Any]) -> JsonDict:
         "provider_duration_ms": error_details.get("llm_total_duration_ms"),
         "cache_hit": False,
         "error_type": warning.get("error_type"),
+        "request_model": error_details.get("request_model"),
+        "request_provider": error_details.get("request_provider"),
+        "request_prompt_name": error_details.get("request_prompt_name"),
+        "request_prompt_version": error_details.get("request_prompt_version"),
+        "request_input_chars": error_details.get("request_input_chars"),
+        "request_rendered_prompt_chars": error_details.get(
+            "request_rendered_prompt_chars"
+        ),
+        "request_max_tokens": error_details.get("request_max_tokens"),
+        "request_temperature": error_details.get("request_temperature"),
+        "request_response_format_enabled": error_details.get(
+            "request_response_format_enabled"
+        ),
     }
 
 
@@ -2450,7 +2473,7 @@ def _safe_llm_record(
 
 def _llm_stage_metadata(record: LLMCallRecord, cache_hit: bool) -> JsonDict:
     safe_record = _safe_llm_record(record, cache_hit=cache_hit)
-    return {
+    metadata = {
         "provider": safe_record["provider"],
         "model": safe_record["model"],
         "prompt_name": safe_record["prompt_name"],
@@ -2460,23 +2483,42 @@ def _llm_stage_metadata(record: LLMCallRecord, cache_hit: bool) -> JsonDict:
         "retry_count": safe_record["retry_count"],
         "provider_retry_count": safe_record["provider_retry_count"],
         "bad_response_retry_count": safe_record["bad_response_retry_count"],
+        "provider_retries_used": safe_record["provider_retry_count"],
+        "bad_response_retries_used": safe_record["bad_response_retry_count"],
         "retry_after_seconds": safe_record["retry_after_seconds"],
         "cache_hit": cache_hit,
     }
+    if "request_input_chars" in safe_record:
+        metadata["input_chars"] = safe_record["request_input_chars"]
+        metadata["request_input_chars"] = safe_record["request_input_chars"]
+    if "request_rendered_prompt_chars" in safe_record:
+        metadata["rendered_prompt_chars"] = safe_record[
+            "request_rendered_prompt_chars"
+        ]
+        metadata["request_rendered_prompt_chars"] = safe_record[
+            "request_rendered_prompt_chars"
+        ]
+    if "request_max_tokens" in safe_record:
+        metadata["request_max_tokens"] = safe_record["request_max_tokens"]
+    return metadata
 
 
-def _provider_error_stage_metadata(error_info: ProviderErrorInfo | None) -> JsonDict:
+def _provider_error_stage_metadata(
+    error_info: ProviderErrorInfo | None,
+    *,
+    error_type: str | None = None,
+) -> JsonDict:
     if error_info is None:
         return {
             "provider_error": True,
-            "error_type": "provider_unknown_error",
+            "error_type": error_type or "provider_unknown_error",
             "attempt_count": None,
             "retry_count": None,
         }
     details = dict(error_info.details)
     return {
         "provider_error": True,
-        "error_type": error_info.error_type,
+        "error_type": error_type or error_info.error_type,
         "retryable": error_info.retryable,
         "provider_status_code": error_info.status_code,
         "attempt_count": details.get("llm_attempt_count"),
@@ -2490,6 +2532,25 @@ def _provider_error_stage_metadata(error_info: ProviderErrorInfo | None) -> Json
             details.get("llm_retry_events") or []
         ),
     }
+
+
+def _llm_failure_stage(current_llm_stage: str | None) -> str:
+    if current_llm_stage in {"normalize", "normalize_enrichment"}:
+        return current_llm_stage
+    return "llm"
+
+
+def _llm_response_error_type(
+    exc: LLMResponseError,
+    error_info: ProviderErrorInfo | None,
+) -> str:
+    if isinstance(exc, LLMResponseSchemaError):
+        return "schema_error"
+    if isinstance(exc, MalformedLLMResponseError):
+        return "response_parse_error"
+    if error_info is not None and error_info.error_type:
+        return error_info.error_type
+    return "response_parse_error"
 
 
 def _annotate_timing_stage(
@@ -2523,10 +2584,13 @@ def _safe_retry_event(event: Mapping[str, Any]) -> JsonDict:
         "raw_response_prefix",
         "content_prefix",
         "request_model",
+        "request_provider",
         "request_prompt_name",
         "request_prompt_version",
         "request_max_tokens",
         "request_temperature",
+        "request_input_chars",
+        "request_rendered_prompt_chars",
         "request_response_format_enabled",
         "request_response_format",
     ):
@@ -2546,10 +2610,13 @@ def _safe_llm_response_metadata(metadata: Mapping[str, Any] | None) -> JsonDict:
         "raw_response_prefix",
         "content_prefix",
         "request_model",
+        "request_provider",
         "request_prompt_name",
         "request_prompt_version",
         "request_max_tokens",
         "request_temperature",
+        "request_input_chars",
+        "request_rendered_prompt_chars",
         "request_response_format_enabled",
         "request_response_format",
         "parse_mode",
@@ -2613,6 +2680,16 @@ def _coerce_safe_metadata_value(value: Any) -> Any:
             coerced = _coerce_safe_metadata_value(item)
             if coerced is not None:
                 result.append(coerced)
+        return result
+    if isinstance(value, Mapping):
+        result: JsonDict = {}
+        for key, item in list(value.items())[:16]:
+            key_text = str(key)
+            if _metadata_key_is_sensitive(key_text):
+                continue
+            coerced = _coerce_safe_metadata_value(item)
+            if coerced is not None:
+                result[key_text] = coerced
         return result
     return None
 

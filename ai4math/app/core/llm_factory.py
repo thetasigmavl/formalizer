@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.core.config import AppSettings, ConfigurationError, load_settings
-from app.llm.client import LLMClient
+from app.llm.client import LLMClient, RetryBudget
 from app.llm.mock_provider import MockLLMProvider
 from app.llm.openai_provider import OpenAIProvider
 
@@ -16,6 +16,22 @@ def create_llm_client(settings: AppSettings | None = None) -> LLMClient:
         default_temperature=resolved_settings.llm_temperature,
         bad_response_retries=resolved_settings.llm_bad_response_retries,
         provider_retries=resolved_settings.llm_provider_retries,
+        prompt_retry_budgets={
+            "normalizer": RetryBudget(
+                provider_retries=resolved_settings.normalizer_provider_retries,
+                bad_response_retries=(
+                    resolved_settings.normalizer_bad_response_retries
+                ),
+            ),
+            "normalizer_probability": RetryBudget(
+                provider_retries=(
+                    resolved_settings.normalizer_probability_provider_retries
+                ),
+                bad_response_retries=(
+                    resolved_settings.normalizer_probability_bad_response_retries
+                ),
+            ),
+        },
         retry_backoff_seconds=resolved_settings.llm_retry_backoff_seconds,
     )
 

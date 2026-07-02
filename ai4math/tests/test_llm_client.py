@@ -9,6 +9,7 @@ from app.llm.errors import (
     CONTENT_PARSE_ERROR,
     PROVIDER_BAD_RESPONSE,
     PROVIDER_RETRYABLE_STATUS_ERROR,
+    PROVIDER_TIMEOUT,
     PROVIDER_UNKNOWN_ERROR,
 )
 from app.llm.mock_provider import MockLLMProvider
@@ -299,8 +300,7 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn('"quantifiers"', normalizer.text)
         self.assertIn('"theorem_family"', normalizer.text)
         self.assertIn('"mathlib_hints"', normalizer.text)
-        self.assertNotIn('"probability_ir"', normalizer.text)
-        self.assertIn("detailed `probability_ir`", normalizer.text)
+        self.assertNotIn("probability_ir", normalizer.text)
         self.assertIn("preserve quantifier order", normalizer.text.lower())
         self.assertIn("linear algebra", normalizer.text)
         self.assertIn('"probability_ir"', probability_normalizer.text)
@@ -623,6 +623,68 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(info.details["llm_provider_retries_configured"], 1)
         self.assertEqual(info.details["llm_bad_response_retry_count"], 0)
         self.assertEqual(info.details["llm_attempt_count"], 2)
+
+    def test_normalizer_timeout_does_not_inherit_global_provider_retry(self) -> None:
+        class TimeoutProvider:
+            provider_name = "openai"
+            model_name = "test-model"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def complete(
+                self,
+                *,
+                prompt_name: str,
+                prompt: str,
+                temperature: float,
+                max_tokens: int,
+                response_format=None,
+            ) -> str:
+                self.calls += 1
+                raise TimeoutError("provider timed out")
+
+        provider = TimeoutProvider()
+        client = LLMClient(
+            provider,
+            bad_response_retries=0,
+            provider_retries=2,
+            retry_backoff_seconds=0.0,
+        )
+
+        with self.assertRaises(LLMProviderCallError) as context:
+            client.normalize(
+                NormalizerRequest(
+                    canonical_english="For every natural number n, n = n.",
+                    domain_hint="number_theory",
+                )
+            )
+
+        self.assertEqual(provider.calls, 1)
+        info = context.exception.error_info
+        self.assertEqual(info.error_type, PROVIDER_TIMEOUT)
+        self.assertEqual(info.details["llm_provider_retries_configured"], 0)
+        self.assertEqual(info.details["llm_provider_retry_count"], 0)
+        self.assertEqual(info.details["llm_attempt_count"], 1)
+        self.assertEqual(info.details["request_prompt_name"], "normalizer")
+        self.assertGreater(info.details["request_input_chars"], 0)
+        self.assertGreater(info.details["request_rendered_prompt_chars"], 0)
+
+    def test_normalizer_records_input_and_prompt_sizes(self) -> None:
+        provider = MockLLMProvider()
+        client = LLMClient(provider)
+
+        result = client.normalize(
+            NormalizerRequest(
+                canonical_english="For every natural number n, n = n.",
+                domain_hint="number_theory",
+            )
+        )
+
+        metadata = result.record.response_metadata
+        self.assertEqual(metadata["request_prompt_name"], "normalizer")
+        self.assertGreater(metadata["request_input_chars"], 0)
+        self.assertGreater(metadata["request_rendered_prompt_chars"], 0)
 
     def test_prompt_hash_and_version_are_recorded(self) -> None:
         provider = MockLLMProvider()

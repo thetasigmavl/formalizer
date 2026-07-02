@@ -288,6 +288,8 @@ class FormalizeApiTests(unittest.TestCase):
         )
         self.assertTrue(payload["runtime_config"]["lean_fast_path_enabled"])
         self.assertEqual(payload["runtime_config"]["llm_bad_response_retries"], 1)
+        self.assertEqual(payload["runtime_config"]["normalizer_provider_retries"], 0)
+        self.assertEqual(payload["runtime_config"]["normalizer_bad_response_retries"], 1)
         self.assertIsNone(payload["best_candidate"])
         self.assertEqual(final_payload["task_id"], payload["task_id"])
         self.assertEqual(final_payload["status"], TaskStatus.HUMAN_REVIEW.value)
@@ -713,6 +715,18 @@ class FormalizeApiTests(unittest.TestCase):
             "normalize_enrichment",
             [stage["name"] for stage in number_payload["timings"]["stages"]],
         )
+        number_normalize_stage = next(
+            stage
+            for stage in number_payload["timings"]["stages"]
+            if stage["name"] == "normalize"
+        )
+        self.assertEqual(
+            number_normalize_stage["normalization_policy"]["decision"],
+            "base_only",
+        )
+        self.assertFalse(number_normalize_stage["whether_enrichment_required"])
+        self.assertGreater(number_normalize_stage["request_input_chars"], 0)
+        self.assertGreater(number_normalize_stage["request_rendered_prompt_chars"], 0)
 
         probability_provider = MockLLMProvider(
             responses={
@@ -754,6 +768,21 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertIn(
             "normalize_enrichment",
             [stage["name"] for stage in probability_payload["timings"]["stages"]],
+        )
+        probability_stage_by_name = {
+            stage["name"]: stage
+            for stage in probability_payload["timings"]["stages"]
+        }
+        self.assertEqual(
+            probability_stage_by_name["normalize"]["normalization_policy"]["decision"],
+            "probability_enrichment",
+        )
+        self.assertTrue(
+            probability_stage_by_name["normalize"]["whether_enrichment_required"]
+        )
+        self.assertEqual(
+            probability_stage_by_name["normalize_enrichment"]["normalization_policy"]["decision"],
+            "probability_enrichment",
         )
         semantic_ir = probability_payload["normalized_intent"]["semantic_ir"]
         self.assertIn("probability_ir", semantic_ir)
@@ -848,9 +877,74 @@ class FormalizeApiTests(unittest.TestCase):
             stage_by_name["normalize_enrichment"]["error_type"],
             PROVIDER_TIMEOUT,
         )
+        self.assertEqual(stage_by_name["normalize_enrichment"]["provider_retry_count"], 0)
+        self.assertEqual(stage_by_name["normalize_enrichment"]["attempt_count"], 1)
 
     def test_provider_failure_returns_rejected_task_not_500(self) -> None:
         asyncio.run(self._test_provider_failure_returns_rejected_task_not_500())
+
+    def test_base_normalizer_timeout_is_normalize_failure_without_global_retry(self) -> None:
+        asyncio.run(
+            self._test_base_normalizer_timeout_is_normalize_failure_without_global_retry()
+        )
+
+    async def _test_base_normalizer_timeout_is_normalize_failure_without_global_retry(self) -> None:
+        class NormalizerTimeoutProvider(MockLLMProvider):
+            def complete(self, **kwargs):  # type: ignore[no-untyped-def]
+                if kwargs.get("prompt_name") == "normalizer":
+                    self.calls.append(
+                        MockLLMProviderCall(
+                            prompt_name=kwargs["prompt_name"],
+                            prompt=kwargs["prompt"],
+                            temperature=kwargs["temperature"],
+                            max_tokens=kwargs["max_tokens"],
+                            response_format=kwargs.get("response_format"),
+                        )
+                    )
+                    raise TimeoutError("provider timeout during base normalizer")
+                return super().complete(**kwargs)
+
+        provider = NormalizerTimeoutProvider()
+        pipeline = FormalizationPipeline(
+            store=InMemoryTaskStore(),
+            llm_client=LLMClient(
+                provider,
+                provider_retries=2,
+                bad_response_retries=0,
+                retry_backoff_seconds=0.0,
+            ),
+            lean_checker=passing_lean_checker,
+        )
+        app = create_app(pipeline=pipeline, settings=AppSettings())
+        transport = httpx.ASGITransport(app=app)
+
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+        ) as client:
+            response = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+            payload = await wait_for_terminal_task(client, response.json()["task_id"])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
+        self.assertEqual([call.prompt_name for call in provider.calls], ["canonicalizer", "normalizer"])
+        self.assertEqual(payload["errors"][0]["stage"], "normalize")
+        self.assertEqual(payload["errors"][0]["error_type"], PROVIDER_TIMEOUT)
+        normalizer_call = next(
+            call for call in payload["llm_calls"] if call["prompt_name"] == "normalizer"
+        )
+        self.assertEqual(normalizer_call["attempt_count"], 1)
+        self.assertEqual(normalizer_call["provider_retry_count"], 0)
+        self.assertGreater(normalizer_call["request_input_chars"], 0)
+        stage_by_name = {
+            stage["name"]: stage
+            for stage in payload["timings"]["stages"]
+        }
+        self.assertEqual(stage_by_name["normalize"]["error_type"], PROVIDER_TIMEOUT)
+        self.assertEqual(stage_by_name["normalize"]["provider_retry_count"], 0)
 
     async def _test_provider_failure_returns_rejected_task_not_500(self) -> None:
         class FailingProvider:
@@ -1064,7 +1158,7 @@ class FormalizeApiTests(unittest.TestCase):
 
         error = payload["errors"][0]
         self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
-        self.assertEqual(error["error_type"], PROVIDER_BAD_RESPONSE)
+        self.assertEqual(error["error_type"], "response_parse_error")
         self.assertEqual(error["details"]["provider_error_type"], PROVIDER_BAD_RESPONSE)
         self.assertEqual(error["details"]["llm_bad_response_retry_count"], 1)
         self.assertEqual(error["details"]["llm_attempt_count"], 2)

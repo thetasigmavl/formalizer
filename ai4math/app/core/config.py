@@ -40,6 +40,10 @@ class AppSettings:
     llm_timeout_seconds: float = 60.0
     llm_bad_response_retries: int = 1
     llm_provider_retries: int = 1
+    normalizer_provider_retries: int = 0
+    normalizer_bad_response_retries: int = 1
+    normalizer_probability_provider_retries: int = 0
+    normalizer_probability_bad_response_retries: int = 0
     llm_retry_backoff_seconds: float = 0.1
     lean_project_dir: str | None = None
     lean_timeout_seconds: float = 30.0
@@ -130,6 +134,26 @@ class AppSettings:
                 "AI4MATH_LLM_PROVIDER_RETRIES must be at most "
                 f"{MAX_LLM_PROVIDER_RETRIES}"
             )
+        _validate_retry_count(
+            self.normalizer_provider_retries,
+            env_name="AI4MATH_NORMALIZER_PROVIDER_RETRIES",
+            maximum=MAX_LLM_PROVIDER_RETRIES,
+        )
+        _validate_retry_count(
+            self.normalizer_bad_response_retries,
+            env_name="AI4MATH_NORMALIZER_BAD_RESPONSE_RETRIES",
+            maximum=MAX_LLM_BAD_RESPONSE_RETRIES,
+        )
+        _validate_retry_count(
+            self.normalizer_probability_provider_retries,
+            env_name="AI4MATH_NORMALIZER_PROBABILITY_PROVIDER_RETRIES",
+            maximum=MAX_LLM_PROVIDER_RETRIES,
+        )
+        _validate_retry_count(
+            self.normalizer_probability_bad_response_retries,
+            env_name="AI4MATH_NORMALIZER_PROBABILITY_BAD_RESPONSE_RETRIES",
+            maximum=MAX_LLM_BAD_RESPONSE_RETRIES,
+        )
         if self.llm_retry_backoff_seconds < 0:
             raise ConfigurationError(
                 "AI4MATH_LLM_RETRY_BACKOFF_SECONDS must be at least 0"
@@ -262,6 +286,50 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         raise ConfigurationError(
             "AI4MATH_LLM_PROVIDER_RETRIES must be at most "
             f"{MAX_LLM_PROVIDER_RETRIES}"
+        )
+    normalizer_provider_retries = _int_env(
+        env_map,
+        "AI4MATH_NORMALIZER_PROVIDER_RETRIES",
+        default=0,
+        minimum=0,
+    )
+    if normalizer_provider_retries > MAX_LLM_PROVIDER_RETRIES:
+        raise ConfigurationError(
+            "AI4MATH_NORMALIZER_PROVIDER_RETRIES must be at most "
+            f"{MAX_LLM_PROVIDER_RETRIES}"
+        )
+    normalizer_bad_response_retries = _int_env(
+        env_map,
+        "AI4MATH_NORMALIZER_BAD_RESPONSE_RETRIES",
+        default=1,
+        minimum=0,
+    )
+    if normalizer_bad_response_retries > MAX_LLM_BAD_RESPONSE_RETRIES:
+        raise ConfigurationError(
+            "AI4MATH_NORMALIZER_BAD_RESPONSE_RETRIES must be at most "
+            f"{MAX_LLM_BAD_RESPONSE_RETRIES}"
+        )
+    normalizer_probability_provider_retries = _int_env(
+        env_map,
+        "AI4MATH_NORMALIZER_PROBABILITY_PROVIDER_RETRIES",
+        default=0,
+        minimum=0,
+    )
+    if normalizer_probability_provider_retries > MAX_LLM_PROVIDER_RETRIES:
+        raise ConfigurationError(
+            "AI4MATH_NORMALIZER_PROBABILITY_PROVIDER_RETRIES must be at most "
+            f"{MAX_LLM_PROVIDER_RETRIES}"
+        )
+    normalizer_probability_bad_response_retries = _int_env(
+        env_map,
+        "AI4MATH_NORMALIZER_PROBABILITY_BAD_RESPONSE_RETRIES",
+        default=0,
+        minimum=0,
+    )
+    if normalizer_probability_bad_response_retries > MAX_LLM_BAD_RESPONSE_RETRIES:
+        raise ConfigurationError(
+            "AI4MATH_NORMALIZER_PROBABILITY_BAD_RESPONSE_RETRIES must be at most "
+            f"{MAX_LLM_BAD_RESPONSE_RETRIES}"
         )
     llm_retry_backoff_seconds = _float_env(
         env_map,
@@ -452,6 +520,14 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         llm_timeout_seconds=llm_timeout_seconds,
         llm_bad_response_retries=llm_bad_response_retries,
         llm_provider_retries=llm_provider_retries,
+        normalizer_provider_retries=normalizer_provider_retries,
+        normalizer_bad_response_retries=normalizer_bad_response_retries,
+        normalizer_probability_provider_retries=(
+            normalizer_probability_provider_retries
+        ),
+        normalizer_probability_bad_response_retries=(
+            normalizer_probability_bad_response_retries
+        ),
         llm_retry_backoff_seconds=llm_retry_backoff_seconds,
         lean_project_dir=lean_project_dir,
         lean_timeout_seconds=lean_timeout_seconds,
@@ -602,6 +678,13 @@ def _int_env(
     if value < minimum:
         raise ConfigurationError(f"{name} must be at least {minimum}, got {value}")
     return value
+
+
+def _validate_retry_count(value: int, *, env_name: str, maximum: int) -> None:
+    if value < 0:
+        raise ConfigurationError(f"{env_name} must be at least 0")
+    if value > maximum:
+        raise ConfigurationError(f"{env_name} must be at most {maximum}")
 
 
 def _bool_env(

@@ -51,6 +51,10 @@ _PROVIDER_RETRY_ERROR_TYPES = frozenset(
     }
 )
 _BAD_RESPONSE_ERROR_TYPES = frozenset({PROVIDER_BAD_RESPONSE, CONTENT_PARSE_ERROR})
+DEFAULT_PROMPT_RETRY_BUDGETS = {
+    "normalizer": {"provider_retries": 0, "bad_response_retries": 1},
+    "normalizer_probability": {"provider_retries": 0, "bad_response_retries": 0},
+}
 
 
 class LLMProvider(Protocol):
@@ -116,6 +120,12 @@ class _ParsedJSON:
     metadata: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class RetryBudget:
+    provider_retries: int
+    bad_response_retries: int
+
+
 class LLMClient:
     """Run versioned prompt templates through an injected provider."""
 
@@ -128,6 +138,7 @@ class LLMClient:
         default_max_tokens: int = 2048,
         bad_response_retries: int = 1,
         provider_retries: int = 1,
+        prompt_retry_budgets: Mapping[str, RetryBudget | Mapping[str, int]] | None = None,
         retry_backoff_seconds: float = 0.1,
     ) -> None:
         if bad_response_retries < 0:
@@ -142,6 +153,12 @@ class LLMClient:
         self.default_max_tokens = default_max_tokens
         self.bad_response_retries = bad_response_retries
         self.provider_retries = provider_retries
+        merged_prompt_budgets: dict[str, RetryBudget | Mapping[str, int]] = dict(
+            DEFAULT_PROMPT_RETRY_BUDGETS
+        )
+        if prompt_retry_budgets is not None:
+            merged_prompt_budgets.update(prompt_retry_budgets)
+        self.prompt_retry_budgets = _normalize_prompt_retry_budgets(merged_prompt_budgets)
         self.retry_backoff_seconds = retry_backoff_seconds
 
     def canonicalize(
@@ -172,6 +189,7 @@ class LLMClient:
             NormalizerResponse,
             temperature=temperature,
             max_tokens=max_tokens,
+            retry_budget=self._retry_budget_for_prompt("normalizer"),
         )
 
     def normalize_probability(
@@ -187,6 +205,7 @@ class LLMClient:
             NormalizerResponse,
             temperature=temperature,
             max_tokens=max_tokens,
+            retry_budget=self._retry_budget_for_prompt("normalizer_probability"),
         )
 
     def formalize(
@@ -257,16 +276,27 @@ class LLMClient:
         *,
         temperature: float | None,
         max_tokens: int | None,
+        retry_budget: RetryBudget | None = None,
     ) -> LLMCallResult[ResponseT]:
         resolved_temperature = self.default_temperature if temperature is None else temperature
         resolved_max_tokens = self.default_max_tokens if max_tokens is None else max_tokens
+        resolved_retry_budget = retry_budget or RetryBudget(
+            provider_retries=self.provider_retries,
+            bad_response_retries=self.bad_response_retries,
+        )
         prompt_template = self.prompt_store.load(prompt_name)
         request_data = to_jsonable(request)
         prompt = render_prompt(prompt_template, request_data)
+        input_chars = len(json.dumps(request_data, ensure_ascii=False, sort_keys=True))
+        rendered_prompt_chars = len(prompt)
         retry_events: list[dict[str, Any]] = []
         total_started_at = time.monotonic()
         prompt_for_attempt = prompt
-        max_attempts = self.bad_response_retries + self.provider_retries + 1
+        max_attempts = (
+            resolved_retry_budget.bad_response_retries
+            + resolved_retry_budget.provider_retries
+            + 1
+        )
         use_json_mode = True
 
         for attempt_index in range(max_attempts):
@@ -276,10 +306,13 @@ class LLMClient:
             provider_metadata = _provider_request_metadata(
                 prompt_name=prompt_name,
                 prompt_template_version=prompt_template.version,
+                provider=self._provider_name,
                 model=self._model_name,
                 temperature=resolved_temperature,
                 max_tokens=resolved_max_tokens,
                 response_format=response_format,
+                input_chars=input_chars,
+                rendered_prompt_chars=rendered_prompt_chars,
             )
             try:
                 raw_response = self._provider_complete(
@@ -299,11 +332,16 @@ class LLMClient:
                         exception=exc,
                     )
                 )
+                error_info = _with_error_metadata(error_info, provider_metadata)
                 retry_after_seconds = self._retry_after_seconds(
                     retry_events,
                     error_info,
                 )
-                if self._should_retry_error(error_info, retry_events):
+                if self._should_retry_error(
+                    error_info,
+                    retry_events,
+                    resolved_retry_budget,
+                ):
                     retry_mode = _retry_mode_for_error(
                         error_info,
                         use_json_mode=use_json_mode,
@@ -333,8 +371,10 @@ class LLMClient:
                     retry_events=retry_events,
                     attempt_count=attempt_number,
                     duration_ms=_elapsed_ms(total_started_at),
-                    retries_configured=self.bad_response_retries,
-                    provider_retries_configured=self.provider_retries,
+                    provider_retries_configured=resolved_retry_budget.provider_retries,
+                    bad_response_retries_configured=(
+                        resolved_retry_budget.bad_response_retries
+                    ),
                 )
                 raise LLMProviderCallError(
                     "Provider request failed for "
@@ -359,7 +399,11 @@ class LLMClient:
                     retry_events,
                     error_info,
                 )
-                if self._should_retry_error(error_info, retry_events):
+                if self._should_retry_error(
+                    error_info,
+                    retry_events,
+                    resolved_retry_budget,
+                ):
                     retry_mode = _retry_mode_for_error(
                         error_info,
                         use_json_mode=use_json_mode,
@@ -386,8 +430,10 @@ class LLMClient:
                     retry_events=retry_events,
                     attempt_count=attempt_number,
                     duration_ms=_elapsed_ms(total_started_at),
-                    retries_configured=self.bad_response_retries,
-                    provider_retries_configured=self.provider_retries,
+                    provider_retries_configured=resolved_retry_budget.provider_retries,
+                    bad_response_retries_configured=(
+                        resolved_retry_budget.bad_response_retries
+                    ),
                 )
             except SchemaValidationError as exc:
                 attempt_duration_ms = _elapsed_ms(attempt_started_at)
@@ -395,6 +441,7 @@ class LLMClient:
                     error_type=PROVIDER_BAD_RESPONSE,
                     message="Provider response JSON did not match the expected schema",
                     retryable=False,
+                    details=provider_metadata,
                 )
                 response_error = LLMResponseSchemaError(
                     f"Schema validation failed for prompt {prompt_name!r}: {exc}",
@@ -404,7 +451,11 @@ class LLMClient:
                     retry_events,
                     error_info,
                 )
-                if self._should_retry_error(error_info, retry_events):
+                if self._should_retry_error(
+                    error_info,
+                    retry_events,
+                    resolved_retry_budget,
+                ):
                     retry_mode = _retry_mode_for_error(
                         error_info,
                         use_json_mode=use_json_mode,
@@ -431,8 +482,10 @@ class LLMClient:
                     retry_events=retry_events,
                     attempt_count=attempt_number,
                     duration_ms=_elapsed_ms(total_started_at),
-                    retries_configured=self.bad_response_retries,
-                    provider_retries_configured=self.provider_retries,
+                    provider_retries_configured=resolved_retry_budget.provider_retries,
+                    bad_response_retries_configured=(
+                        resolved_retry_budget.bad_response_retries
+                    ),
                 )
 
             record = LLMCallRecord(
@@ -542,12 +595,16 @@ class LLMClient:
     def _should_retry_error(
         self,
         error_info: ProviderErrorInfo,
-        retry_events: Sequence[dict[str, Any]],
+                retry_events: Sequence[dict[str, Any]],
+        retry_budget: RetryBudget,
     ) -> bool:
         if error_info.error_type in _BAD_RESPONSE_ERROR_TYPES:
-            return self._bad_response_retry_count(retry_events) < self.bad_response_retries
+            return (
+                self._bad_response_retry_count(retry_events)
+                < retry_budget.bad_response_retries
+            )
         if error_info.error_type in _PROVIDER_RETRY_ERROR_TYPES:
-            return self._provider_retry_count(retry_events) < self.provider_retries
+            return self._provider_retry_count(retry_events) < retry_budget.provider_retries
         return False
 
     def _retry_after_seconds(
@@ -597,6 +654,9 @@ class LLMClient:
             return {}
         return {str(key): item for key, item in value.items()}
 
+    def _retry_budget_for_prompt(self, prompt_name: str) -> RetryBudget | None:
+        return self.prompt_retry_budgets.get(prompt_name)
+
 
 def _elapsed_ms(started_at: float) -> float:
     return round(max(0.0, time.monotonic() - started_at) * 1000.0, 3)
@@ -606,17 +666,23 @@ def _provider_request_metadata(
     *,
     prompt_name: str,
     prompt_template_version: str,
+    provider: str,
     model: str,
     temperature: float,
     max_tokens: int,
     response_format: Mapping[str, object] | None,
+    input_chars: int,
+    rendered_prompt_chars: int,
 ) -> dict[str, Any]:
     return {
         "request_model": model,
+        "request_provider": provider,
         "request_prompt_name": prompt_name,
         "request_prompt_version": prompt_template_version,
         "request_max_tokens": max_tokens,
         "request_temperature": temperature,
+        "request_input_chars": input_chars,
+        "request_rendered_prompt_chars": rendered_prompt_chars,
         "request_response_format_enabled": response_format is not None,
         "request_response_format": dict(response_format) if response_format is not None else None,
     }
@@ -627,6 +693,46 @@ def _provider_response_metadata(provider: Any) -> dict[str, Any]:
     if not isinstance(metadata, Mapping):
         return {}
     return {str(key): value for key, value in metadata.items()}
+
+
+def _with_error_metadata(
+    error_info: ProviderErrorInfo,
+    metadata: Mapping[str, Any],
+) -> ProviderErrorInfo:
+    details = dict(metadata)
+    details.update(error_info.details)
+    return ProviderErrorInfo(
+        error_type=error_info.error_type,
+        message=error_info.message,
+        status_code=error_info.status_code,
+        provider_code=error_info.provider_code,
+        retryable=error_info.retryable,
+        details=details,
+    )
+
+
+def _normalize_prompt_retry_budgets(
+    budgets: Mapping[str, RetryBudget | Mapping[str, int]] | None,
+) -> dict[str, RetryBudget]:
+    normalized: dict[str, RetryBudget] = {}
+    if budgets is None:
+        return normalized
+    for prompt_name, budget in budgets.items():
+        if isinstance(budget, RetryBudget):
+            retry_budget = budget
+        elif isinstance(budget, Mapping):
+            retry_budget = RetryBudget(
+                provider_retries=int(budget.get("provider_retries", 0)),
+                bad_response_retries=int(budget.get("bad_response_retries", 0)),
+            )
+        else:
+            raise ValueError("prompt retry budget must be RetryBudget or mapping")
+        if retry_budget.provider_retries < 0:
+            raise ValueError("provider_retries must be at least 0")
+        if retry_budget.bad_response_retries < 0:
+            raise ValueError("bad_response_retries must be at least 0")
+        normalized[str(prompt_name)] = retry_budget
+    return normalized
 
 
 def _coerce_response_text(raw_response: Any) -> str:
@@ -801,10 +907,13 @@ def _retry_event(
         "raw_response_prefix",
         "content_prefix",
         "request_model",
+        "request_provider",
         "request_prompt_name",
         "request_prompt_version",
         "request_max_tokens",
         "request_temperature",
+        "request_input_chars",
+        "request_rendered_prompt_chars",
         "request_response_format_enabled",
         "request_response_format",
     ):
@@ -829,8 +938,8 @@ def _with_retry_metadata(
     retry_events: Sequence[dict[str, Any]],
     attempt_count: int,
     duration_ms: float,
-    retries_configured: int,
     provider_retries_configured: int,
+    bad_response_retries_configured: int,
 ) -> ProviderErrorInfo:
     details = dict(error_info.details)
     details.update(
@@ -841,7 +950,7 @@ def _with_retry_metadata(
                 for event in retry_events
                 if event.get("error_type") in _BAD_RESPONSE_ERROR_TYPES
             ),
-            "llm_bad_response_retries_configured": retries_configured,
+            "llm_bad_response_retries_configured": bad_response_retries_configured,
             "llm_provider_retry_count": sum(
                 1
                 for event in retry_events
@@ -868,8 +977,8 @@ def _raise_response_error_with_retry_metadata(
     retry_events: Sequence[dict[str, Any]],
     attempt_count: int,
     duration_ms: float,
-    retries_configured: int,
     provider_retries_configured: int,
+    bad_response_retries_configured: int,
 ) -> None:
     error_info = exc.error_info or ProviderErrorInfo(
         error_type=PROVIDER_BAD_RESPONSE,
@@ -881,8 +990,8 @@ def _raise_response_error_with_retry_metadata(
         retry_events=retry_events,
         attempt_count=attempt_count,
         duration_ms=duration_ms,
-        retries_configured=retries_configured,
         provider_retries_configured=provider_retries_configured,
+        bad_response_retries_configured=bad_response_retries_configured,
     )
     raise exc.__class__(str(exc), error_info=augmented_info) from exc.__cause__
 
@@ -895,4 +1004,5 @@ __all__: Sequence[str] = (
     "LLMResponseError",
     "LLMResponseSchemaError",
     "MalformedLLMResponseError",
+    "RetryBudget",
 )

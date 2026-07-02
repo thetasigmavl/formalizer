@@ -10,8 +10,8 @@ Input: `canonical_english`, optional `domain_hint`.
 
 Return compact JSON. Do not include domain-specific expanded IR blocks unless
 the input domain requires them. For probability/random-walk, record ambiguity
-and high-level `semantic_ir` in the base normalizer; detailed `probability_ir`
-is handled by a domain enrichment prompt.
+and high-level `semantic_ir` in the base normalizer; detailed probability IR is
+handled by a domain enrichment prompt.
 
 Semantic IR requirements:
 - Preserve quantifier order/scope and separate assumptions from conclusion.
