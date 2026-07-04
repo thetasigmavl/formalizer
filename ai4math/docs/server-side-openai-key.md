@@ -51,6 +51,9 @@ AI4MATH_OPENAI_MODEL=gpt-5.5
 AI4MATH_OPENAI_BASE_URL=
 AI4MATH_OPENAI_ORG_ID=
 AI4MATH_OPENAI_PROJECT_ID=
+AI4MATH_FORMALIZER_MODEL=
+AI4MATH_FORMALIZER_FALLBACK_MODELS=
+AI4MATH_FORMALIZER_MAX_TOKENS=1024
 AI4MATH_LLM_TEMPERATURE=0
 AI4MATH_LLM_TIMEOUT_SECONDS=60
 # SQLite local/single-host persistence. For single-machine deployment, prefer an absolute
@@ -78,6 +81,11 @@ AI4MATH_RATE_LIMIT_BURST=30
 # Server-side provider key placeholder only. Do not commit real keys.
 OPENAI_API_KEY=replace-with-server-side-project-key
 ```
+
+Formalizer-only model overrides and fallback models are optional and should be
+configured only after a sanitized provider replay proves the alternate model
+works on the same `base_url`; they do not increase global timeout or retry
+budgets.
 
 Create the local secret file manually:
 

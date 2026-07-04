@@ -23,6 +23,7 @@ from app.core.formalization_context import (
     compress_retrieved_candidates_for_formalizer,
     formalizer_payload_size_metadata,
 )
+from app.core.formalizer_routes import FormalizerRoute, build_formalizer_routes
 from app.core.llm_factory import create_llm_client
 from app.core.normalization_policy import (
     decide_normalization_policy,
@@ -895,6 +896,10 @@ class FormalizationPipeline:
         else:
             self.lean_checker = lean_checker
         self.settings = resolved_settings or AppSettings()
+        self.formalizer_routes = build_formalizer_routes(
+            settings=self.settings,
+            primary_llm_client=self.llm_client,
+        )
         self.validator = validator or SemanticValidator(self.llm_client)
         self._retrieval_service = retrieval_service
         self.repair_policy = repair_policy or RepairPolicy()
@@ -1043,6 +1048,7 @@ class FormalizationPipeline:
                     normalized_intent=compact_normalized_intent,
                     retrieved_candidates=compressed_retrieved_candidates,
                     formalization_context=formalization_context,
+                    max_candidates=request.max_candidates,
                 )
                 formalizer_size_metadata = formalizer_payload_size_metadata(
                     request_dict=formalizer_request.to_dict(),
@@ -1051,21 +1057,34 @@ class FormalizationPipeline:
                     formalization_context=formalization_context,
                     requested_candidate_count=request.max_candidates,
                 )
+                primary_route = self.formalizer_routes[0]
+                formalizer_max_tokens = _formalizer_max_tokens(
+                    self.settings,
+                    request.max_candidates,
+                )
                 formalizer_diagnostics = _formalizer_diagnostics_metadata(
-                    self.llm_client.request_diagnostics(
+                    primary_route.llm_client.request_diagnostics(
                         "formalizer",
                         formalizer_request,
+                        max_tokens=formalizer_max_tokens,
                     ),
                     formalizer_size_metadata,
                 )
                 current_llm_diagnostics = formalizer_diagnostics
                 stage.metadata.update(formalizer_diagnostics)
+                stage.metadata["formalizer_route_count"] = len(self.formalizer_routes)
+                stage.metadata["formalizer_route_models"] = [
+                    route.model for route in self.formalizer_routes
+                ]
+                stage.metadata["formalizer_max_tokens"] = formalizer_max_tokens
                 try:
-                    formalized, cache_hit = self._cached_llm_call(
-                        run_cache,
-                        "formalizer",
-                        lambda: self.llm_client.formalize(formalizer_request),
-                        formalizer_request,
+                    formalized, cache_hit, formalizer_route, route_failures = (
+                        self._formalize_with_routes(
+                            run_cache,
+                            formalizer_request,
+                            formalizer_size_metadata,
+                            formalizer_max_tokens=formalizer_max_tokens,
+                        )
                     )
                 except LLMProviderCallError as exc:
                     provider_error_info = _provider_error_info_from_exception(exc)
@@ -1074,6 +1093,9 @@ class FormalizationPipeline:
                         provider_error_info,
                         diagnostics=current_llm_diagnostics,
                     )
+                    route_failures = _route_failures_from_exception(exc)
+                    if route_failures:
+                        error_details["formalizer_route_failures"] = route_failures
                     task.add_error(
                         stage="formalize",
                         message=_provider_failure_message(provider_error_info),
@@ -1095,6 +1117,8 @@ class FormalizationPipeline:
                             diagnostics=current_llm_diagnostics,
                         )
                     )
+                    if route_failures:
+                        stage.metadata["formalizer_route_failures"] = route_failures
                     continuation_metadata = self._continue_after_formalizer_failure(
                         task,
                         request_max_candidates=request.max_candidates,
@@ -1133,6 +1157,9 @@ class FormalizationPipeline:
                         provider_error_info,
                         diagnostics=current_llm_diagnostics,
                     )
+                    route_failures = _route_failures_from_exception(exc)
+                    if route_failures:
+                        error_details["formalizer_route_failures"] = route_failures
                     task.add_error(
                         stage="formalize",
                         message="LLM response could not be parsed",
@@ -1151,6 +1178,8 @@ class FormalizationPipeline:
                             diagnostics=current_llm_diagnostics,
                         )
                     )
+                    if route_failures:
+                        stage.metadata["formalizer_route_failures"] = route_failures
                     continuation_metadata = self._continue_after_formalizer_failure(
                         task,
                         request_max_candidates=request.max_candidates,
@@ -1174,15 +1203,19 @@ class FormalizationPipeline:
                     stage.metadata.update(
                         _llm_stage_metadata(formalized.record, cache_hit)
                     )
+                    stage.metadata["formalizer_route"] = formalizer_route.name
+                    stage.metadata["formalizer_route_model"] = formalizer_route.model
+                    stage.metadata["formalizer_route_failures"] = route_failures
                     if "rendered_prompt_chars" in stage.metadata:
                         stage.metadata["formalizer_prompt_chars"] = stage.metadata[
                             "rendered_prompt_chars"
                         ]
                     formalizer_call_record = _record_to_dict(formalized.record)
-                    if current_llm_diagnostics:
-                        formalizer_call_record.update(
-                            _safe_timing_metadata(current_llm_diagnostics)
-                        )
+                    formalizer_call_record.update(
+                        _safe_timing_metadata(formalizer_size_metadata)
+                    )
+                    formalizer_call_record["formalizer_route"] = formalizer_route.name
+                    formalizer_call_record["formalizer_route_failures"] = route_failures
                     task.llm_calls.append(formalizer_call_record)
                     formalizer_provenance = _candidate_provenance(formalized.record)
                     task.candidates = [
@@ -1994,6 +2027,57 @@ class FormalizationPipeline:
             "formalizer_continuation_llm_used": False,
         }
 
+    def _formalize_with_routes(
+        self,
+        run_cache: JsonDict,
+        request: FormalizerRequest,
+        size_metadata: Mapping[str, Any],
+        *,
+        formalizer_max_tokens: int | None,
+    ) -> tuple[
+        LLMCallResult[Any],
+        bool,
+        FormalizerRoute,
+        list[JsonDict],
+    ]:
+        route_failures: list[JsonDict] = []
+        last_exc: LLMProviderCallError | LLMResponseError | None = None
+        for route in self.formalizer_routes:
+            route_diagnostics = _formalizer_diagnostics_metadata(
+                route.llm_client.request_diagnostics(
+                    "formalizer",
+                    request,
+                    max_tokens=formalizer_max_tokens,
+                ),
+                size_metadata,
+            )
+            try:
+                result, cache_hit = self._cached_llm_call(
+                    run_cache,
+                    _formalizer_route_cache_name(route),
+                    lambda route=route: route.llm_client.formalize(
+                        request,
+                        max_tokens=formalizer_max_tokens,
+                    ),
+                    request,
+                )
+            except (LLMProviderCallError, LLMResponseError) as exc:
+                last_exc = exc
+                route_failures.append(
+                    _formalizer_route_failure_metadata(
+                        route=route,
+                        exc=exc,
+                        diagnostics=route_diagnostics,
+                    )
+                )
+                continue
+            return result, cache_hit, route, route_failures
+
+        if last_exc is None:
+            raise RuntimeError("formalizer route list must contain at least one route")
+        _attach_formalizer_route_failures(last_exc, route_failures)
+        raise last_exc
+
     def _trusted_retrieval_candidates_for_formalizer_failure(
         self,
         task: FormalizationTask,
@@ -2541,6 +2625,80 @@ def _formalizer_diagnostics_metadata(
     if "input_chars" in metadata:
         metadata["formalizer_request_input_chars"] = metadata["input_chars"]
     return metadata
+
+
+def _formalizer_max_tokens(
+    settings: AppSettings,
+    requested_candidate_count: int,
+) -> int | None:
+    if settings.formalizer_max_tokens is not None:
+        return settings.formalizer_max_tokens
+    if requested_candidate_count <= 1:
+        return 1024
+    if requested_candidate_count <= 2:
+        return 1536
+    return None
+
+
+def _formalizer_route_cache_name(route: FormalizerRoute) -> str:
+    if route.is_primary:
+        return "formalizer"
+    safe_model = re.sub(r"[^A-Za-z0-9_.-]+", "_", route.model).strip("_")
+    return f"formalizer:{route.name}:{safe_model or 'model'}"
+
+
+def _formalizer_route_failure_metadata(
+    *,
+    route: FormalizerRoute,
+    exc: LLMProviderCallError | LLMResponseError,
+    diagnostics: Mapping[str, Any],
+) -> JsonDict:
+    error_info = _provider_error_info_from_exception(exc)
+    error_type = (
+        _llm_response_error_type(exc, error_info)
+        if isinstance(exc, LLMResponseError)
+        else error_info.error_type
+        if error_info is not None
+        else exc.__class__.__name__
+    )
+    metadata = {
+        "route": route.name,
+        "model": route.model,
+        "is_primary": route.is_primary,
+        "error_type": error_type,
+        **_safe_timing_metadata(diagnostics),
+    }
+    if error_info is not None:
+        details = dict(error_info.details)
+        metadata.update(
+            {
+                "provider_status_code": error_info.status_code,
+                "provider_code": error_info.provider_code,
+                "attempt_count": details.get("llm_attempt_count"),
+                "provider_retry_count": details.get("llm_provider_retry_count"),
+                "bad_response_retry_count": details.get(
+                    "llm_bad_response_retry_count"
+                ),
+                "elapsed_ms": details.get("llm_total_duration_ms"),
+            }
+        )
+    return _safe_timing_metadata(metadata)
+
+
+def _attach_formalizer_route_failures(
+    exc: LLMProviderCallError | LLMResponseError,
+    route_failures: list[JsonDict],
+) -> None:
+    setattr(exc, "formalizer_route_failures", list(route_failures))
+
+
+def _route_failures_from_exception(
+    exc: LLMProviderCallError | LLMResponseError,
+) -> list[JsonDict]:
+    value = getattr(exc, "formalizer_route_failures", None)
+    if not isinstance(value, list):
+        return []
+    return [dict(item) for item in value if isinstance(item, Mapping)]
 
 
 def _llm_failure_stage(current_llm_stage: str | None) -> str:

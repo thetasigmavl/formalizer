@@ -160,6 +160,42 @@ def nonzero_lean_checker(lean_code: str) -> LeanCheckResult:
     )
 
 
+class RouteAwareProvider:
+    provider_name = "openai"
+
+    def __init__(self, *, model_name: str) -> None:
+        self.model_name = model_name
+        self.calls: list[MockLLMProviderCall] = []
+
+    def complete(
+        self,
+        *,
+        prompt_name: str,
+        prompt: str,
+        temperature: float,
+        max_tokens: int,
+        response_format=None,
+    ) -> str:
+        self.calls.append(
+            MockLLMProviderCall(
+                prompt_name=prompt_name,
+                prompt=prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format=response_format,
+            )
+        )
+        if prompt_name == "formalizer" and self.model_name == "primary-model":
+            raise TimeoutError("primary formalizer timed out")
+        return MockLLMProvider().complete(
+            prompt_name=prompt_name,
+            prompt=prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=response_format,
+        )
+
+
 def lean_result_dict(
     *,
     passed: bool,
@@ -1682,6 +1718,82 @@ class FormalizeApiTests(unittest.TestCase):
             "formalizer",
             [call["prompt_name"] for call in task.llm_calls],
         )
+
+    def test_formalizer_configured_route_fallback_returns_candidate_after_primary_timeout(self) -> None:
+        settings = AppSettings(
+            llm_provider="openai",
+            openai_api_key="unit-test-token",
+            openai_model="primary-model",
+            formalizer_fallback_models=("fallback-model",),
+            formalizer_max_tokens=1024,
+        )
+        primary_provider = RouteAwareProvider(model_name="primary-model")
+        fallback_provider = RouteAwareProvider(model_name="fallback-model")
+
+        def fake_create_llm_client(route_settings: AppSettings) -> LLMClient:
+            model = route_settings.openai_model
+            provider = (
+                primary_provider
+                if model == "primary-model"
+                else fallback_provider
+            )
+            return LLMClient(provider, retry_backoff_seconds=0.0)
+
+        with patch(
+            "app.core.formalizer_routes.create_llm_client",
+            side_effect=fake_create_llm_client,
+        ):
+            pipeline = FormalizationPipeline(
+                store=InMemoryTaskStore(),
+                llm_client=LLMClient(primary_provider, retry_backoff_seconds=0.0),
+                lean_checker=passing_lean_checker,
+                settings=settings,
+            )
+
+        task = pipeline.run(
+            FormalizationInput(
+                problem="The sum of the first n odd numbers is n squared.",
+                domain_hint="number_theory",
+                max_candidates=1,
+            )
+        )
+
+        self.assertEqual(task.status, TaskStatus.HUMAN_REVIEW)
+        self.assertEqual(len(task.candidates), 1)
+        primary_formalizer_calls = [
+            call for call in primary_provider.calls if call.prompt_name == "formalizer"
+        ]
+        fallback_formalizer_calls = [
+            call for call in fallback_provider.calls if call.prompt_name == "formalizer"
+        ]
+        self.assertEqual(len(primary_formalizer_calls), 1)
+        self.assertEqual(len(fallback_formalizer_calls), 1)
+        self.assertEqual(fallback_formalizer_calls[0].max_tokens, 1024)
+        self.assertIn('"max_candidates": 1', fallback_formalizer_calls[0].prompt)
+        formalizer_calls = [
+            call for call in task.llm_calls if call.get("prompt_name") == "formalizer"
+        ]
+        self.assertEqual(len(formalizer_calls), 1)
+        self.assertEqual(formalizer_calls[0]["model"], "fallback-model")
+        self.assertEqual(formalizer_calls[0]["formalizer_route"], "fallback_1")
+        self.assertEqual(
+            formalizer_calls[0]["formalizer_route_failures"][0]["model"],
+            "primary-model",
+        )
+        stage_by_name = {
+            stage["name"]: stage
+            for stage in task.timings["stages"]
+        }
+        formalize_stage = stage_by_name["formalize"]
+        self.assertEqual(formalize_stage["formalizer_route"], "fallback_1")
+        self.assertEqual(formalize_stage["formalizer_route_model"], "fallback-model")
+        self.assertEqual(
+            formalize_stage["formalizer_route_failures"][0]["error_type"],
+            PROVIDER_TIMEOUT,
+        )
+        self.assertEqual(stage_by_name["lean_check"]["candidate_count"], 1)
+        self.assertEqual(stage_by_name["validation"]["candidate_count"], 1)
+        self.assertEqual(task.validation_verdict, "HUMAN_REVIEW")
 
     def test_task_llm_and_timing_metadata_are_compact_and_sanitized(self) -> None:
         asyncio.run(self._test_task_llm_and_timing_metadata_are_compact_and_sanitized())

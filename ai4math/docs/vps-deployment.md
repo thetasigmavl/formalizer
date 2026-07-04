@@ -362,6 +362,9 @@ AI4MATH_LLM_PROVIDER=openai
 OPENAI_API_KEY=replace-with-server-side-provider-key
 AI4MATH_OPENAI_BASE_URL=https://provider.example/v1
 AI4MATH_OPENAI_MODEL=gpt-5.5
+AI4MATH_FORMALIZER_MODEL=
+AI4MATH_FORMALIZER_FALLBACK_MODELS=
+AI4MATH_FORMALIZER_MAX_TOKENS=1024
 AI4MATH_LLM_BAD_RESPONSE_RETRIES=1
 
 AI4MATH_REQUIRE_API_KEY=false
@@ -392,6 +395,12 @@ VITE_AI4MATH_API_BASE_URL=
 
 `OPENAI_API_KEY` is the backend/server-side LLM provider key. It belongs only
 in the backend container environment. Browsers and API users never receive it.
+
+`AI4MATH_FORMALIZER_MODEL` and
+`AI4MATH_FORMALIZER_FALLBACK_MODELS` are formalizer-only. Populate them only
+with models verified on the same provider/base URL. They do not increase
+global timeouts or retries and do not affect canonicalizer, repair, critic,
+Lean checking, semantic validation, or human review gates.
 
 Public website mode uses `AI4MATH_REQUIRE_API_KEY=false` plus rate limiting.
 Users only enter math problems; the frontend does not read, store, or send

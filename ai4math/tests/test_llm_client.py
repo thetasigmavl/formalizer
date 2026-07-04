@@ -320,7 +320,7 @@ class LLMClientTests(unittest.TestCase):
         prompt = load_prompt("formalizer")
         normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v13")
+        self.assertEqual(prompt.version, "v14")
         self.assertLess(len(prompt.text), 3500)
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
@@ -329,7 +329,7 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("Imports are suggestions for checking", prompt.text)
         self.assertIn("candidate_api_hints", prompt.text)
         self.assertIn(
-            "not as permission to invent field projections",
+            "not permission to invent field projections",
             normalized_text,
         )
         self.assertIn("Do not generate a proof", prompt.text)
@@ -337,6 +337,9 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("Preserve the canonical theorem statement", normalized_text)
         self.assertIn("formalization_context", prompt.text)
         self.assertIn("retrieved_candidates", prompt.text)
+        self.assertIn("max_candidates", prompt.text)
+        self.assertIn("Return at most `max_candidates`", prompt.text)
+        self.assertIn("return one best candidate", prompt.text)
         self.assertIn("The theorem body must be proof-placeholder style", prompt.text)
         self.assertIn("fresh `Is*`/`Has*` predicate parameters", prompt.text)
         self.assertIn("low-confidence", prompt.text)
