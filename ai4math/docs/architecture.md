@@ -3,8 +3,8 @@
 ## System Goal
 
 Translate Chinese or English natural-language mathematical theorem statements
-into Lean 4 theorem statements using Mathlib. The MVP validates statements but
-does not generate proofs.
+into Lean 4 theorem statements using Mathlib. AI4Math validates theorem
+statements but does not generate proofs.
 
 The target workflow is:
 
@@ -32,13 +32,17 @@ flowchart TB
 
     ORCH --> LANG["Language Detector"]
     LANG --> CANON["Canonicalizer<br/>standard English theorem"]
-    CANON --> NORM["Intent Normalizer<br/>variables, assumptions, claim"]
+    CANON --> NORM["Base Normalizer<br/>legacy intent + compact Semantic IR"]
+    NORM --> POLICY["Normalization Policy<br/>deterministic enrichment routing"]
+    POLICY --> PROB["Probability Enrichment<br/>random-walk / Polya only"]
 
-    NORM --> RET["Retriever"]
-    RET --> LDB["Trusted Local DB"]
-    RET --> VDB["Vector Index<br/>pgvector"]
-    RET --> LS["LeanSearch / Loogle"]
-    RET --> MATHLIB["Local Mathlib Search"]
+    POLICY --> RET["Retriever"]
+    PROB --> RET
+    RET --> LDB["Human-Accepted Local DB<br/>accepted_formalizations"]
+    RET --> LOOGLE["Optional Loogle<br/>when configured"]
+    RET -. future .-> VDB["Vector Index<br/>pgvector / embeddings"]
+    RET -. future .-> LS["LeanSearch"]
+    RET -. future .-> MATHLIB["Local Mathlib Search"]
 
     RET --> FORM["LLM Formalizer<br/>GPT-5.5 via client abstraction"]
     FORM --> CANDS["Lean theorem candidates"]
@@ -70,10 +74,11 @@ flowchart TB
 |---|---|---|
 | API | `app/api` | HTTP routes for formalization, candidates, review |
 | Core | `app/core` | Pipeline orchestration and task state |
+| Normalization Policy | `app/core/normalization_policy.py` | Deterministic base/enrichment routing |
 | LLM | `app/llm` | Provider abstraction, prompt execution, JSON parsing |
 | Prompts | `app/llm/prompts` | Versioned prompt templates |
 | Lean | `app/lean` | Candidate sanitization, Lean execution, error parsing |
-| Retrieval | `app/retrieval` | Trusted DB, vector search, LeanSearch, Loogle, Mathlib search |
+| Retrieval | `app/retrieval` | Human-accepted local DB, optional Loogle, future vector/search integrations |
 | Validation | `app/validation` | Hard gates, semantic checks, scoring |
 | DB | `app/db` | Models, sessions, migrations, repository helpers |
 | Workers | `app/workers` | Background pipeline and batch jobs |
@@ -83,19 +88,21 @@ flowchart TB
 
 ## Lean Runtime Boundary
 
-The current Lean checker uses an explicit backend interface. The default and
-only implemented backend is `subprocess`: each candidate is sanitized, written
-to `.ai4math_tmp/candidate_*/Candidate.lean`, and checked with
-`lake env lean ...` inside the configured Lake project. Only
-`PASS_WITH_SORRY` passes the Lean hard gate.
+The current Lean checker uses an explicit backend interface. The default
+backend is `subprocess`: each candidate is sanitized, written to
+`.ai4math_tmp/candidate_*/Candidate.lean`, and checked with real Lean inside
+the configured Lake project. Simple Init-safe statements may use direct
+`lean`; other statements use `lake env lean ...`. Only `PASS_WITH_SORRY`
+passes the Lean hard gate.
 
 P2C keeps the same architecture boundary but designs a faster backend:
 
 ```mermaid
 flowchart LR
     PIPE["Pipeline<br/>check_lean_candidates"] --> APIB["Lean checker backend interface"]
-    APIB --> SUB["Subprocess backend<br/>lake env lean per candidate"]
-    APIB -. future .-> SVC["Lean checker service / worker<br/>bounded queue"]
+    APIB --> SUB["Subprocess backend<br/>direct lean or lake env lean"]
+    APIB -. experimental .-> WKR["JSON-lines worker backend<br/>protocol/isolation only"]
+    APIB -. future .-> SVC["Lean checker service<br/>bounded queue"]
     SVC -. future .-> WARM["Long-lived warm Lean runtime<br/>Mathlib loaded once if proven"]
     SUB --> RESULT["LeanCheckResult"]
     WARM --> RESULT
@@ -105,17 +112,39 @@ flowchart LR
 The backend choice must not change validation semantics. `TIMEOUT`,
 `SYNTAX_ERROR`, import errors, unknown identifiers, type errors, and checker
 crashes remain failures. `AI4MATH_LEAN_CHECKER_BACKEND` defaults to
-`subprocess`; unknown backend values fail closed. Any future long-lived worker
+`subprocess`; unknown backend values fail closed. The current `worker` backend
+is an opt-in protocol/isolation experiment, not a proven warm Mathlib latency
+fix. Any future long-lived worker
 must isolate candidates so that declarations, options, namespaces, or
 diagnostics from one request cannot affect another. See
 `docs/lean-runtime-architecture.md` for the P2C design.
 
-The current `worker` backend is a protocol/isolation experiment, not a proven
-warm Mathlib server. It still must not be used as evidence that Mathlib import
-startup is amortized. The production latency optimization path is import
-minimization inside the subprocess checker: generated imports, curated
-catalog imports, Semantic-IR/retrieval domain imports, then an explicitly
-reported full `Mathlib` fallback only when policy allows it.
+The production latency optimization path is import minimization inside the
+subprocess checker: generated imports, curated catalog imports,
+Semantic-IR/retrieval domain imports, then an explicitly reported full
+`Mathlib` fallback only when policy allows it.
+
+## Normalization Boundary
+
+Every task first calls the compact base normalizer. It preserves legacy
+normalized intent fields and produces compact `semantic_ir`. It must not carry
+domain-specific expanded schemas for every request.
+
+`app.core.normalization_policy` then performs a non-LLM routing decision. It
+keeps ordinary algebra, number theory, geometry, inequalities, and basic
+analysis on the base path. It calls `normalizer_probability` only for clear
+probability, stochastic-process, random-walk, Polya, Markov, recurrence,
+transience, or almost-sure signals from the domain hint, base normalized
+intent, Semantic IR domain tags, canonical English, or original problem text.
+
+Base normalize failure is terminal because later stages cannot be trusted
+without normalized intent. Probability enrichment failure is non-terminal for
+the pipeline: the base intent is retained, a warning/error is recorded, and
+validation remains conservative so the task cannot silently become trusted.
+
+Normalizer retry budgets are prompt-specific. The current defaults are zero
+provider retries for both `normalizer` and `normalizer_probability`; the base
+normalizer keeps one lightweight bad-response retry for schema/JSON recovery.
 
 ## Formalize Queue Boundary
 
@@ -264,15 +293,15 @@ flowchart LR
     RAW -. weak experimental use only .-> EXP["experiments"]
     WEAK -. weak retrieval only .-> RET["retrieval context"]
     TRUSTED --> FEW["few-shot prompts"]
-    TRUSTED --> VEC["vector search"]
+    TRUSTED -. future .-> VEC["vector search"]
     TRUSTED --> BENCH["benchmarks when curated"]
 ```
 
 Only human acceptance can create trusted examples.
 
-## MVP Guarantees
+## System Guarantees
 
-The MVP should guarantee:
+The system should guarantee:
 
 - Each generated candidate has a reproducible Lean check result.
 - Each candidate has a validation report.
@@ -280,7 +309,7 @@ The MVP should guarantee:
   intent, Lean theorem, retrieved context, and validation warnings.
 - Accepted candidates are stored separately from unreviewed candidates.
 
-The MVP does not guarantee:
+The system does not guarantee:
 
 - A full proof.
 - Complete semantic certainty.

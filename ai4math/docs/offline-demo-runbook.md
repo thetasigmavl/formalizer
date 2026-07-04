@@ -1,8 +1,8 @@
 # Offline Demo Runbook
 
-This runbook demonstrates the current MVP without real OpenAI, real Loogle, or
-a real Lean cache. It uses the mock LLM provider, disabled external retrieval,
-SQLite persistence, and the benchmark runner's fake Lean checker path. The WSL
+This runbook demonstrates AI4Math without real OpenAI, real Loogle, or a real
+Lean cache. It uses the mock LLM provider, disabled external retrieval, SQLite
+persistence, and the benchmark runner's fake Lean checker path. The WSL
 `/mnt/d` Mathlib performance issue only affects live Lean checks, not this
 mock/fake offline path.
 
@@ -15,7 +15,7 @@ This offline runbook is for reproducible local demonstrations with no real
 OpenAI-compatible request, no real Loogle request, and no required Lean cache.
 It remains useful for tests, demos, and regression checks.
 
-The backend MVP also has a separate manual live smoke result: with server-side
+The backend also has a separate manual live smoke result: with server-side
 OpenAI-compatible provider config, product API key auth, external retrieval
 disabled, and `AI4MATH_LEAN_PROJECT_DIR` pointing to a prepared
 Linux-filesystem Lake project, the odd-sum path reached `PASS_WITH_SORRY`,
@@ -104,7 +104,7 @@ can be slower than one on the Linux filesystem; if checks remain consistently
 slow, keep the Lean project/cache under a Linux path such as `$HOME/...` and
 point `AI4MATH_LEAN_PROJECT_DIR` there. `TIMEOUT` is still a failed Lean hard
 gate. This runbook does not migrate any Lean directories; use
-`docs/lean-live-checker-setup.md` for manual live-check setup and direct
+`docs/lean-runtime-architecture.md` for manual live-check setup and direct
 `lake env lean` smoke commands.
 
 Hermetic full-flow smoke without a server or real Lean cache:
@@ -388,4 +388,5 @@ rm benchmarks/reports/*.json benchmarks/reports/*.md
 - This offline demo does not prove live Loogle works.
 - This offline demo does not include a frontend.
 - This offline demo does not generate proofs.
-- This offline demo validates the MVP flow with mock/fake offline components.
+- This offline demo validates the theorem-statement flow with mock/fake
+  offline components.

@@ -408,7 +408,7 @@
   prove public `/formalize` is faster because real LLM candidates may still
   contain `import Mathlib`, which requires safe minimization or fallback.
 - P2C.6 safe narrow-import support is connected to the real candidate
-  generation path without changing production defaults. The formalizer prompt
+  generation path. The formalizer prompt
   now asks for top-level imports plus an `imports` list, preferring safe
   narrower imports only when known and otherwise using `Mathlib`. The
   formalizer schema keeps `imports` backward-compatible as optional. The
@@ -416,8 +416,9 @@
   under `Mathlib`, `Std`, or `Init` to the Lean code sent to the checker;
   unsafe or missing suggestions remain untrusted and are ignored by that
   overlay. The checker still sanitizes every candidate and
-  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` remains the production default and
-  rollback value. The opt-in `generated_with_mathlib_fallback` strategy still
+  `AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback` is the
+  current recommendation, with `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` as the
+  rollback value. The generated fallback strategy still
   accepts only generated-import `PASS_WITH_SORRY`; generated-import
   `TIMEOUT`, `SYNTAX_ERROR`, import/type errors, nonzero exits, `OTHER_ERROR`,
   and worker crashes fall back to full Mathlib and remain failures if fallback
@@ -435,10 +436,12 @@
   `candidate_for_opt_in`, `fallback_required`, or `not_ready`. This is direct
   Lean checker only: it does not call live `/formalize`, LLM providers, Loogle,
   review endpoints, or trusted write paths, and it does not prove public
-  `/formalize` latency. `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` remains the
-  production default and rollback value; `generated_with_mathlib_fallback`
-  remains opt-in. `TIMEOUT`, `SYNTAX_ERROR`, nonzero Lean exits, import/type
-  errors, `OTHER_ERROR`, and worker crashes remain failed hard gates.
+  `/formalize` latency. At the time of this phase,
+  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` was still the production default and
+  rollback value, and `generated_with_mathlib_fallback` remained opt-in. The
+  current recommendation is in the Current section. `TIMEOUT`, `SYNTAX_ERROR`,
+  nonzero Lean exits, import/type errors, `OTHER_ERROR`, and worker crashes
+  remain failed hard gates.
 - P2C.7 representative VPS direct checker benchmark has a partial operator-run
   result recorded. Report:
   `/data/p2c7-lean-import-strategy-20260607T113105Z.json`. Scope: direct Lean
@@ -458,11 +461,11 @@
   `/formalize` end-to-end latency proof. `finset_odd_sum`,
   `generated_import_fallback_probe`, and other heavier or closer-to-real cases
   did not complete in this result, so do not claim all common formalize
-  requests speed up. Production remains unchanged:
-  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`; `generated_with_mathlib_fallback`
-  remains opt-in/experimental. Later P2C.8/P2C.9 work hardens the benchmark
-  helper and adds an offline decision gate before any possible production
-  opt-in.
+  requests speed up. At the time of this benchmark, production remained on
+  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` and
+  `generated_with_mathlib_fallback` remained opt-in/experimental. Later
+  evidence changed the recommendation; see the Current section for the active
+  default and rollback value.
 - P2C.8 direct Lean import benchmark UX and safety hardening is implemented
   without changing production defaults. The direct checker benchmark now
   supports `--case-group light|representative|heavy|all`, defaults to
@@ -499,8 +502,8 @@
   `SYNTAX_ERROR`, nonzero exits, `OTHER_ERROR`, worker crashes, baseline
   failures, insufficient speedup, and heavy/fallback/not-ready cases remain
   not eligible. The decision report is evidence for a human/operator decision,
-  not a production default switch; production remains
-  `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+  not by itself a production default switch. The active default and rollback
+  value are documented in the Current section.
 - P2C.10 Lean runtime/import-strategy phase closeout is documented. Final P2C
   status: backend abstraction, experimental worker supervisor framework, warm
   worker feasibility audit, safe generated-import strategy with full Mathlib
@@ -691,7 +694,10 @@
 ## Current
 
 - Use the mock LLM provider by default for Phase 9 benchmark tests.
-- Backend MVP status: live-validated for the core backend path
+- AI4Math is a theorem-statement formalization system, not a proof generator.
+  It generates Lean theorem statements with `by sorry`, then requires Lean
+  checking, semantic validation, and human review before trust.
+- Current core path: live-validated for
   `formalize -> LLM generation -> Lean check -> semantic validation -> human
   review -> trusted retrieval`.
 - Live provider/key setup is not the current blocker. Lean setup remains an
@@ -725,6 +731,24 @@
   benchmark evidence includes a complex `Finset` generated-import example
   around 25s versus about 526s with full `Mathlib`; this is still direct
   checker evidence, not a claim that every live `/formalize` request is fast.
+- Normalize is optimized as a lightweight base normalizer plus deterministic
+  domain enrichment. `app.core.normalization_policy` keeps ordinary algebra,
+  number theory, geometry, inequalities, and basic analysis on the base
+  normalizer. Only clear probability, stochastic-process, random-walk, Polya,
+  Markov, recurrence, transience, or almost-sure signals call
+  `normalizer_probability`.
+- Normalizer retry budgets are per prompt. The current defaults are
+  `AI4MATH_NORMALIZER_PROVIDER_RETRIES=0`,
+  `AI4MATH_NORMALIZER_BAD_RESPONSE_RETRIES=1`,
+  `AI4MATH_NORMALIZER_PROBABILITY_PROVIDER_RETRIES=0`, and
+  `AI4MATH_NORMALIZER_PROBABILITY_BAD_RESPONSE_RETRIES=0`. These do not change
+  formalizer, repair, critic, or backtranslator retry behavior.
+- Normalize timing and `llm_calls` metadata record prompt name/version,
+  provider/model, input/rendered prompt character counts, max tokens, retry
+  counts used, policy decision, enrichment status, and precise timeout,
+  schema, or response-parse error types. Base normalize failure still rejects
+  the task at stage `normalize`; probability enrichment failure keeps the base
+  intent, records a warning/error, and forces conservative validation.
 - Public async queue defaults now use
   `AI4MATH_FORMALIZE_MAX_CONCURRENT=2` and
   `AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2`. Queue worker heartbeat, complete, and
@@ -741,7 +765,7 @@
   until `HUMAN_REVIEW`, `HUMAN_ACCEPTED`, or `REJECTED`, then show the final
   status, errors, timings, Lean result, and validation report without showing
   the task as still polling.
-- Local MVP database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
+- Current local/single-host database target: SQLite via `AI4MATH_DATABASE_URL`, defaulting to
   `sqlite:///./ai4math.db`. SQLite local/dev files still use `init_db()` for
   `create_all()` plus compatibility migrations.
 - PostgreSQL migration foundation is available through Alembic. Future
@@ -756,13 +780,14 @@
 - Benchmark smoke datasets are checked in under `benchmarks/datasets/`.
   Generated benchmark reports belong under `benchmarks/reports/` and are
   ignored by git.
-- Offline MVP demo instructions live in `docs/offline-demo-runbook.md`.
+- Offline mock demo instructions live in `docs/offline-demo-runbook.md`.
 - Server-side OpenAI key setup is documented in
   `docs/server-side-openai-key.md`; `.env.local.example` is a non-secret
   template only.
-- Live Lean checker setup for WSL/Linux filesystem performance is documented
-  in `docs/lean-live-checker-setup.md`. This is separate from provider/key
-  setup; `TIMEOUT` remains a failed Lean hard gate.
+- Lean checker setup, import strategy, WSL/Linux filesystem guidance, and
+  direct checker smoke details are documented in
+  `docs/lean-runtime-architecture.md` and `docs/vps-deployment.md`. This is
+  separate from provider/key setup; `TIMEOUT` remains a failed Lean hard gate.
 - Product deployment safety is documented in
   `docs/product-deployment-safety.md`. Deployment-managed secret provisioning
   and production hardening remain deferred. P4D adds structured logs and
@@ -779,8 +804,8 @@
   included.
 - The backend exposes minimal local-dev CORS only for localhost/127.0.0.1 Vite
   origins; production origin policy remains future deployment work.
-- Single-machine deployment preparation remains documented for operators who
-  need the non-container runbook.
+- Local single-host deployment preparation remains documented for operators
+  who need the non-VPS/manual runbook.
 - VPS public HTTPS website deployment has been live-smoked at
   `https://leanformalizer.com`. Docker Compose must use both
   `AI4MATH_ENV_FILE=.env.production` and
@@ -804,7 +829,7 @@
   `backup_sqlite.example.sh` for SQLite backups and
   `healthcheck.example.sh` for non-mutating health monitoring. P4E adds
   `p4_preflight.example.sh` for offline repository checks before a future VPS
-  update. The live VPS has the MVP local backup, health-monitor, Docker
+  update. The live VPS has the local backup, health-monitor, Docker
   log-limit, and Nginx logrotate check baseline installed. Routine health
   checks should use `/health` only and must not run live `/formalize`.
 - Current public ingress posture includes the P1A Nginx abuse/cost guard for
@@ -814,7 +839,7 @@
   remains the read/polling route.
 - Current latency conclusion: public Lean-backed requests can take about 8-9
   minutes end to end on the verified small VPS because Lean/Mathlib runtime
-  dominates. Short-term acceptable MVP behavior is that the public site works
+  dominates. Current acceptable behavior is that the public site works
   but Mathlib-backed request latency can still be several minutes. The new
   direct `lean` Init-safe fast path is intended to remove the Lake/Mathlib
   cost for trivial core statements such as Nat equality; it does not claim
@@ -842,7 +867,7 @@
 - P3B concept/dependency diagnostics offline stage is complete. Validation
   reports now include `concept_diagnostics`, built from a fixture concept
   graph, normalized intent extraction, Lean/mathlib-context concept extraction,
-  and dependency/model mismatch diagnostics for MVP number-theory and
+  and dependency/model mismatch diagnostics for number-theory and
   group-theory cases. Audit Markdown and the offline CLI can opt in to compact
   concept summaries with `--include-concept-summary`. P3B remains
   metadata/report-only: it does not change production verdict thresholds, Lean
@@ -947,6 +972,9 @@
   workbench.
 - Systemd service implementation.
 - Proof generation.
+- Backtranslation data engine: Mathlib theorem statement -> informal
+  paraphrase -> filters -> optional human spot-check -> retrieval/training
+  data. It must not write directly to trusted examples.
 - pgvector and embedding retrieval.
 - LeanSearch.
 - Live Loogle external search smoke test.

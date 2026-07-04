@@ -2,10 +2,22 @@
 
 ## Purpose
 
-P2C is a design phase for reducing Lean check latency without weakening any
-AI4Math correctness boundary. P2B profiling showed that the public VPS has a
-prepared Mathlib cache, but direct `lake env lean` checks that import Mathlib
-still take about 422-488 seconds on the verified 2 vCPU / 4 GB RAM machine.
+This document describes the current Lean runtime boundary and the historical
+P2C latency work behind it. The current checker backend remains `subprocess`.
+`AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback` is the current
+default/recommendation, and `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib` is the
+rollback override. The worker backend is still experimental; a warm
+worker/service remains future work until it proves isolation, diagnostic
+parity, timeout behavior, memory bounds, and rollback readiness. Only
+`PASS_WITH_SORRY` passes the Lean hard gate.
+
+## Historical P2C Background
+
+P2C was the design and implementation phase for reducing Lean check latency
+without weakening any AI4Math correctness boundary. P2B profiling showed that
+the public VPS has a prepared Mathlib cache, but direct `lake env lean` checks
+that import Mathlib still take about 422-488 seconds on the verified 2 vCPU /
+4 GB RAM machine.
 
 The bottleneck is per-request Lean process startup plus `import Mathlib`
 loading/checking. It is not primarily DNS, HTTPS, Nginx, frontend, LLM
@@ -48,8 +60,9 @@ P2C.8 hardens the direct benchmark helper, not the production checker path.
 The helper now defaults to the `light` case group, supports
 `light|representative|heavy|all`, prints per-run progress, warns on heavy
 cases, and writes partial reports on exceptions or interruption when possible.
-This improves operator safety for measurement only; production still defaults
-to `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+This improves operator safety for measurement only. The current recommendation
+is still controlled by `AI4MATH_LEAN_IMPORT_STRATEGY`; use
+`generated_with_mathlib_fallback` by default and `mathlib` as rollback.
 
 P2C.9 adds an offline decision gate over benchmark JSON reports. It does not
 run Lean, call live providers, call Loogle, call `/formalize`, judge semantic
@@ -97,6 +110,56 @@ LLM formalizer
   -> SemanticValidator hard gates
   -> rank for HUMAN_REVIEW or REJECTED
 ```
+
+## Local And WSL Lean Project Setup
+
+Live Lean checks require a prepared Lake project and cache. The checked-in
+template lives at `app/lean/project`, but on WSL a project under `/mnt/c` or
+`/mnt/d` can be much slower for Mathlib because `lake env lean` touches many
+small files. Prefer a Linux-filesystem path such as:
+
+```bash
+export AI4MATH_LEAN_PROJECT_DIR="$HOME/ai4math-lean-project"
+export AI4MATH_LEAN_TIMEOUT_SECONDS=180
+```
+
+Prepare the project manually:
+
+```bash
+cd /mnt/d/ai4mathproject/ai4math
+mkdir -p "$HOME/ai4math-lean-project"
+cp -a app/lean/project/. "$HOME/ai4math-lean-project/"
+
+cd "$HOME/ai4math-lean-project"
+test -f lean-toolchain
+test -f lakefile.toml
+test -f lake-manifest.json
+lake update
+lake exe cache get
+# If cache artifacts are unavailable for the pinned revision:
+# lake build
+```
+
+Direct smoke before blaming `/formalize`:
+
+```bash
+cat > "$HOME/ai4math-lean-project/Candidate.lean" <<'LEAN'
+import Mathlib
+
+set_option autoImplicit false
+
+theorem ai4math_lean_smoke (n : Nat) : n = n := by
+  rfl
+LEAN
+
+cd "$HOME/ai4math-lean-project"
+lake env lean Candidate.lean
+```
+
+If the direct command times out or fails, fix the Lean project/cache first.
+Provider keys, base URLs, product auth, and Loogle are not the cause of a
+direct Lean failure. `TIMEOUT`, `SYNTAX_ERROR`, import/type errors, and checker
+crashes remain failed hard gates.
 
 ### Where Lean Code Is Created
 
@@ -441,7 +504,7 @@ long exact `/formalize` reverse-proxy timeout.
 Testing requirements: existing mocked tests plus periodic operator-owned
 direct Lean smoke checks.
 
-Assessment: acceptable short-term MVP fallback and rollback target, but not a
+Assessment: acceptable short-term fallback and rollback target, but not a
 latency solution.
 
 ### B. Larger VPS Only

@@ -8,21 +8,28 @@ formalizations.
 
 Retrieval is evidence, not proof of semantic correctness.
 
+The current main retrieval path is the human-accepted local database
+(`accepted_formalizations`, surfaced as `trusted_db` retrieval context).
+Optional external Loogle can be enabled by configuration. pgvector, embedding
+retrieval, vector similarity, LeanSearch, and live/local Mathlib declaration
+search are future or offline-facing capabilities unless a deployment explicitly
+adds them later.
+
 ## Retrieval Priority
 
 ```mermaid
 flowchart TB
     Q["Canonical English + Normalized Intent"] --> T1["1. Trusted local examples"]
-    Q --> T2["2. pgvector over trusted examples"]
-    Q --> T3["3. LeanSearch / Loogle"]
-    Q --> T4["4. Local Mathlib search"]
-    Q --> T5["5. Verified synthetic examples<br/>weak context only"]
+    Q --> T2["2. Optional Loogle<br/>when configured"]
+    Q --> T3["3. Verified synthetic examples<br/>weak context only"]
+    Q -. future .-> T4["Future pgvector / embedding similarity<br/>over accepted formalizations"]
+    Q -. future .-> T5["Future LeanSearch / local Mathlib search"]
 
     T1 --> NORM["Normalize to common result schema"]
     T2 --> NORM
     T3 --> NORM
-    T4 --> NORM
-    T5 --> NORM
+    T4 -. future .-> NORM
+    T5 -. future .-> NORM
 
     NORM --> COMPRESS["Compress context"]
     COMPRESS --> FORM["Formalizer input"]
@@ -94,7 +101,12 @@ If Semantic IR is missing or invalid, retrieval falls back to the old
 does not certify theorem equivalence and does not weaken Lean checking,
 semantic validation, or human review.
 
-## LeanSearch and Loogle
+## Optional Loogle And Future External Search
+
+Optional Loogle retrieval can be enabled by configuration and should normalize
+results into the same candidate schema as local retrieval. LeanSearch and
+other external theorem search integrations remain deferred unless explicitly
+implemented later.
 
 External search clients should:
 
@@ -104,7 +116,7 @@ External search clients should:
 - store raw payloads for reproducibility
 - normalize into the common candidate schema
 
-If LeanSearch fails, the pipeline should continue using local retrieval when
+If optional external search fails, the pipeline should continue using local retrieval when
 possible.
 
 ## Local Mathlib Search
@@ -156,9 +168,18 @@ P3D calibration allows explicit deterministic semantic-drift evidence from
 diagnostics to be blocking, but context lookup itself remains offline
 metadata.
 
-P3A closeout adds an offline audit CLI and runbook for reproducing curated
-semantic reliability reports without live retrieval. See
-`docs/p3a-semantic-reliability-runbook.md`.
+The offline audit CLI can reproduce curated semantic reliability reports
+without live retrieval:
+
+```bash
+.venv/bin/python -m app.validation.audit_cli \
+  --json-output benchmarks/reports/semantic-audit.json \
+  --markdown-output benchmarks/reports/semantic-audit.md \
+  --include-context-summary \
+  --include-concept-summary
+```
+
+Generated reports belong under `benchmarks/reports/` and are ignored by git.
 
 P3B adds concept/dependency diagnostics using a fixture concept graph. This is
 still offline validation metadata, not retrieval from a real Mathlib dependency

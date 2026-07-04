@@ -13,7 +13,13 @@ Implement separate prompt roles:
 - Backtranslator: Lean theorem -> natural-language paraphrase
 - Critic: original intent vs Lean theorem -> semantic judgment
 
-Do not combine these into one large opaque prompt in the MVP.
+Do not combine these into one large opaque prompt. Normalization is split:
+the compact base normalizer runs first, deterministic
+`app.core.normalization_policy` decides whether enrichment is needed, and
+`normalizer_probability` is used only for probability, stochastic-process,
+random-walk, Polya, Markov, recurrence, transience, or almost-sure signals.
+Ordinary algebra, number theory, geometry, inequalities, and basic analysis
+requests should stay on the base normalizer path.
 
 ## Provider Abstraction
 
@@ -60,6 +66,14 @@ or repair malformed JSON instead of guessing.
     "Use Nat for n",
     "Use Finset.range n"
   ],
+  "semantic_ir": {
+    "variables": [],
+    "quantifiers": [],
+    "assumptions": [],
+    "conclusion": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+    "theorem_family": "finite_sum_identity",
+    "validation_expectations": []
+  },
   "ambiguities": [],
   "confidence": 0.91
 }

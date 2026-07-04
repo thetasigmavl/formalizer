@@ -1,7 +1,7 @@
 # VPS Deployment Runbook
 
 This runbook documents AI4Math for a single Ubuntu VPS deployment using Docker
-Compose. It deploys the current MVP shape only: FastAPI backend, static
+Compose. It deploys the current single-host product shape: FastAPI backend, static
 frontend container, SQLite persistence, a mounted Lean/Lake/Mathlib project
 and cache, server-side LLM provider credentials, public rate limiting, and
 optional AI4Math product API key auth for controlled/internal deployments.
@@ -51,8 +51,8 @@ The full live smoke
 `HUMAN_REVIEW`, `HIGH_CONFIDENCE`, score about `0.992`, Lean
 `PASS_WITH_SORRY`, and no pipeline errors.
 
-P2D.1/P2D.2 live verification is also complete on this public VPS. The P2D.1
-async formalize queue MVP is deployed, and the P2D.2 frontend polling fix is
+P2D.1/P2D.2 live verification is also complete on this public VPS. The async
+formalize queue is deployed, and the frontend polling fix is
 deployed and passed browser live smoke. After a user submitted public
 `/formalize`, the frontend first showed an in-progress task and continued
 polling `GET /formalize/{task_id}` until the same task automatically updated
@@ -106,13 +106,13 @@ Included:
 
 - one Ubuntu VPS
 - Docker Compose backend and frontend containers
-- SQLite MVP persistence on the VPS filesystem
+- SQLite persistence on the VPS filesystem
 - Lean project/cache on the VPS Linux filesystem
 - static frontend serving through the frontend nginx container
 - public website mode where users do not enter product API keys
 - controlled/internal mode with product API key authentication
 - host Nginx reverse proxy for public HTTP/HTTPS
-- installed MVP local operations baseline on the public VPS: SQLite backup
+- installed local operations baseline on the public VPS: SQLite backup
   cron with 14-day local retention, non-mutating `/health` monitor cron,
   Docker `json-file` log limits, and Nginx logrotate dry-run/debug check
 - installed P1A host Nginx ingress abuse/cost guard for public `/formalize`
@@ -132,8 +132,7 @@ Included:
 Deferred:
 
 - switching the public VPS from SQLite to PostgreSQL
-- P1B provider/backend resilience: better provider quota/error UX,
-  backend/provider error classification, and production Redis deployment
+- production Redis deployment and provider key rotation/load balancing
 - pgvector and embedding retrieval
 - proof generation
 - live Loogle enablement
@@ -226,7 +225,8 @@ The URL above is a placeholder shape only. Do not paste real credentials into
 this file, terminal transcripts, issues, or chat. Application startup no
 longer relies on runtime `create_all()` for PostgreSQL-like databases; the
 schema must exist through Alembic before production traffic starts. The
-existing SQLite compatibility migration remains only for MVP SQLite files.
+existing SQLite compatibility migration remains only for local/VPS SQLite
+files.
 
 ## P4E Offline Preflight And Update Order
 
@@ -355,7 +355,7 @@ chmod 600 .env.production
 Edit `.env.production` on the VPS only. Do not commit it, print it, paste it
 into chat, or copy it into frontend assets.
 
-Required MVP values:
+Required current values:
 
 ```dotenv
 AI4MATH_LLM_PROVIDER=openai
@@ -761,7 +761,7 @@ coordination are still deferred.
 
 ## Start Containers
 
-Start or rebuild the MVP containers:
+Start or rebuild the containers:
 
 ```bash
 cd /opt/ai4math/app/ai4math
@@ -908,7 +908,7 @@ Default VPS SQLite file:
 /opt/ai4math/data/ai4math.db
 ```
 
-The public VPS MVP baseline has `sqlite3` installed and a daily backup cron at
+The public VPS baseline has `sqlite3` installed and a daily backup cron at
 03:17 with 14-day local retention. Manual backup through
 `deploy/backup_sqlite.example.sh` succeeded, created a backup under
 `/opt/ai4math/backups`, and `PRAGMA integrity_check` returned `ok`.
@@ -959,7 +959,7 @@ More operational detail is in `docs/ops-runbook.md`.
 
 ## Routine Health Monitoring
 
-The public VPS MVP baseline has the non-mutating health monitor installed in
+The public VPS baseline has the non-mutating health monitor installed in
 cron every five minutes. It checks `/health` only.
 
 Use only `/health` for routine uptime checks. Do not run `/formalize` from
@@ -985,7 +985,7 @@ plus a body containing `status: ok`.
 
 ## Log Safety
 
-The public VPS MVP baseline has Docker `json-file` log limits installed with
+The public VPS baseline has Docker `json-file` log limits installed with
 `max-size=10m` and `max-file=5`; Docker was restarted, AI4Math containers were
 force-recreated, and backend/frontend log configs were verified. Host Nginx
 logrotate was checked with a dry-run/debug pass.
@@ -1121,7 +1121,7 @@ P4B async queue behavior:
   `recover-running --task-id ...` are dry-run by default and only mutate queue
   rows with `--apply`
 - operators should run Alembic migrations before PostgreSQL traffic; SQLite
-  local/VPS MVP files still use the compatibility initialization path
+  local/VPS files still use the compatibility initialization path
 - Lean `TIMEOUT`, `SYNTAX_ERROR`, and other checker failures remain failed
   hard gates, and human review remains the only trusted write path
 - P4D structured logs add request ids and redacted queue/rate-limit/pipeline

@@ -62,7 +62,9 @@ sequenceDiagram
 
     User->>API: POST /formalize
     API->>DB: create formalization_task
-    API->>Pipe: start pipeline for task
+    API->>DB: enqueue formalize_queue_job
+    API-->>User: task_id + PENDING/RUNNING response
+    API->>Pipe: worker starts pipeline for task
 
     Pipe->>LLM: canonicalize input
     LLM-->>Pipe: canonical English + ambiguities
@@ -70,10 +72,15 @@ sequenceDiagram
 
     Pipe->>LLM: normalize mathematical intent
     LLM-->>Pipe: variables + assumptions + claim + Semantic IR
+    Pipe->>Pipe: deterministic normalization policy
+    opt probability/random-walk enrichment only
+        Pipe->>LLM: normalizer_probability enrichment
+        LLM-->>Pipe: enriched Semantic IR probability fields
+    end
     Pipe->>DB: save normalized_intent
 
-    Pipe->>Ret: retrieve related examples and declarations
-    Ret-->>Pipe: trusted examples + LeanSearch + Mathlib candidates
+    Pipe->>Ret: retrieve related examples and configured external evidence
+    Ret-->>Pipe: accepted formalizations + optional Loogle candidates
     Pipe->>DB: save retrieved_candidates
 
     Pipe->>LLM: generate Lean theorem candidates
@@ -149,7 +156,7 @@ Implementation constraints for P4B:
   with `task_id`, `status`, empty/partial result fields while queued, and the
   same final fields later through `GET /formalize/{task_id}`
 - keep `GET /formalize/{task_id}` as the task result/polling endpoint; no new
-  `/tasks/{id}` route is required for the MVP
+  `/tasks/{id}` route is required
 - reject queue overflow before starting LLM or Lean work with
   `503 Service Unavailable`, a clear `detail`, and `Retry-After: 30`
 - keep `/health` fast and independent of the queue and Lean runtime
@@ -275,6 +282,10 @@ Output:
 }
 ```
 
+The base normalizer is intentionally compact. It returns the legacy fields
+above plus compact `semantic_ir`. It must not include expanded domain-specific
+IR blocks for every request.
+
 `semantic_ir` is optional for backward compatibility. When present and valid,
 it is stored in `normalized_intent`, used by semantic-IR-aware retrieval, and
 passed to formalizer and repair prompts as the primary structured statement
@@ -282,6 +293,25 @@ contract. If it is missing or malformed, the pipeline keeps the old
 `domain`/`variables`/`assumptions`/`claim`/`formal_choices` path and records at
 most sanitized internal warnings; the task does not fail solely because
 Semantic IR is absent.
+
+After base normalization, `app.core.normalization_policy` decides whether a
+domain enrichment prompt is needed. Ordinary number theory, algebra, geometry,
+inequality, and basic-analysis statements stay base-only. Probability,
+stochastic-process, random-walk, Polya, Markov, recurrence, transience, and
+almost-sure signals trigger `normalizer_probability`.
+
+The probability enrichment prompt carries the detailed probability/random-walk
+IR contract, including recurrence/transience/classification, dimension and
+lattice signals, and safe semantic prelude hints. Enrichment timeout or schema
+failure is recorded under `normalize_enrichment` /
+`normalizer_probability_enrichment_failed`; the base normalized intent remains
+available, but validation must stay conservative and must not silently treat
+the result as high confidence.
+
+Normalize task timing and `llm_calls` metadata record prompt name/version,
+provider/model, input and rendered prompt sizes, retry counts used, policy
+decision, enrichment status, max tokens, and precise timeout/schema/parse
+error types.
 
 ### 3. Retrieval
 

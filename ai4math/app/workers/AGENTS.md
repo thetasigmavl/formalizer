@@ -3,10 +3,11 @@
 `app/workers` owns background execution for long-running tasks such as LLM calls,
 Lean checking, validation, benchmark runs, and backtranslation data generation.
 
-## MVP
+## Current Queue Model
 
-For the first prototype, FastAPI background tasks are acceptable. Once the
-pipeline is stable, move to a durable queue such as Celery, RQ, or Dramatiq.
+The current system uses a durable database-backed formalize queue for
+asynchronous `/formalize` work. Redis/Celery/RQ-style distributed workers
+remain future work for multi-machine deployments.
 
 ## Worker Responsibilities
 
@@ -47,4 +48,3 @@ Each worker run should record:
 - started at
 - finished at
 - failure category if any
-

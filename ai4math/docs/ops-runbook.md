@@ -1,6 +1,6 @@
 # Operations Runbook
 
-This runbook covers the MVP operational safety tasks for the public HTTPS VPS
+This runbook covers routine operational safety tasks for the public HTTPS VPS
 deployment: SQLite backups, basic health checks, Docker log limits, and Nginx
 log rotation checks.
 
@@ -24,7 +24,7 @@ sensitive data and keep them out of git.
 
 ## Installed VPS Baseline
 
-The public VPS MVP baseline has the following operational safety items
+The public VPS baseline has the following operational safety items
 installed and verified:
 
 - `sqlite3` is installed on the VPS.
@@ -460,7 +460,7 @@ data with retention limits.
 
 ## Safety Boundaries
 
-Routine operations must preserve the MVP boundaries:
+Routine operations must preserve the AI4Math trust boundaries:
 
 - no real key is read, printed, or written by these helper scripts
 - `.env.local` is not used for production operations

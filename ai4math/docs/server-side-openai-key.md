@@ -16,13 +16,13 @@ keys, and should not be used by automation to make a live OpenAI request.
   the backend must also set `AI4MATH_OPENAI_BASE_URL` to that provider's
   OpenAI-compatible endpoint and `AI4MATH_OPENAI_MODEL` to a model name that
   provider accepts.
-- Local live MVP smoke demos and future production user traffic use the same
+- Local live smoke demos and future production user traffic use the same
   server-side key model: the request enters the AI4Math backend, and the
   backend reads its environment to call OpenAI.
 
 ## Current Live Status
 
-The OpenAI-compatible provider/key path is no longer the current backend MVP
+The OpenAI-compatible provider/key path is no longer the current backend
 blocker. A manual live smoke test has validated canonicalizer, normalizer, and
 formalizer calls through `provider=openai` with `model=gpt-5.5` and an
 OpenAI-compatible base URL configured. The same run then passed the independent
@@ -50,7 +50,7 @@ AI4MATH_OPENAI_ORG_ID=
 AI4MATH_OPENAI_PROJECT_ID=
 AI4MATH_LLM_TEMPERATURE=0
 AI4MATH_LLM_TIMEOUT_SECONDS=60
-# SQLite MVP persistence. For single-machine deployment, prefer an absolute
+# SQLite local/single-host persistence. For single-machine deployment, prefer an absolute
 # data path such as sqlite:////var/lib/ai4math/ai4math.db.
 AI4MATH_DATABASE_URL=sqlite:///./ai4math.db
 # Optional. On WSL live smoke, prefer a prepared Linux-filesystem Lean project,
@@ -244,7 +244,7 @@ theorem sum_first_n_odd_numbers (n : Nat) :
 ```
 
 Do not treat a candidate using `∑ k in Finset.range n, ...` or `ℕ` as the
-preferred MVP baseline for this smoke case; keep the generated candidate on
+preferred smoke baseline for this case; keep the generated candidate on
 `.sum` method syntax with `Nat`.
 
 Expected shape: `task_id`, `status`, and either candidate/validation details or
@@ -253,7 +253,7 @@ the key, model access, quota, whether `AI4MATH_OPENAI_BASE_URL` is required for
 the key, and whether Uvicorn inherited the intended environment. Do not enable
 Loogle for this smoke test.
 
-The current live-validated backend MVP result for this odd-sum path is:
+The current live-validated backend result for this odd-sum path is:
 `status = HUMAN_REVIEW`, Lean `classification = PASS_WITH_SORRY`,
 `validation_verdict = HIGH_CONFIDENCE`, human accept returning
 `task_status = HUMAN_ACCEPTED`, and a later similar request retrieving the
@@ -271,20 +271,20 @@ slower than one under the Linux filesystem. If Lean remains consistently slow,
 prefer a prepared Lean project/cache under a Linux path such as `$HOME/...` and
 point `AI4MATH_LEAN_PROJECT_DIR` there. Do not migrate directories as part of a
 smoke test. The setup commands and a direct `lake env lean Candidate.lean`
-smoke file are documented in `docs/lean-live-checker-setup.md`.
+smoke file are documented in `docs/lean-runtime-architecture.md`.
 
 ## Product/User Behavior
 
 - End users call `/formalize` without providing an OpenAI key.
 - Public website deployments can set `AI4MATH_REQUIRE_API_KEY=false` so users
   submit only a math problem. In that mode, enable
-  `AI4MATH_RATE_LIMIT_ENABLED=true`; the MVP limiter buckets by client host/IP.
+  `AI4MATH_RATE_LIMIT_ENABLED=true`; the limiter buckets by client host/IP.
 - Controlled/internal deployments set `AI4MATH_REQUIRE_API_KEY=true` and
   provide comma-separated product API keys in `AI4MATH_API_KEYS`.
 - Controlled requests then use `X-AI4Math-API-Key`; these product keys are not
   OpenAI keys and should not be stored in responses, logs, database rows, or
   reports.
-- `AI4MATH_RATE_LIMIT_ENABLED=true` enables MVP in-memory rate limiting by
+- `AI4MATH_RATE_LIMIT_ENABLED=true` enables in-memory rate limiting by
   product API key, or by client host/IP when product API auth is disabled.
 - API responses must never include `OPENAI_API_KEY`.
 - Logs, errors, database rows, and reports must never include the full key.
@@ -379,6 +379,6 @@ the backend process. Restart the backend after correcting the environment.
 - This does not change the Codex API key.
 - This does not require end users to bring their own key.
 - This does not enable Loogle.
-- This does not implement a frontend.
+- This does not require frontend changes.
 - This does not implement proof generation.
 - This does not run live OpenAI automatically.

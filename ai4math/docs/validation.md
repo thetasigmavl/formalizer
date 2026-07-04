@@ -62,7 +62,8 @@ The candidate must pass:
 lake env lean Candidate.lean
 ```
 
-The only acceptable warning in the MVP is a `sorry` warning.
+The only acceptable Lean warning for a generated theorem statement is the
+expected `sorry` warning.
 
 ### Declaration Shape
 
@@ -445,7 +446,7 @@ thresholds, hard-gate semantics, human review requirements, or trusted
 database writes. Later P3A work may add an opt-in local Mathlib metadata
 resolver after the offline skeleton is stable.
 
-### P3A Closeout Offline Audit CLI
+### Offline Semantic Audit CLI
 
 P3A closeout adds a handoff-ready offline CLI:
 
@@ -464,7 +465,7 @@ The CLI uses the existing offline audit harness with mock LLM responses and
 fake Lean results. It does not call live providers, `/formalize`, Lean, Lake,
 Mathlib search, Loogle, network services, or env/key files. It does not change
 production verdict thresholds, Lean gates, trusted writes, or human review
-requirements. See `docs/p3a-semantic-reliability-runbook.md`.
+requirements.
 
 ## P3B Concept/Dependency Diagnostics
 
@@ -549,7 +550,7 @@ dataset covers correct, ambiguous/underspecified, wrong-domain,
 wrong-conclusion, wrong-quantifier, off-by-one, missing-assumption,
 extra-assumption, stronger/weaker statement, wrong-object-model, and
 hard-gate-failure categories across number theory, finite sums/ranges,
-sets/lists, order/equality, and semigroup/monoid/group/commutative-group MVP
+sets/lists, order/equality, and semigroup/monoid/group/commutative-group
 fixtures.
 
 P3C does not change production `score_validation`, verdict thresholds, Lean

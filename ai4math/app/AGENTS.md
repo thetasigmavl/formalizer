@@ -1,8 +1,8 @@
 # Application Layer Agent Guide
 
 This directory contains the backend application. Keep it as a modular monolith
-for the MVP. Do not split into microservices before the full pipeline works end
-to end.
+for the current theorem-statement formalizer. Do not split into microservices
+before the full pipeline and operator boundaries justify that complexity.
 
 ## Responsibility
 
@@ -82,4 +82,3 @@ Every formalization task should record:
 
 The user should be able to inspect why a candidate was accepted, rejected, or
 sent to review.
-

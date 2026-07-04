@@ -4,9 +4,9 @@
 
 Build a system that translates Chinese or English natural-language mathematics
 problems into Lean 4 theorem statements using Mathlib. The system does not
-generate proofs in the MVP. It generates theorem statements with a `by sorry`
-body, validates them automatically, and sends high-confidence candidates to a
-human review queue before they enter the trusted database.
+generate proofs. It generates theorem statements with a `by sorry` body,
+validates them automatically, and sends high-confidence candidates to a human
+review queue before they enter the trusted database.
 
 The core contract is:
 
@@ -32,8 +32,9 @@ Before implementing or modifying code, agents must read these files in order:
 4. `docs/validation.md`
 5. `docs/database.md`
 6. `docs/retrieval.md`
-7. `docs/implementation-plan.md`
-8. The nearest module-level `AGENTS.md` for the files being edited
+7. `docs/README.md`
+8. `PROJECT_STATUS.md`
+9. The nearest module-level `AGENTS.md` for the files being edited
 
 The `docs/*.md` files contain Mermaid diagrams plus explicit contracts. Treat
 the diagrams as source documentation, not as decorative images.
@@ -42,7 +43,7 @@ the diagrams as source documentation, not as decorative images.
 
 - Generate `theorem`, not `example`.
 - Generate statement-level Lean only; proof generation is out of scope for the
-  MVP.
+  current system.
 - The theorem body must be exactly proof-placeholder style, normally:
 
   ```lean
@@ -58,9 +59,9 @@ the diagrams as source documentation, not as decorative images.
 - Support both Chinese and English user inputs.
 - Internally prefer canonical English plus structured JSON intent.
 
-## First Target Domains
+## Target Domains
 
-Prioritize these domains for MVP development:
+Prioritize these domains for production quality:
 
 1. Number theory
 2. Group theory
@@ -72,9 +73,11 @@ coloring representation, and indexing conventions.
 ## Preferred Technology Stack
 
 - Backend: Python + FastAPI
-- Queue: simple background task first; Celery, RQ, or Dramatiq later
-- Database: PostgreSQL
-- Vector index: pgvector
+- Queue: durable database-backed async queue first; Redis/Celery/RQ-style
+  distributed workers remain deferred
+- Database: SQLite for current local/single-host deployments, with Alembic
+  migrations prepared for future PostgreSQL
+- Vector index: pgvector remains deferred
 - Lean layer: local Lean 4 + Mathlib project, checked with `lake env lean`
 - LLM: use an abstraction layer; expected production model is GPT-5.5
 - Frontend: React or Next.js review UI
@@ -192,20 +195,11 @@ understand why a candidate is trusted or suspicious.
 - Never silently insert assumptions to make a statement compile.
 - Never treat a compiled statement as automatically correct.
 
-## Development Order
+## Current Status Source
 
-Implement in this order unless there is a strong reason to change it:
-
-1. Lean checker
-2. LLM client and formalizer prompt
-3. FastAPI `/formalize`
-4. PostgreSQL models and migrations
-5. Round-trip and critic validators
-6. Human review endpoints
-7. Trusted-example retrieval
-8. LeanSearch or Loogle integration
-9. Benchmark runner
-10. Backtranslation data engine
+Use `PROJECT_STATUS.md` Current and Deferred sections for the active roadmap.
+Older phase names in docs and tests are historical labels unless Current says
+they are still active.
 
 ## Example Target Output
 

@@ -9,10 +9,10 @@ formalizer.
 Use this priority order:
 
 1. Human-accepted local database
-2. Vector similarity over trusted examples
-3. External theorem search such as LeanSearch or Loogle
-4. Local Mathlib declaration search
-5. Automatically validated but unconfirmed examples as weak context only
+2. Optional external Loogle retrieval when configured
+3. Automatically validated but unconfirmed examples as weak context only
+4. Future pgvector/embedding similarity over human-accepted examples
+5. Future LeanSearch or local Mathlib declaration search
 
 Never promote unreviewed synthetic examples to trusted context.
 
@@ -77,4 +77,3 @@ to:
 Retrieval does not certify equivalence. It supplies evidence. Semantic
 validation must still compare the final generated statement against the original
 intent.
-

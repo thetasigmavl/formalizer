@@ -5,8 +5,10 @@ Do not put business logic here.
 
 ## Database
 
-Use PostgreSQL for the main implementation. Use SQLite only for local throwaway
-experiments if needed. Use pgvector for trusted-example similarity search.
+SQLite is the current local/single-host target. Alembic keeps the schema
+PostgreSQL-ready for a future production migration, but application startup
+must not silently mutate a PostgreSQL schema. pgvector and embedding/vector
+similarity retrieval are deferred.
 
 ## Required Tables
 
@@ -84,4 +86,3 @@ Repository functions should be narrow:
 - reject candidate
 
 Do not embed LLM, Lean, or validation logic in repository methods.
-

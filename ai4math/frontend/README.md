@@ -1,8 +1,10 @@
 # AI4Math Frontend
 
-Frontend Phase 1 is a local review workbench for the backend MVP. Phase 1.5
-passed local live UI smoke against the live-validated backend path, and Phase
-1.6 adds small polish only. It is built with Vite, React, and TypeScript.
+The AI4Math frontend is a local/public review and submission UI for the
+theorem-statement formalizer. Phase 1, 1.5, and 1.6 remain useful historical
+milestones for the local workbench and live-smoke path, but the current UI is
+not just an attachment to an early backend prototype. It is built with Vite,
+React, and TypeScript.
 
 ## Run Locally
 

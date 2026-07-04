@@ -1,9 +1,9 @@
 # Product Deployment Safety
 
-Productization Phase A adds the minimum access-control and rate-limit layer
-needed before the AI4Math backend is exposed to real users. It protects the
-server-side LLM key and reduces accidental or abusive API cost, without adding
-accounts, billing, OAuth, Redis queues, or distributed formalize workers.
+AI4Math protects server-side provider credentials with backend-owned keys,
+public/controlled access modes, request rate limiting, queue capacity guards,
+and redacted logs. It does not add accounts, billing, OAuth, Redis-backed
+formalize queues, or distributed formalize workers.
 
 ## Key Model
 
@@ -172,6 +172,11 @@ Public mode must keep rate limiting enabled. It should also have a reverse
 proxy or gateway level request-size and concurrency policy before broad
 exposure, because each allowed `/formalize` request can spend LLM budget and
 run a long Lean check.
+
+`POST /formalize` is async by default and enqueues durable DB-backed work.
+Queue overflow returns `503` before LLM or Lean work starts. This protects the
+backend from unbounded concurrent formalization but does not replace rate
+limiting or reverse-proxy ingress controls.
 
 ## Logging And Redaction
 

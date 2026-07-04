@@ -116,7 +116,7 @@ Useful imports when known:
   `Mathlib.Algebra.Ring.Basic`, `Mathlib.Order.Basic`
 
 Style:
-- Prefer `Nat` rather than Unicode alias `ℕ` for MVP natural-number statements.
+- Prefer `Nat` rather than Unicode alias `ℕ` for natural-number theorem statements.
 - For finite sums over `Finset.range n`, prefer parser-stable method syntax
   `(Finset.range n).sum (fun k => ...)`.
 - Avoid `∑ k in Finset.range n, ...` as the primary finite-sum form.

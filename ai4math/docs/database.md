@@ -295,7 +295,7 @@ formalize queues and multi-machine queue coordination are still deferred.
 Application startup must not silently mutate a PostgreSQL schema with
 `Base.metadata.create_all()`. The `init_db(engine)` helper is reserved for
 SQLite local/dev files: it creates missing tables and applies the small
-SQLite compatibility migration for older MVP files. PostgreSQL operators must
+SQLite compatibility migration for older local files. PostgreSQL operators must
 run Alembic before starting application traffic.
 
 Local migration smoke can run without a PostgreSQL service:
@@ -362,9 +362,12 @@ operator/VPS backup jobs remain responsible for creating backups; P4G only
 checks that a selected backup is readable and suitable for a future restore
 rehearsal.
 
-## Vector Search
+## Future Vector Search
 
-Use pgvector over trusted examples first.
+pgvector and embedding-based retrieval are deferred. If implemented later,
+they should rank only human-accepted examples from `accepted_formalizations`;
+raw synthetic or merely auto-validated data must not become trusted vector
+ground truth.
 
 Suggested embedding inputs:
 

@@ -3,22 +3,26 @@
 `app/lean` owns Lean project setup, candidate sanitization, Lean execution, and
 Lean output parsing. It does not decide semantic equivalence.
 
-## MVP Checking Strategy
+## Current Checking Strategy
 
-Create a local Lean 4 + Mathlib project under:
+Maintain a local Lean 4 + Mathlib project under:
 
 ```text
 app/lean/project/
 ```
 
-Check temporary candidate files with:
+The default checker backend is `subprocess`. Candidate files are sanitized,
+written under `.ai4math_tmp/candidate_*/Candidate.lean`, and checked with real
+Lean. Init-safe statements may use direct `lean`; other statements use:
 
 ```text
 lake env lean Candidate.lean
 ```
 
-Do not run with `--noSorry` in the MVP because statement checking intentionally
-uses `sorry`.
+`AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback` is the current
+default/recommended import strategy. `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`
+is the rollback override. Do not run with `--noSorry` because the current
+theorem-statement formalizer intentionally checks statements with `sorry`.
 
 ## Required Candidate Shape
 
@@ -52,7 +56,8 @@ Also reject candidates that:
 - use `example` as the main declaration
 - define extra custom mathematical objects without explicit permission
 - contain multiple unrelated theorem declarations
-- contain proof content beyond the placeholder in the MVP
+- contain proof content beyond the placeholder in the current
+  theorem-statement formalizer
 
 ## Lean Result Parsing
 
@@ -73,8 +78,12 @@ Only `PASS_WITH_SORRY` should pass the Lean hard gate.
 
 ## Performance
 
-Initial implementation may start a new Lean process per candidate. Later,
-replace this with a warm Lean server or worker pool if startup cost dominates.
+The current default starts a subprocess per candidate. The `worker` backend is
+an opt-in protocol/isolation experiment that requires
+`AI4MATH_LEAN_WORKER_COMMAND`; it is not a proven warm Mathlib latency fix.
+Future warm worker/service designs must preserve isolation, timeout behavior,
+diagnostic parity, and the rule that only `PASS_WITH_SORRY` passes the Lean
+hard gate.
 
 ## Reproducibility
 
@@ -87,4 +96,3 @@ Store:
 - stdout
 - stderr
 - normalized error classification
-

@@ -22,7 +22,7 @@ human_reviews
 accepted_formalizations
 ```
 
-The `sqlite/` directory contains small local-MVP compatibility migrations for
+The `sqlite/` directory contains small local SQLite compatibility migrations for
 existing SQLite files, such as adding `formalization_tasks.timings` to an old
 database. They are applied by `init_db()` only for SQLite local/dev files.
 They are not a substitute for Alembic migrations and must not be used for

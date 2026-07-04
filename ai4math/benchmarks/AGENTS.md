@@ -1,11 +1,11 @@
 # Benchmarks Agent Guide
 
 Benchmarks measure statement formalization quality. They are not proof
-benchmarks in the MVP.
+benchmarks.
 
-## MVP Benchmark Set
+## Current Smoke And Regression Benchmark Set
 
-Start with 60 examples:
+The historical initial target was 60 examples:
 
 ```text
 number_theory: 40
@@ -43,7 +43,7 @@ Track:
 - average number of repair attempts
 - failure categories by domain
 
-Suggested MVP goals:
+Suggested smoke/regression goals:
 
 ```text
 Lean type-check success rate >= 80%

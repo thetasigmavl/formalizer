@@ -1,21 +1,24 @@
 # Documentation Agent Guide
 
-`docs` contains project design notes, architecture diagrams, prompt rationale,
-benchmark descriptions, and implementation decisions.
+`docs` contains project design notes, architecture diagrams, operational
+runbooks, deployment safety notes, and current/historical implementation
+context.
 
-## Required Docs
+## Required Current Docs
 
-Create these documents as the project develops:
+Keep these documents current:
 
 ```text
+README.md
 architecture.md
 pipeline.md
 validation.md
 database.md
 retrieval.md
-benchmark.md
-review-ui.md
-decisions.md
+semantic-ir.md
+lean-runtime-architecture.md
+vps-deployment.md
+product-deployment-safety.md
 ```
 
 ## Documentation Priorities
@@ -29,22 +32,22 @@ Document:
 - how prompt versions and validation reports are stored
 - how retrieval sources are ranked
 
-## Decision Log
+## Decision Context
 
-Use `decisions.md` to record architectural decisions such as:
+Use `PROJECT_STATUS.md` Current/Deferred sections and `docs/README.md` as the
+active documentation map. Historical phase names may remain in status notes,
+benchmark helpers, and migration names, but should not be treated as the
+active roadmap unless Current says so.
+
+When documenting architectural decisions, include:
 
 - chosen database
 - chosen queue
 - chosen Lean checking method
 - prompt schema changes
 - validator threshold changes
-- trust-level changes
-
-Each decision should include:
-
 - date
 - decision
 - reason
 - alternatives considered
 - consequences
-
