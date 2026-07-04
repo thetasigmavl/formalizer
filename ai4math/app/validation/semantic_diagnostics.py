@@ -21,6 +21,68 @@ JsonDict = dict[str, Any]
 SCORE_VERSION = "aria_scorer_v0"
 DOMAIN_TYPES = ("Nat", "Int", "Real", "Rat")
 TYPECLASSES = ("CommGroup", "Group", "Monoid", "Semigroup")
+DOMAIN_OBJECT_MODEL_MARKERS: dict[str, tuple[str, ...]] = {
+    "graph_theory": ("SimpleGraph", "Adj", "edge", "degree", "cycle", "Walk", "IsClique"),
+    "topology": (
+        "TopologicalSpace",
+        "Continuous",
+        "IsCompact",
+        "CompactSpace",
+        "IsClosed",
+        "Set",
+        "Filter",
+    ),
+    "probability": (
+        "Measure",
+        "IsProbabilityMeasure",
+        "ProbabilityTheory",
+        "PMF",
+        "Kernel",
+        "∀ᵐ",
+        "ae",
+        "SimpleSymmetricRandomWalk",
+        "returnsInfinitelyOften",
+        "Recurrent",
+    ),
+    "random_walk": (
+        "Measure",
+        "IsProbabilityMeasure",
+        "ProbabilityTheory",
+        "PMF",
+        "Kernel",
+        "∀ᵐ",
+        "Fin",
+        "Int",
+        "SimpleSymmetricRandomWalk",
+        "returnsInfinitelyOften",
+        "Recurrent",
+        "origin",
+    ),
+    "measure_theory": (
+        "Measure",
+        "Measurable",
+        "MeasurableSet",
+        "ENNReal",
+        "lintegral",
+        "∀ᵐ",
+        "ae",
+    ),
+    "linear_algebra": ("LinearMap", "Module", "Matrix", "finrank", "Submodule", "Basis"),
+    "group_theory": ("Group", "Monoid", "Subgroup", "MulEquiv", "MonoidHom", "⁻¹"),
+    "abstract_algebra": (
+        "Group",
+        "Monoid",
+        "Ring",
+        "CommRing",
+        "Module",
+        "Ideal",
+        "MulEquiv",
+        "RingHom",
+    ),
+    "ring_theory": ("Ring", "CommRing", "Ideal", "Polynomial", "RingHom"),
+    "analysis": ("Real", "Tendsto", "Continuous", "Filter", "Metric", "Normed"),
+    "real_analysis": ("Real", "Tendsto", "Continuous", "Filter", "Metric", "Normed"),
+}
 FAKE_ABSTRACTION_HARD_DOMAINS = {
     "graph_theory",
     "lattice_theory",
@@ -87,6 +149,7 @@ def run_semantic_diagnostics(
     issues.extend(_surface_conclusion_issues(features, lean_code))
     issues.extend(_placeholder_conclusion_issues(normalized_intent, features, lean_code))
     issues.extend(_fake_abstraction_issues(normalized_intent, features, lean_code))
+    issues.extend(_missing_domain_object_model_issues(normalized_intent, lean_code))
     issues.extend(_ambiguity_issues(normalized_intent, grounded_context_summary, notes))
 
     issues = _dedupe_issues(issues)
@@ -518,10 +581,10 @@ def _placeholder_conclusion_issues(
     features: Mapping[str, Any],
     lean_code: str,
 ) -> list[SemanticIssue]:
-    if not _hard_domain_fake_abstraction_applies(normalized_intent, features):
-        return []
     conclusion = _lean_conclusion_surface(lean_code)
     if not re.fullmatch(r"\(?\s*(?:True|False)\s*\)?", conclusion):
+        return []
+    if _intent_explicitly_allows_truth_placeholder(normalized_intent, features):
         return []
     evidence = {
         "lean_conclusion": conclusion,
@@ -533,7 +596,7 @@ def _placeholder_conclusion_issues(
             category="erased_core_mathematical_content",
             severity="fail",
             source="diagnostics",
-            message="Hard-domain Lean theorem conclusion is a True/False placeholder.",
+            message="Lean theorem conclusion is a True/False placeholder.",
             evidence=evidence,
         ),
         SemanticIssue(
@@ -544,6 +607,18 @@ def _placeholder_conclusion_issues(
             evidence=evidence,
         ),
     ]
+
+
+def _intent_explicitly_allows_truth_placeholder(
+    normalized_intent: Mapping[str, Any],
+    features: Mapping[str, Any],
+) -> bool:
+    text = f"{_normalized_text(normalized_intent)} {features.get('normalized_text') or ''}".lower()
+    return bool(
+        re.search(r"\b(?:true|false)\s+(?:proposition|statement|claim)\b", text)
+        or re.search(r"\bproposition\s+(?:is\s+)?(?:true|false)\b", text)
+        or re.search(r"\btruth\s+value\b", text)
+    )
 
 
 def _fake_abstraction_issues(
@@ -619,6 +694,60 @@ def _fake_abstraction_issues(
                 "Hard-domain statement is schematic rather than grounded in "
                 "Mathlib structures or retrieved context."
             ),
+            evidence=evidence,
+        ),
+    ]
+
+
+def _missing_domain_object_model_issues(
+    normalized_intent: Mapping[str, Any],
+    lean_code: str,
+) -> list[SemanticIssue]:
+    domain_tags = set(_semantic_domain_tags(normalized_intent))
+    if not domain_tags:
+        return []
+    statement = _lean_statement_surface(lean_code)
+    missing: list[JsonDict] = []
+    for tag in sorted(domain_tags):
+        markers = DOMAIN_OBJECT_MODEL_MARKERS.get(tag)
+        if not markers:
+            continue
+        if any(marker in statement for marker in markers):
+            continue
+        if (
+            tag == "measure_theory"
+            and domain_tags & {"probability", "random_walk"}
+            and any(
+                marker in statement
+                for marker in (
+                    "SimpleSymmetricRandomWalk",
+                    "returnsInfinitelyOften",
+                    "Recurrent",
+                )
+            )
+        ):
+            continue
+        missing.append({"domain": tag, "expected_markers": list(markers)[:10]})
+    if not missing:
+        return []
+    evidence = {
+        "domain_tags": sorted(domain_tags),
+        "missing_models": missing,
+        "lean_statement": statement[:500],
+    }
+    return [
+        SemanticIssue(
+            category="wrong_domain",
+            severity="fail",
+            source="diagnostics",
+            message="Lean statement lacks the object model expected for the normalized domain.",
+            evidence=evidence,
+        ),
+        SemanticIssue(
+            category="erased_core_mathematical_content",
+            severity="fail",
+            source="diagnostics",
+            message="Core domain content appears absent from the Lean statement.",
             evidence=evidence,
         ),
     ]

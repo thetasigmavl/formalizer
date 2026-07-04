@@ -4,6 +4,10 @@ import socket
 import unittest
 from unittest.mock import patch
 
+from app.core.formalization_context import (
+    build_formalization_context,
+    compact_normalized_intent_for_formalizer,
+)
 from app.llm.client import LLMClient, LLMProviderCallError, MalformedLLMResponseError
 from app.llm.errors import (
     CONTENT_PARSE_ERROR,
@@ -185,6 +189,16 @@ class LLMClientTests(unittest.TestCase):
                 )
             )
         ).data
+        normalized_dict = normalized.to_dict()
+        formalization_context = build_formalization_context(
+            original_problem="前 n 个奇数之和等于 n 的平方。",
+            canonical_english=(
+                "For every natural number n, the sum of the first n odd numbers is n squared."
+            ),
+            normalized_intent=normalized_dict,
+            retrieved_candidates=[],
+            domain_hint="number_theory",
+        )
 
         result = client.formalize(
             FormalizerRequest(
@@ -192,8 +206,11 @@ class LLMClientTests(unittest.TestCase):
                 canonical_english=(
                     "For every natural number n, the sum of the first n odd numbers is n squared."
                 ),
-                normalized_intent=normalized,
+                normalized_intent=compact_normalized_intent_for_formalizer(
+                    normalized_dict
+                ),
                 retrieved_candidates=[],
+                formalization_context=formalization_context,
             )
         )
 
@@ -218,50 +235,67 @@ class LLMClientTests(unittest.TestCase):
             call.prompt for call in provider.calls if call.prompt_name == "formalizer"
         )
         self.assertIn('"semantic_ir"', formalizer_prompt)
-        self.assertIn('"theorem_family": "finite_sum_odd_numbers"', formalizer_prompt)
+        self.assertIn('"formalization_context"', formalizer_prompt)
 
-    def test_formalizer_prompt_guides_parser_stable_finset_sum_syntax(self) -> None:
+    def test_formalizer_prompt_is_compact_core_contract(self) -> None:
         prompt = load_prompt("formalizer")
         normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v11")
+        self.assertEqual(prompt.version, "v12")
+        self.assertLess(len(prompt.text), 3500)
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
         self.assertIn("Prefer `Nat`", prompt.text)
         self.assertIn("Unicode alias `ℕ`", prompt.text)
-        self.assertIn("Prefer safe narrower Mathlib imports", prompt.text)
-        self.assertIn(
-            "Do not output `import Mathlib` for common domains",
-            normalized_text,
-        )
-        self.assertIn("`import Mathlib` is allowed", normalized_text)
-        self.assertIn("Mathlib.Algebra.BigOperators.Ring.Finset", prompt.text)
-        self.assertIn("Mathlib.Data.Finset.Range", prompt.text)
-        self.assertIn("Mathlib.Data.Nat.Basic", prompt.text)
-        self.assertIn("Mathlib.Topology.Compactness.Compact", prompt.text)
-        self.assertIn("Mathlib.Logic.Function.Basic", prompt.text)
-        self.assertIn("Mathlib.Algebra.Ring.Basic", prompt.text)
-        self.assertIn("Mathlib.Order.Basic", prompt.text)
-        self.assertIn("Imports are suggestions for the checker", prompt.text)
-        self.assertIn(
-            "Import strategy is not part of the theorem semantics",
-            normalized_text,
-        )
+        self.assertIn("Imports are suggestions for checking", prompt.text)
         self.assertIn("Do not generate a proof", prompt.text)
         self.assertIn("normalized_intent.semantic_ir", prompt.text)
-        self.assertIn("primary statement contract", normalized_text)
+        self.assertIn("Preserve the canonical theorem statement", normalized_text)
+        self.assertIn("formalization_context", prompt.text)
         self.assertIn("retrieved_candidates", prompt.text)
-        self.assertIn("topology", prompt.text)
-        self.assertIn("random walk", prompt.text)
-        self.assertIn("The theorem body must be by sorry", prompt.text)
-        self.assertIn("uninterpreted predicate parameters", prompt.text)
-        self.assertIn("IsSimpleSymmetricRandomWalk", prompt.text)
-        self.assertIn("IsRecurrent", prompt.text)
-        self.assertIn("HasGraphProperty", prompt.text)
-        self.assertIn("low-confidence candidate", prompt.text)
-        self.assertIn("missing formalization context", prompt.text)
+        self.assertIn("The theorem body must be proof-placeholder style", prompt.text)
+        self.assertIn("fresh `Is*`/`Has*` predicate parameters", prompt.text)
+        self.assertIn("low-confidence", prompt.text)
+        self.assertNotIn("SimpleSymmetricRandomWalk", prompt.text)
+        self.assertNotIn("returnsInfinitelyOften", prompt.text)
+        self.assertNotIn("HasGraphProperty : ... -> Prop", prompt.text)
+        self.assertNotIn("Mathlib.Topology.Compactness.Compact", prompt.text)
         self.assertIn('"lean_code"', prompt.text)
         self.assertNotIn("theorem sum_first_n_odd_numbers (n : Nat)", prompt.text)
+
+    def test_formalization_context_supplies_domain_specific_hints(self) -> None:
+        normalized = {
+            "domain": "topology",
+            "variables": [{"name": "f", "type": "X -> Y", "role": "map"}],
+            "assumptions": ["Continuous f", "IsCompact s"],
+            "claim": "IsCompact (f '' s)",
+            "formal_choices": ["Use Set.image for image."],
+            "ambiguities": [],
+            "semantic_ir": {
+                "domain_tags": ["topology"],
+                "mathlib_hints": {
+                    "imports": ["Mathlib.Topology.Compactness.Compact"],
+                    "api_names": ["Continuous", "IsCompact", "Set.image"],
+                },
+                "target_lean_shape_hints": ["Bind topological spaces X and Y."],
+            },
+        }
+        compact = compact_normalized_intent_for_formalizer(normalized)
+        context = build_formalization_context(
+            original_problem="The continuous image of a compact set is compact.",
+            canonical_english="The continuous image of a compact set is compact.",
+            normalized_intent=normalized,
+            retrieved_candidates=[],
+            domain_hint="topology",
+        )
+
+        self.assertIn("semantic_ir", compact)
+        self.assertIn("topology", context["domain_tags"])
+        self.assertIn("Mathlib.Topology.Compactness.Compact", context["verified_import_hints"])
+        self.assertIn("Continuous", context["verified_api_hints"])
+        self.assertTrue(
+            any("preserve topology" in item for item in context["forbidden_patterns"])
+        )
 
     def test_semantic_prompts_do_not_require_exact_import_mathlib(self) -> None:
         critic_prompt = load_prompt("critic")

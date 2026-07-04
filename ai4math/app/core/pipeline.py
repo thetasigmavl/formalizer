@@ -17,6 +17,12 @@ from app.core.config import AppSettings, load_settings
 from app.core.deterministic_normalizer import (
     build_deterministic_normalized_intent,
 )
+from app.core.formalization_context import (
+    build_formalization_context,
+    compact_normalized_intent_for_formalizer,
+    compress_retrieved_candidates_for_formalizer,
+    formalizer_payload_size_metadata,
+)
 from app.core.llm_factory import create_llm_client
 from app.core.normalization_policy import (
     decide_normalization_policy,
@@ -1010,13 +1016,36 @@ class FormalizationPipeline:
 
             current_llm_stage = "formalize"
             with timing.stage("formalize") as stage:
+                compact_normalized_intent = compact_normalized_intent_for_formalizer(
+                    task.normalized_intent or {}
+                )
+                compressed_retrieved_candidates = (
+                    compress_retrieved_candidates_for_formalizer(
+                        task.retrieved_candidates
+                    )
+                )
+                formalization_context = build_formalization_context(
+                    original_problem=request.problem,
+                    canonical_english=task.canonical_english or request.problem,
+                    normalized_intent=task.normalized_intent or {},
+                    retrieved_candidates=task.retrieved_candidates,
+                    domain_hint=request.domain_hint,
+                )
                 formalizer_request = FormalizerRequest(
                     original_problem=request.problem,
                     canonical_english=task.canonical_english,
-                    normalized_intent=task.normalized_intent or {},
-                    retrieved_candidates=_compress_retrieved_candidates(
-                        task.retrieved_candidates
-                    ),
+                    normalized_intent=compact_normalized_intent,
+                    retrieved_candidates=compressed_retrieved_candidates,
+                    formalization_context=formalization_context,
+                )
+                stage.metadata.update(
+                    formalizer_payload_size_metadata(
+                        request_dict=formalizer_request.to_dict(),
+                        normalized_intent=compact_normalized_intent,
+                        retrieved_candidates=compressed_retrieved_candidates,
+                        formalization_context=formalization_context,
+                        requested_candidate_count=request.max_candidates,
+                    )
                 )
                 formalized, cache_hit = self._cached_llm_call(
                     run_cache,
@@ -1025,6 +1054,10 @@ class FormalizationPipeline:
                     formalizer_request,
                 )
                 stage.metadata.update(_llm_stage_metadata(formalized.record, cache_hit))
+                if "rendered_prompt_chars" in stage.metadata:
+                    stage.metadata["formalizer_prompt_chars"] = stage.metadata[
+                        "rendered_prompt_chars"
+                    ]
             task.llm_calls.append(_record_to_dict(formalized.record))
             formalizer_provenance = _candidate_provenance(formalized.record)
             task.candidates = [

@@ -126,6 +126,20 @@ theorem simple_symmetric_random_walk_recurrent_iff_dimension_one_or_two
   sorry
 """
 
+BAD_TOPOLOGY_FAKE_PREDICATE_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem topology_compact_image_fake
+    (X Y : Type*) (f : X -> Y) (s : Set X)
+    (IsCompactLike : Set X -> Prop)
+    (ImageCompactLike : (X -> Y) -> Set X -> Prop)
+    (hs : IsCompactLike s) :
+    ImageCompactLike f s := by
+  sorry
+"""
+
 TOPOLOGY_COMPACT_IMAGE_LEAN = """\
 import Mathlib.Topology.Basic
 import Mathlib.Topology.Continuous
@@ -2490,6 +2504,81 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
                 categories = _issue_categories(result.report)
                 self.assertIn("erased_core_mathematical_content", categories)
                 self.assertIn("wrong_conclusion", categories)
+
+    def test_true_false_placeholders_are_rejected_for_ordinary_domains(self) -> None:
+        for lean_code in (TRUE_PLACEHOLDER_LEAN, FALSE_PLACEHOLDER_LEAN):
+            with self.subTest(lean_code=lean_code):
+                result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+                    SemanticValidationInput(
+                        candidate_id="placeholder-number-theory",
+                        original_problem="For every natural number n, n is equal to itself.",
+                        canonical_english="For every natural number n, n is equal to itself.",
+                        normalized_intent={
+                            "domain": "number_theory",
+                            "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                            "assumptions": [],
+                            "claim": "n = n",
+                            "formal_choices": ["Use Nat for n"],
+                            "ambiguities": [],
+                        },
+                        lean_code=lean_code,
+                        lean_check_result=passing_lean_result(lean_code),
+                    )
+                )
+
+                self.assertEqual(result.verdict, "REJECTED")
+                categories = _issue_categories(result.report)
+                self.assertIn("erased_core_mathematical_content", categories)
+                self.assertIn("wrong_conclusion", categories)
+
+    def test_topology_fake_predicate_erasure_is_rejected(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": "A predicate says the image of a compact set is compact.",
+                    "variables": ["X", "Y", "f", "s"],
+                    "assumptions": ["A compact-like predicate holds of s"],
+                    "claim": "An image-compact-like predicate holds.",
+                    "ambiguities": [],
+                    "confidence": 0.95,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.95,
+                    "issues": [],
+                    "reasoning": "The surface text mentions compactness.",
+                    "confidence": 0.9,
+                },
+            }
+        )
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="bad-topology-fake-predicate",
+                original_problem="The continuous image of a compact set is compact.",
+                canonical_english="The continuous image of a compact set is compact.",
+                normalized_intent={
+                    "domain": "topology",
+                    "variables": [
+                        {"name": "X", "type": "Type", "role": "topological_space"},
+                        {"name": "Y", "type": "Type", "role": "topological_space"},
+                        {"name": "f", "type": "X -> Y", "role": "continuous_map"},
+                        {"name": "s", "type": "Set X", "role": "compact_set"},
+                    ],
+                    "assumptions": ["Continuous f", "IsCompact s"],
+                    "claim": "IsCompact (f '' s)",
+                    "formal_choices": ["Use TopologicalSpace, Continuous, IsCompact, Set.image."],
+                    "ambiguities": [],
+                    "semantic_ir": {"domain_tags": ["topology"]},
+                },
+                lean_code=BAD_TOPOLOGY_FAKE_PREDICATE_LEAN,
+                lean_check_result=passing_lean_result(BAD_TOPOLOGY_FAKE_PREDICATE_LEAN),
+            )
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        categories = _issue_categories(result.report)
+        self.assertIn("fake_uninterpreted_predicate", categories)
+        self.assertIn("erased_core_mathematical_content", categories)
 
     def test_wrong_domain_or_conclusion_is_rejected(self) -> None:
         provider = MockLLMProvider(

@@ -16,6 +16,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from app.core.formalization_context import (
+    build_formalization_context,
+    compact_normalized_intent_for_formalizer,
+    compress_retrieved_candidates_for_formalizer,
+)
 from app.core.repair import RepairPolicy, sanitize_repair_error_details
 from app.lean.imports import plan_import_candidates
 from app.llm.schemas import FormalizerRequest, RepairRequest
@@ -852,11 +857,25 @@ def _audit_prompt_payloads(
 ) -> None:
     normalized_intent = _normalized_intent_payload(row)
     retrieved_candidates = [_fake_retrieved_candidate(row)]
-    formalizer_request = FormalizerRequest(
+    compact_normalized_intent = compact_normalized_intent_for_formalizer(
+        normalized_intent
+    )
+    compact_retrieved_candidates = compress_retrieved_candidates_for_formalizer(
+        retrieved_candidates
+    )
+    formalization_context = build_formalization_context(
         original_problem=row.natural_language,
         canonical_english=row.expected_canonical,
         normalized_intent=normalized_intent,
         retrieved_candidates=retrieved_candidates,
+        domain_hint=row.domain,
+    )
+    formalizer_request = FormalizerRequest(
+        original_problem=row.natural_language,
+        canonical_english=row.expected_canonical,
+        normalized_intent=compact_normalized_intent,
+        retrieved_candidates=compact_retrieved_candidates,
+        formalization_context=formalization_context,
     )
     formalizer_payload = formalizer_request.to_dict()
     normalized_payload = formalizer_payload.get("normalized_intent")
@@ -864,23 +883,24 @@ def _audit_prompt_payloads(
         normalized_payload.get("semantic_ir"),
         Mapping,
     )
-    formalizer_has_legacy = isinstance(normalized_payload, Mapping) and all(
-        field_name in normalized_payload
-        for field_name in (
-            "domain",
-            "variables",
-            "assumptions",
-            "claim",
-            "formal_choices",
-            "ambiguities",
-        )
+    formalizer_has_compact_legacy = isinstance(normalized_payload, Mapping) and all(
+        field_name in normalized_payload for field_name in ("domain", "claim")
     )
     formalizer_has_retrieval_slot = isinstance(
         formalizer_payload.get("retrieved_candidates"),
         list,
     )
+    formalizer_has_context = isinstance(
+        formalizer_payload.get("formalization_context"),
+        Mapping,
+    )
     _record_signal(signals, "formalizer_semantic_ir", formalizer_has_semantic_ir)
-    _record_signal(signals, "formalizer_legacy_fields", formalizer_has_legacy)
+    _record_signal(
+        signals,
+        "formalizer_compact_legacy_fields",
+        formalizer_has_compact_legacy,
+    )
+    _record_signal(signals, "formalizer_compact_context", formalizer_has_context)
     _record_signal(
         signals,
         "formalizer_retrieval_context_slot",
@@ -894,11 +914,11 @@ def _audit_prompt_payloads(
             "Formalizer request payload dropped normalized_intent.semantic_ir.",
             path=f"{row.id}.formalizer_request.normalized_intent.semantic_ir",
         )
-    if not formalizer_has_legacy:
+    if not formalizer_has_compact_legacy:
         _add_issue(
             issues,
-            "formalizer_payload_missing_legacy_fields",
-            "Formalizer request payload dropped legacy normalized intent fields.",
+            "formalizer_payload_missing_compact_legacy_fields",
+            "Formalizer request payload dropped compact legacy intent fields.",
             path=f"{row.id}.formalizer_request.normalized_intent",
         )
     if not formalizer_has_retrieval_slot:
@@ -908,13 +928,21 @@ def _audit_prompt_payloads(
             "Formalizer request payload has no retrieval context slot.",
             path=f"{row.id}.formalizer_request.retrieved_candidates",
         )
+    if not formalizer_has_context:
+        _add_issue(
+            issues,
+            "formalizer_payload_missing_compact_context",
+            "Formalizer request payload has no compact formalization_context.",
+            path=f"{row.id}.formalizer_request.formalization_context",
+        )
 
     formalizer_semantic_ir = _mapping_field(normalized_payload, "semantic_ir")
+    formalizer_context = _mapping_field(formalizer_payload, "formalization_context")
     if row.expected_ir.ambiguity_notes:
         preserved = bool(
-            formalizer_has_semantic_ir
-            and isinstance(formalizer_semantic_ir, Mapping)
-            and formalizer_semantic_ir.get("ambiguity_notes")
+            formalizer_has_context
+            and isinstance(formalizer_context, Mapping)
+            and formalizer_context.get("ambiguity_notes")
         )
         _require_signal(
             row,
@@ -922,7 +950,7 @@ def _audit_prompt_payloads(
             signals,
             name="formalizer_ambiguity_notes",
             category="formalizer_payload_missing_ambiguity_notes",
-            message="Formalizer payload dropped Semantic IR ambiguity notes.",
+            message="Formalizer compact context dropped Semantic IR ambiguity notes.",
             present=preserved,
         )
 

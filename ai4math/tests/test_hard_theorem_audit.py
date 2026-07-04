@@ -252,7 +252,8 @@ class HardTheoremAuditTests(unittest.TestCase):
         signals = _signals(report)
 
         self.assertTrue(signals["formalizer_semantic_ir"]["passed"])
-        self.assertTrue(signals["formalizer_legacy_fields"]["passed"])
+        self.assertTrue(signals["formalizer_compact_legacy_fields"]["passed"])
+        self.assertTrue(signals["formalizer_compact_context"]["passed"])
         self.assertTrue(signals["formalizer_retrieval_context_slot"]["passed"])
         self.assertTrue(signals["formalizer_mathlib_hints"]["passed"])
         self.assertTrue(signals["formalizer_lean_shape_hints"]["passed"])

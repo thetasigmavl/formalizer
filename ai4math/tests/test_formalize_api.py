@@ -11,6 +11,7 @@ from unittest.mock import patch
 import httpx
 
 from app.core.config import AppSettings
+from app.core.formalization_context import build_formalization_context
 from app.core.pipeline import FormalizationInput, FormalizationPipeline, InMemoryTaskStore
 from app.core.status import TaskStatus
 from app.lean.checker import LeanCheckResult
@@ -249,6 +250,109 @@ class ClassifiedProviderError(Exception):
 
 
 class FormalizeApiTests(unittest.TestCase):
+    def test_formalization_context_builder_covers_domain_matrix_compactly(self) -> None:
+        cases = [
+            (
+                "number_theory",
+                "For every natural number n, n is equal to itself.",
+                ["number_theory"],
+                "Nat.Prime",
+            ),
+            (
+                "number_theory",
+                "For natural numbers x y z n with x,y,z >= 2 and n >= 3, x^n+y^n != z^n.",
+                ["number_theory"],
+                "Nat.Prime",
+            ),
+            (
+                "graph_theory",
+                "If every vertex of an undirected graph has degree at least two, then it contains a cycle.",
+                ["graph_theory"],
+                "SimpleGraph",
+            ),
+            (
+                "topology",
+                "The continuous image of a compact set is compact.",
+                ["topology"],
+                "IsCompact",
+            ),
+            (
+                "group_theory",
+                "Every group element multiplied by its inverse is the identity.",
+                ["group_theory"],
+                "Group",
+            ),
+            (
+                "real_analysis",
+                "A continuous real function on a compact interval is bounded.",
+                ["real_analysis"],
+                "Continuous",
+            ),
+            (
+                "order_theory",
+                "A monotone function preserves order.",
+                ["order_theory"],
+                "Monotone",
+            ),
+            (
+                "set_theory",
+                "The image of a subset under a function is a set.",
+                ["set_theory"],
+                "Set",
+            ),
+            (
+                "list_theory",
+                "The length of appending two lists is the sum of their lengths.",
+                ["list_theory"],
+                "List.length",
+            ),
+            (
+                "combinatorics",
+                "A finite set has cardinality equal to its Finset.card.",
+                ["combinatorics"],
+                "Finset.card",
+            ),
+            (
+                "probability",
+                "A random walk is recurrent with probability one.",
+                ["probability", "random_walk"],
+                "Measure",
+            ),
+        ]
+        for domain, claim, tags, expected_hint in cases:
+            with self.subTest(domain=domain, claim=claim[:30]):
+                semantic_ir = {
+                    "domain_tags": tags,
+                    "conclusion": {"statement": claim},
+                    "target_lean_shape_hints": ["Preserve the stated theorem shape."],
+                }
+                if domain == "list_theory":
+                    semantic_ir["mathlib_hints"] = {
+                        "imports": ["Mathlib.Data.List.Basic"],
+                        "api_names": ["List.length", "List.append"],
+                    }
+                normalized = {
+                    "domain": domain,
+                    "variables": [],
+                    "assumptions": [],
+                    "claim": claim,
+                    "formal_choices": [],
+                    "ambiguities": [],
+                    "semantic_ir": semantic_ir,
+                }
+                context = build_formalization_context(
+                    original_problem=claim,
+                    canonical_english=claim,
+                    normalized_intent=normalized,
+                    retrieved_candidates=[],
+                    domain_hint=domain,
+                )
+
+                self.assertLess(len(str(context)), 2500)
+                self.assertTrue(set(tags) & set(context["domain_tags"]))
+                self.assertIn(expected_hint, str(context))
+                self.assertIn("no True/False/vacuous conclusion", context["forbidden_patterns"])
+
     def test_post_formalize_returns_task_quickly_and_get_returns_best_candidate(self) -> None:
         asyncio.run(self._test_post_formalize_returns_task_id_and_best_candidate())
 
@@ -317,7 +421,12 @@ class FormalizeApiTests(unittest.TestCase):
             call.prompt for call in _provider.calls if call.prompt_name == "formalizer"
         )
         self.assertIn('"semantic_ir"', formalizer_prompt)
-        self.assertIn('"theorem_family": "finite_sum_odd_numbers"', formalizer_prompt)
+        self.assertIn('"formalization_context"', formalizer_prompt)
+        self.assertIn('"domain_tags"', formalizer_prompt)
+        self.assertIn('"number_theory"', formalizer_prompt)
+        self.assertNotIn("SimpleSymmetricRandomWalk", formalizer_prompt)
+        self.assertNotIn("returnsInfinitelyOften", formalizer_prompt)
+        self.assertNotIn("HasGraphProperty : ... -> Prop", formalizer_prompt)
         self.assert_timing_trace(
             final_payload["timings"],
             [
@@ -1328,6 +1437,16 @@ class FormalizeApiTests(unittest.TestCase):
         }
         self.assertEqual(stage_by_name["canonicalize"]["prompt_name"], "canonicalizer")
         self.assertEqual(stage_by_name["formalize"]["prompt_name"], "formalizer")
+        self.assertIn("formalizer_prompt_chars", stage_by_name["formalize"])
+        self.assertIn("formalizer_input_chars", stage_by_name["formalize"])
+        self.assertIn("retrieved_context_chars", stage_by_name["formalize"])
+        self.assertIn("normalized_intent_chars", stage_by_name["formalize"])
+        self.assertEqual(stage_by_name["formalize"]["candidate_count_requested"], 1)
+        self.assertIn(
+            "number_theory",
+            stage_by_name["formalize"]["formalization_context_domain_tags"],
+        )
+        self.assertLess(stage_by_name["formalize"]["formalizer_prompt_chars"], 7000)
         self.assertIn("attempt_count", stage_by_name["lean_check"])
         self.assertIn("cache_hit_count", stage_by_name["validation"])
 

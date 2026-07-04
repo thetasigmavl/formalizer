@@ -131,14 +131,18 @@ class FormalizerRequest:
     canonical_english: str
     normalized_intent: Mapping[str, Any] | NormalizerResponse
     retrieved_candidates: list[Mapping[str, Any]]
+    formalization_context: Mapping[str, Any] | None = None
 
     def to_dict(self) -> JsonDict:
-        return {
+        data = {
             "original_problem": self.original_problem,
             "canonical_english": self.canonical_english,
             "normalized_intent": to_jsonable(self.normalized_intent),
             "retrieved_candidates": [dict(item) for item in self.retrieved_candidates],
         }
+        if self.formalization_context is not None:
+            data["formalization_context"] = to_jsonable(self.formalization_context)
+        return data
 
 
 @dataclass(frozen=True)
