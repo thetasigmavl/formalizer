@@ -508,7 +508,7 @@ def _apply_validation_policy(
                 "floor_or_cap": score_cap,
                 "raw_normalized_score": raw_score,
                 "reason": (
-                    "Normalizer probability enrichment failed, so the candidate "
+                    "Normalizer semantic structure is incomplete, so the candidate "
                     "must stay in human review rather than high confidence."
                 ),
             }

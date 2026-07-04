@@ -746,9 +746,12 @@
 - Normalize timing and `llm_calls` metadata record prompt name/version,
   provider/model, input/rendered prompt character counts, max tokens, retry
   counts used, policy decision, enrichment status, and precise timeout,
-  schema, or response-parse error types. Base normalize failure still rejects
-  the task at stage `normalize`; probability enrichment failure keeps the base
-  intent, records a warning/error, and forces conservative validation.
+  schema, or response-parse error types. Base normalize provider/response
+  failure now records the original `normalize` error and continues with a
+  deterministic low-confidence fallback normalized intent; probability
+  enrichment failure keeps the base intent. Both paths record warnings/errors
+  and force conservative validation, so fallback output cannot become
+  `HIGH_CONFIDENCE` or trusted without human accept.
 - Public async queue defaults now use
   `AI4MATH_FORMALIZE_MAX_CONCURRENT=2` and
   `AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2`. Queue worker heartbeat, complete, and

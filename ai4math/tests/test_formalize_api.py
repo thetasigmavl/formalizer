@@ -929,10 +929,40 @@ class FormalizeApiTests(unittest.TestCase):
             payload = await wait_for_terminal_task(client, response.json()["task_id"])
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
-        self.assertEqual([call.prompt_name for call in provider.calls], ["canonicalizer", "normalizer"])
-        self.assertEqual(payload["errors"][0]["stage"], "normalize")
-        self.assertEqual(payload["errors"][0]["error_type"], PROVIDER_TIMEOUT)
+        self.assertNotEqual(payload["status"], TaskStatus.REJECTED.value)
+        self.assertGreaterEqual(
+            len(provider.calls),
+            3,
+            [call.prompt_name for call in provider.calls],
+        )
+        self.assertEqual(
+            [call.prompt_name for call in provider.calls[:3]],
+            ["canonicalizer", "normalizer", "formalizer"],
+        )
+        normalize_errors = [
+            error for error in payload["errors"] if error["stage"] == "normalize"
+        ]
+        self.assertEqual(len(normalize_errors), 1)
+        self.assertEqual(normalize_errors[0]["error_type"], PROVIDER_TIMEOUT)
+        self.assertIn("normalized_intent", payload)
+        self.assertEqual(payload["normalized_intent"]["confidence"], 0.0)
+        self.assertIn(
+            "normalizer_base_fallback",
+            str(payload["normalized_intent"].get("semantic_ir_warnings") or []),
+        )
+        self.assertTrue(payload["normalized_intent"]["normalizer_fallback"]["used"])
+        self.assertIn("semantic_ir", payload["normalized_intent"])
+        self.assertTrue(
+            payload["normalized_intent"]["semantic_ir"]["validation_expectations"][
+                "requires_human_ambiguity_resolution"
+            ]
+        )
+        self.assertTrue(payload["retrieved_candidates"] is not None)
+        self.assertGreaterEqual(len(payload["candidates"]), 1)
+        self.assertTrue(payload["lean_check_result"]["passed"])
+        self.assertIn("validation_report", payload)
+        self.assertIsNotNone(payload["validation_verdict"])
+        self.assertNotEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
         normalizer_call = next(
             call for call in payload["llm_calls"] if call["prompt_name"] == "normalizer"
         )
@@ -945,6 +975,16 @@ class FormalizeApiTests(unittest.TestCase):
         }
         self.assertEqual(stage_by_name["normalize"]["error_type"], PROVIDER_TIMEOUT)
         self.assertEqual(stage_by_name["normalize"]["provider_retry_count"], 0)
+        self.assertTrue(stage_by_name["normalize"]["fallback_used"])
+        self.assertEqual(
+            stage_by_name["normalize"]["fallback_reason"],
+            "normalizer_base_fallback",
+        )
+        self.assertEqual(stage_by_name["normalize"]["prompt_name"], "normalizer")
+        self.assertFalse(stage_by_name["retrieval"].get("skipped", False))
+        self.assertFalse(stage_by_name["formalize"].get("skipped", False))
+        self.assertFalse(stage_by_name["lean_check"].get("skipped", False))
+        self.assertFalse(stage_by_name["validation"].get("skipped", False))
 
     async def _test_provider_failure_returns_rejected_task_not_500(self) -> None:
         class FailingProvider:

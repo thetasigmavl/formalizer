@@ -15,6 +15,9 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from app.core.config import AppSettings, load_settings
 from app.core.llm_factory import create_llm_client
+from app.core.normalization_fallback import (
+    build_fallback_normalized_intent,
+)
 from app.core.normalization_policy import (
     PROBABILITY_ENRICHMENT,
     decide_normalization_policy,
@@ -963,31 +966,65 @@ class FormalizationPipeline:
 
             current_llm_stage = "normalize"
             normalization_policy = None
+            base_normalizer_fallback_used = False
             with timing.stage("normalize") as stage:
                 normalizer_request = NormalizerRequest(
                     canonical_english=task.canonical_english,
                     domain_hint=request.domain_hint,
                 )
-                normalized, cache_hit = self._cached_llm_call(
-                    run_cache,
-                    "normalizer",
-                    lambda: self.llm_client.normalize(normalizer_request),
-                    normalizer_request,
-                )
-                stage.metadata.update(_llm_stage_metadata(normalized.record, cache_hit))
+                normalized = None
+                try:
+                    normalized, cache_hit = self._cached_llm_call(
+                        run_cache,
+                        "normalizer",
+                        lambda: self.llm_client.normalize(normalizer_request),
+                        normalizer_request,
+                    )
+                except (LLMProviderCallError, LLMResponseError) as exc:
+                    fallback = _build_base_normalizer_fallback(
+                        exc,
+                        task=task,
+                        request=request,
+                    )
+                    task.llm_calls.append(_failed_llm_call_record(fallback.warning))
+                    task.add_error(
+                        stage="normalize",
+                        message=(
+                            "Base normalizer failed; continuing with deterministic "
+                            "low-confidence fallback normalized intent and requiring "
+                            "conservative review."
+                        ),
+                        details=fallback.warning["details"],
+                        retryable=fallback.retryable,
+                        error_type=fallback.error_type,
+                    )
+                    task.normalized_intent = fallback.normalized_intent
+                    base_normalizer_fallback_used = True
+                    stage.metadata.update(fallback.timing_metadata)
+                else:
+                    stage.metadata.update(
+                        _llm_stage_metadata(normalized.record, cache_hit)
+                    )
+                    task.normalized_intent = normalized.data.to_dict()
+                    task.llm_calls.append(_record_to_dict(normalized.record))
                 normalization_policy = decide_normalization_policy(
                     canonical_english=task.canonical_english or "",
                     domain_hint=request.domain_hint,
                     problem_text=request.problem,
-                    base_normalized_intent=normalized.data.to_dict(),
+                    base_normalized_intent=task.normalized_intent or {},
                 )
                 stage.metadata["normalization_policy"] = normalization_policy.to_dict()
                 stage.metadata["whether_enrichment_required"] = (
                     normalization_policy.enrichment_required
                 )
-            task.normalized_intent = normalized.data.to_dict()
-            task.llm_calls.append(_record_to_dict(normalized.record))
+                if (
+                    base_normalizer_fallback_used
+                    and normalization_policy.enrichment_required
+                ):
+                    stage.metadata["enrichment_skipped_due_to_base_fallback"] = True
             if (
+                not base_normalizer_fallback_used
+                and
                 normalization_policy is not None
                 and normalization_policy.decision == PROBABILITY_ENRICHMENT
             ):
@@ -1067,7 +1104,7 @@ class FormalizationPipeline:
                 formalizer_request = FormalizerRequest(
                     original_problem=request.problem,
                     canonical_english=task.canonical_english,
-                    normalized_intent=task.normalized_intent or normalized.data,
+                    normalized_intent=task.normalized_intent or {},
                     retrieved_candidates=_compress_retrieved_candidates(
                         task.retrieved_candidates
                     ),
@@ -2055,6 +2092,89 @@ def _semantic_ir_payload(normalized_intent: Mapping[str, Any] | None) -> Any | N
 
 
 PROBABILITY_ENRICHMENT_WARNING_CODE = "normalizer_probability_enrichment_failed"
+
+
+@dataclass(frozen=True)
+class BaseNormalizerFallback:
+    normalized_intent: JsonDict
+    warning: JsonDict
+    timing_metadata: JsonDict
+    error_type: str
+    retryable: bool
+
+
+def _build_base_normalizer_fallback(
+    exc: LLMProviderCallError | LLMResponseError,
+    *,
+    task: FormalizationTask,
+    request: FormalizationInput,
+) -> BaseNormalizerFallback:
+    error_info = getattr(exc, "error_info", None)
+    provider_error_info = error_info if isinstance(error_info, ProviderErrorInfo) else None
+    error_type = (
+        _llm_response_error_type(exc, provider_error_info)
+        if isinstance(exc, LLMResponseError)
+        else provider_error_info.error_type
+        if provider_error_info is not None
+        else "provider_unknown_error"
+    )
+    retryable = (
+        provider_error_info.retryable
+        if provider_error_info is not None
+        else isinstance(exc, LLMProviderCallError)
+    )
+    details = _provider_error_details(exc, provider_error_info)
+    warning = _llm_failure_warning(
+        provider_error_info,
+        prompt_name="normalize",
+        exc=exc,
+        error_type=error_type,
+    )
+    fallback_intent = build_fallback_normalized_intent(
+        original_problem=request.problem,
+        canonical_english=task.canonical_english or "",
+        domain_hint=request.domain_hint,
+        provider_error_details={
+            **details,
+            "error_type": error_type,
+        },
+    )
+    timing_metadata = {
+        **_provider_error_stage_metadata(
+            provider_error_info,
+            error_type=error_type,
+        ),
+        "prompt_name": "normalizer",
+        "fallback_used": True,
+        "fallback_reason": "normalizer_base_fallback",
+        "normalizer_base_fallback": True,
+    }
+    if provider_error_info is None:
+        timing_metadata.update(
+            {
+                "attempt_count": details.get("llm_attempt_count"),
+                "retry_count": (
+                    int(details.get("llm_bad_response_retry_count") or 0)
+                    + int(details.get("llm_provider_retry_count") or 0)
+                ),
+                "provider_retry_count": details.get("llm_provider_retry_count"),
+                "bad_response_retry_count": details.get(
+                    "llm_bad_response_retry_count"
+                ),
+                "provider_retries_used": details.get("llm_provider_retry_count"),
+                "bad_response_retries_used": details.get(
+                    "llm_bad_response_retry_count"
+                ),
+                "duration_ms": details.get("llm_total_duration_ms"),
+            }
+        )
+    return BaseNormalizerFallback(
+        normalized_intent=fallback_intent,
+        warning=warning,
+        timing_metadata=timing_metadata,
+        error_type=error_type,
+        retryable=retryable,
+    )
 
 
 def _normalizer_probability_enrichment_warning(exc: Exception) -> JsonDict:

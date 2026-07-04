@@ -365,8 +365,16 @@ def _conservative_review_required(normalized_intent: Mapping[str, Any]) -> bool:
         warning_text = ""
     metadata = normalized_intent.get("normalizer_enrichment")
     metadata_text = str(metadata) if isinstance(metadata, Mapping) else ""
-    return "normalizer_probability_enrichment_failed" in (
-        warning_text + " " + metadata_text
+    fallback = normalized_intent.get("normalizer_fallback")
+    fallback_text = str(fallback) if isinstance(fallback, Mapping) else ""
+    joined = warning_text + " " + metadata_text + " " + fallback_text
+    return any(
+        marker in joined
+        for marker in (
+            "normalizer_probability_enrichment_failed",
+            "normalizer_base_fallback",
+            "normalizer_base_failed",
+        )
     )
 
 

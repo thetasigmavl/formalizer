@@ -137,10 +137,13 @@ probability, stochastic-process, random-walk, Polya, Markov, recurrence,
 transience, or almost-sure signals from the domain hint, base normalized
 intent, Semantic IR domain tags, canonical English, or original problem text.
 
-Base normalize failure is terminal because later stages cannot be trusted
-without normalized intent. Probability enrichment failure is non-terminal for
-the pipeline: the base intent is retained, a warning/error is recorded, and
-validation remains conservative so the task cannot silently become trusted.
+Base normalize provider/response failure uses a deterministic low-confidence
+fallback normalized intent: the original normalize error is recorded, fallback
+metadata is persisted, and retrieval/formalization/Lean/validation continue
+without any extra LLM call. Validation remains conservative so the task cannot
+silently become high confidence or trusted. Probability enrichment failure is
+also non-terminal for the pipeline: the base intent is retained, a
+warning/error is recorded, and validation remains conservative.
 
 Normalizer retry budgets are prompt-specific. The current defaults are zero
 provider retries for both `normalizer` and `normalizer_probability`; the base

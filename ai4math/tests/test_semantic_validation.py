@@ -1893,6 +1893,67 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
         self.assertGreaterEqual(result.normalized_score, 0.88)
 
+    def test_base_normalizer_fallback_warning_caps_high_confidence(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "For every natural number n, the sum of the first n "
+                        "odd numbers is n squared."
+                    ),
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "The sum of the first n odd numbers is n squared.",
+                    "ambiguities": [],
+                    "confidence": 1.0,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 1.0,
+                    "issues": [],
+                    "reasoning": "The statement matches.",
+                    "confidence": 1.0,
+                },
+            }
+        )
+        validator = SemanticValidator(LLMClient(provider))
+
+        result = validator.validate(
+            SemanticValidationInput(
+                candidate_id="fallback-warning",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd "
+                    "numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [],
+                    "assumptions": [],
+                    "claim": (
+                        "For every natural number n, the sum of the first n "
+                        "odd numbers is n squared."
+                    ),
+                    "semantic_ir_warnings": [
+                        "normalizer_base_fallback: base normalizer failed"
+                    ],
+                },
+                lean_code=ODD_SUM_LEAN,
+                lean_check_result=passing_lean_result(ODD_SUM_LEAN),
+                candidate_confidence=1.0,
+            )
+        )
+
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertLess(result.normalized_score, 0.88)
+        self.assertTrue(
+            result.report["policy_calibration"]["conservative_review_required"]
+        )
+        self.assertIn(
+            "conservative_review_cap",
+            str(result.report["scoring"].get("score_adjustments") or []),
+        )
+
     def test_scoring_policy_uncertain_roundtrip_with_clean_critic_is_human_review(self) -> None:
         result = score_validation(
             hard_gates_passed=True,
