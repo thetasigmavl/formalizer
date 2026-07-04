@@ -748,6 +748,16 @@
   `prompt_name=normalizer`. Deterministic normalized intent forces
   conservative validation: clean candidates can reach human review, but not
   `HIGH_CONFIDENCE` or trusted write without human accept.
+- Formalize requests now use a compact global prompt plus bounded
+  task-specific `formalization_context`; broad domain manuals are not injected
+  into every request. The live formalizer keeps strict JSON parsing and schema
+  validation but does not force provider-side `json_object` response format,
+  reducing provider-side stalls on Lean code embedded in JSON strings.
+  `app.core.formalizer_diagnostics` provides a local developer JSONL
+  diagnostics entry that records sanitized provider/model/base-url setup,
+  prompt version/hash, input/rendered/context sizes, response-format mode,
+  retry counts, elapsed time, and provider error type/code without printing
+  prompts, original problems, headers, API keys, or provider secrets.
 - Public async queue defaults now use
   `AI4MATH_FORMALIZE_MAX_CONCURRENT=2` and
   `AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2`. Queue worker heartbeat, complete, and

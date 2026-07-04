@@ -396,6 +396,25 @@ conclusion, ambiguity notes, Mathlib hints, and target Lean shape hints take
 precedence over shallow lexical fields. Retrieved candidates remain evidence
 for Mathlib names and shapes, not proof of equivalence.
 
+The formalizer prompt is a compact core contract. The pipeline builds a bounded
+task-specific `formalization_context` from normalized intent, Semantic IR,
+trusted retrieval context, and verified local hint tables instead of injecting
+broad domain manuals into every request. Retrieved candidates, normalized
+intent, and formalization context are size-limited before the provider call.
+
+Formalizer diagnostics are available through the local developer CLI module
+`app.core.formalizer_diagnostics`. The diagnostics path records sanitized
+provider/model/base-url configuration, prompt version/hash, input and rendered
+prompt sizes, `max_tokens`, response-format mode, retrieved/normalized/context
+sizes, retry counts, elapsed time, and provider error type/code. It does not
+print raw prompts, original problems, headers, API keys, or provider secrets,
+and it is not exposed through the public API.
+
+The live formalizer keeps the JSON response schema and local parser/schema
+validation, but it does not force provider-side `json_object` response format.
+This avoids provider-side stalls on Lean code embedded in JSON strings while
+preserving the same theorem-statement quality gates.
+
 ### 5. Lean Check
 
 Input:

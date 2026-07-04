@@ -245,9 +245,9 @@ async def _wait_for_terminal_task(
     *,
     timeout_seconds: float = 5.0,
 ) -> dict:
-    deadline = time.monotonic() + timeout_seconds
+    stop_at = time.monotonic() + timeout_seconds
     last_payload: dict | None = None
-    while time.monotonic() < deadline:
+    while time.monotonic() < stop_at:
         response = await client.get(f"/formalize/{task_id}")
         if response.status_code != 200:
             raise AssertionError(

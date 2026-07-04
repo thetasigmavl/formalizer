@@ -198,9 +198,9 @@ async def wait_for_terminal_task(
     timeout_seconds: float = 3.0,
     wait_for_queue_idle: bool = True,
 ) -> dict:
-    deadline = time.monotonic() + timeout_seconds
+    stop_at = time.monotonic() + timeout_seconds
     last_payload: dict | None = None
-    while time.monotonic() < deadline:
+    while time.monotonic() < stop_at:
         response = await client.get(f"/formalize/{task_id}", headers=headers)
         if response.status_code != 200:
             raise AssertionError(
@@ -227,8 +227,8 @@ async def wait_for_threading_event(
     *,
     timeout_seconds: float = 1.0,
 ) -> bool:
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
+    stop_at = time.monotonic() + timeout_seconds
+    while time.monotonic() < stop_at:
         if event.is_set():
             return True
         await asyncio.sleep(0.01)
@@ -1073,6 +1073,7 @@ class FormalizeApiTests(unittest.TestCase):
             [call.prompt_name for call in provider.calls[:2]],
             ["canonicalizer", "formalizer"],
         )
+        self.assertNotIn("normalizer", [call.prompt_name for call in provider.calls])
         normalize_errors = [
             error for error in payload["errors"] if error["stage"] == "normalize"
         ]
@@ -1383,6 +1384,95 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(error["details"]["llm_attempt_count"], 2)
         self.assertFalse(error["retryable"])
 
+    def test_formalizer_timeout_includes_diagnostics_metadata(self) -> None:
+        asyncio.run(self._test_formalizer_timeout_includes_diagnostics_metadata())
+
+    async def _test_formalizer_timeout_includes_diagnostics_metadata(self) -> None:
+        class FormalizerTimeoutProvider(MockLLMProvider):
+            def complete(self, **kwargs):  # type: ignore[no-untyped-def]
+                if kwargs.get("prompt_name") == "formalizer":
+                    self.calls.append(
+                        MockLLMProviderCall(
+                            prompt_name=kwargs["prompt_name"],
+                            prompt=kwargs["prompt"],
+                            temperature=kwargs["temperature"],
+                            max_tokens=kwargs["max_tokens"],
+                            response_format=kwargs.get("response_format"),
+                        )
+                    )
+                    raise TimeoutError("formalizer provider timed out")
+                return super().complete(**kwargs)
+
+        provider = FormalizerTimeoutProvider()
+        client, _provider = build_test_client(provider=provider)
+
+        async with client:
+            response = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+            payload = await wait_for_terminal_task(client, response.json()["task_id"])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
+        self.assertEqual(
+            [call.prompt_name for call in provider.calls[:2]],
+            ["canonicalizer", "formalizer"],
+        )
+        formalizer_call = next(
+            call for call in provider.calls if call.prompt_name == "formalizer"
+        )
+        self.assertIsNone(formalizer_call.response_format)
+        error = payload["errors"][0]
+        self.assertEqual(error["error_type"], PROVIDER_TIMEOUT)
+        details = error["details"]
+        self.assertEqual(details["provider_error_type"], PROVIDER_TIMEOUT)
+        self.assertEqual(details["request_prompt_name"], "formalizer")
+        self.assertFalse(details["request_response_format_enabled"])
+        diagnostics = details["formalizer_diagnostics"]
+        for key in (
+            "provider",
+            "model",
+            "base_url_configured",
+            "prompt_name",
+            "prompt_version",
+            "prompt_hash",
+            "input_chars",
+            "rendered_prompt_chars",
+            "max_tokens",
+            "response_format_enabled",
+            "retrieved_context_chars",
+            "normalized_intent_chars",
+            "formalization_context_chars",
+            "formalization_context_domain_tags",
+            "elapsed_ms",
+            "error_type",
+            "attempt_count",
+            "provider_retry_count",
+            "bad_response_retry_count",
+        ):
+            self.assertIn(key, diagnostics)
+        self.assertEqual(diagnostics["prompt_name"], "formalizer")
+        self.assertFalse(diagnostics["response_format_enabled"])
+        self.assertEqual(diagnostics["error_type"], PROVIDER_TIMEOUT)
+        self.assertEqual(diagnostics["attempt_count"], 1)
+        self.assertEqual(diagnostics["provider_retry_count"], 0)
+        stage_by_name = {
+            stage["name"]: stage
+            for stage in payload["timings"]["stages"]
+        }
+        formalize_stage = stage_by_name["formalize"]
+        self.assertEqual(formalize_stage["error_type"], PROVIDER_TIMEOUT)
+        self.assertEqual(formalize_stage["prompt_name"], "formalizer")
+        self.assertIn("formalizer_input_chars", formalize_stage)
+        self.assertIn("formalizer_prompt_chars", formalize_stage)
+        self.assertIn("formalization_context_chars", formalize_stage)
+        self.assertFalse(formalize_stage["response_format_enabled"])
+        self.assertNotIn(
+            "formalizer",
+            [call["prompt_name"] for call in payload["llm_calls"]],
+        )
+
     def test_task_llm_and_timing_metadata_are_compact_and_sanitized(self) -> None:
         asyncio.run(self._test_task_llm_and_timing_metadata_are_compact_and_sanitized())
 
@@ -1441,6 +1531,8 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertIn("formalizer_input_chars", stage_by_name["formalize"])
         self.assertIn("retrieved_context_chars", stage_by_name["formalize"])
         self.assertIn("normalized_intent_chars", stage_by_name["formalize"])
+        self.assertIn("formalization_context_chars", stage_by_name["formalize"])
+        self.assertFalse(stage_by_name["formalize"]["response_format_enabled"])
         self.assertEqual(stage_by_name["formalize"]["candidate_count_requested"], 1)
         self.assertIn(
             "number_theory",

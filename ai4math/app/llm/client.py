@@ -52,9 +52,17 @@ _PROVIDER_RETRY_ERROR_TYPES = frozenset(
 )
 _BAD_RESPONSE_ERROR_TYPES = frozenset({PROVIDER_BAD_RESPONSE, CONTENT_PARSE_ERROR})
 DEFAULT_PROMPT_RETRY_BUDGETS = {
+    "formalizer": {"provider_retries": 0, "bad_response_retries": 1},
     "normalizer": {"provider_retries": 0, "bad_response_retries": 1},
     "normalizer_probability": {"provider_retries": 0, "bad_response_retries": 0},
 }
+DEFAULT_PROMPT_RESPONSE_FORMATS: dict[str, Mapping[str, object] | None] = {
+    # Lean code inside JSON is easier to parse client-side than to force through
+    # provider-side JSON object mode, which can stall until a syntactically valid
+    # escaped JSON object is produced.
+    "formalizer": None,
+}
+_DEFAULT_JSON_RESPONSE_FORMAT: Mapping[str, object] = {"type": "json_object"}
 
 
 class LLMProvider(Protocol):
@@ -223,6 +231,55 @@ class LLMClient:
             max_tokens=max_tokens,
         )
 
+    def request_diagnostics(
+        self,
+        prompt_name: str,
+        request: Any,
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        """Return sanitized local diagnostics for a prompt request."""
+
+        resolved_temperature = self.default_temperature if temperature is None else temperature
+        resolved_max_tokens = self.default_max_tokens if max_tokens is None else max_tokens
+        prompt_template = self.prompt_store.load(prompt_name)
+        request_data = to_jsonable(request)
+        prompt = render_prompt(prompt_template, request_data)
+        response_format = self._response_format_for_prompt(prompt_name)
+        request_metadata = _provider_request_metadata(
+            prompt_name=prompt_name,
+            prompt_template_version=prompt_template.version,
+            provider=self._provider_name,
+            model=self._model_name,
+            temperature=resolved_temperature,
+            max_tokens=resolved_max_tokens,
+            response_format=response_format,
+            input_chars=len(json.dumps(request_data, ensure_ascii=False, sort_keys=True)),
+            rendered_prompt_chars=len(prompt),
+        )
+        return {
+            "provider": self._provider_name,
+            "model": self._model_name,
+            "base_url_configured": bool(
+                self._provider_config.get("base_url_configured", False)
+            ),
+            "prompt_name": prompt_name,
+            "prompt_version": prompt_template.version,
+            "prompt_hash": prompt_template.prompt_hash,
+            "max_tokens": resolved_max_tokens,
+            "temperature": resolved_temperature,
+            "input_chars": request_metadata["request_input_chars"],
+            "rendered_prompt_chars": request_metadata[
+                "request_rendered_prompt_chars"
+            ],
+            "response_format_enabled": request_metadata[
+                "request_response_format_enabled"
+            ],
+            "response_format": request_metadata["request_response_format"],
+            **request_metadata,
+        }
+
     def backtranslate(
         self,
         request: BacktranslatorRequest,
@@ -280,9 +337,13 @@ class LLMClient:
     ) -> LLMCallResult[ResponseT]:
         resolved_temperature = self.default_temperature if temperature is None else temperature
         resolved_max_tokens = self.default_max_tokens if max_tokens is None else max_tokens
-        resolved_retry_budget = retry_budget or RetryBudget(
-            provider_retries=self.provider_retries,
-            bad_response_retries=self.bad_response_retries,
+        resolved_retry_budget = (
+            retry_budget
+            or self._retry_budget_for_prompt(prompt_name)
+            or RetryBudget(
+                provider_retries=self.provider_retries,
+                bad_response_retries=self.bad_response_retries,
+            )
         )
         prompt_template = self.prompt_store.load(prompt_name)
         request_data = to_jsonable(request)
@@ -297,12 +358,13 @@ class LLMClient:
             + resolved_retry_budget.provider_retries
             + 1
         )
-        use_json_mode = True
+        initial_response_format = self._response_format_for_prompt(prompt_name)
+        use_json_mode = initial_response_format is not None
 
         for attempt_index in range(max_attempts):
             attempt_number = attempt_index + 1
             attempt_started_at = time.monotonic()
-            response_format = {"type": "json_object"} if use_json_mode else None
+            response_format = initial_response_format if use_json_mode else None
             provider_metadata = _provider_request_metadata(
                 prompt_name=prompt_name,
                 prompt_template_version=prompt_template.version,
@@ -657,6 +719,13 @@ class LLMClient:
     def _retry_budget_for_prompt(self, prompt_name: str) -> RetryBudget | None:
         return self.prompt_retry_budgets.get(prompt_name)
 
+    @staticmethod
+    def _response_format_for_prompt(prompt_name: str) -> Mapping[str, object] | None:
+        return DEFAULT_PROMPT_RESPONSE_FORMATS.get(
+            prompt_name,
+            _DEFAULT_JSON_RESPONSE_FORMAT,
+        )
+
 
 def _elapsed_ms(started_at: float) -> float:
     return round(max(0.0, time.monotonic() - started_at) * 1000.0, 3)
@@ -877,7 +946,14 @@ def _retry_mode_for_error(
     *,
     use_json_mode: bool,
 ) -> str:
-    mode = "no_json_mode" if use_json_mode and error_info.error_type in {PROVIDER_BAD_RESPONSE, CONTENT_PARSE_ERROR} else "json_mode"
+    if not use_json_mode:
+        mode = "no_json_mode"
+    else:
+        mode = (
+            "no_json_mode"
+            if error_info.error_type in {PROVIDER_BAD_RESPONSE, CONTENT_PARSE_ERROR}
+            else "json_mode"
+        )
     parse_mode = error_info.details.get("parse_mode")
     if parse_mode in {"extracted_json", "fenced_json"}:
         return str(parse_mode)

@@ -193,6 +193,7 @@ def formalizer_payload_size_metadata(
         "formalizer_input_chars": _json_chars(request_dict),
         "retrieved_context_chars": _json_chars(retrieved_candidates),
         "normalized_intent_chars": _json_chars(normalized_intent),
+        "formalization_context_chars": _json_chars(formalization_context),
         "candidate_count_requested": requested_candidate_count,
         "formalization_context_domain_tags": (
             list(domain_tags) if isinstance(domain_tags, list) else []

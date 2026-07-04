@@ -231,11 +231,90 @@ class LLMClientTests(unittest.TestCase):
                 for note in candidate.formalization_notes
             )
         )
-        formalizer_prompt = next(
-            call.prompt for call in provider.calls if call.prompt_name == "formalizer"
+        formalizer_call = next(
+            call for call in provider.calls if call.prompt_name == "formalizer"
         )
-        self.assertIn('"semantic_ir"', formalizer_prompt)
-        self.assertIn('"formalization_context"', formalizer_prompt)
+        self.assertIsNone(formalizer_call.response_format)
+        self.assertFalse(
+            result.record.response_metadata["request_response_format_enabled"]
+        )
+        self.assertIn('"semantic_ir"', formalizer_call.prompt)
+        self.assertIn('"formalization_context"', formalizer_call.prompt)
+
+    def test_formalizer_request_diagnostics_are_sanitized(self) -> None:
+        provider = MockLLMProvider()
+        client = LLMClient(provider)
+        request = FormalizerRequest(
+            original_problem="Do not leak sk-test-secret in diagnostics.",
+            canonical_english="For every natural number n, n = n.",
+            normalized_intent={
+                "domain": "number_theory",
+                "claim": "n = n",
+                "semantic_ir": {"domain_tags": ["number_theory"], "conclusion": "n = n"},
+            },
+            retrieved_candidates=[],
+            formalization_context={"domain_tags": ["number_theory"]},
+        )
+
+        diagnostics = client.request_diagnostics("formalizer", request)
+
+        self.assertEqual(diagnostics["prompt_name"], "formalizer")
+        self.assertEqual(diagnostics["request_prompt_name"], "formalizer")
+        self.assertFalse(diagnostics["response_format_enabled"])
+        self.assertFalse(diagnostics["request_response_format_enabled"])
+        self.assertIn("prompt_hash", diagnostics)
+        self.assertIn("rendered_prompt_chars", diagnostics)
+        self.assertIn("input_chars", diagnostics)
+        self.assertNotIn("original_problem", diagnostics)
+        self.assertNotIn("sk-test-secret", str(diagnostics))
+
+    def test_formalizer_provider_timeout_does_not_use_global_provider_retry(self) -> None:
+        class TimeoutProvider:
+            provider_name = "openai"
+            model_name = "test-model"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def complete(
+                self,
+                *,
+                prompt_name: str,
+                prompt: str,
+                temperature: float,
+                max_tokens: int,
+                response_format: dict[str, object] | None = None,
+            ) -> str:
+                self.calls += 1
+                raise TimeoutError("formalizer timed out")
+
+        provider = TimeoutProvider()
+        client = LLMClient(
+            provider,
+            provider_retries=2,
+            bad_response_retries=1,
+            retry_backoff_seconds=0.0,
+        )
+
+        with self.assertRaises(LLMProviderCallError) as context:
+            client.formalize(
+                FormalizerRequest(
+                    original_problem="n = n",
+                    canonical_english="For every natural number n, n = n.",
+                    normalized_intent={"domain": "number_theory", "claim": "n = n"},
+                    retrieved_candidates=[],
+                    formalization_context={"domain_tags": ["number_theory"]},
+                )
+            )
+
+        info = context.exception.error_info
+        self.assertEqual(provider.calls, 1)
+        self.assertEqual(info.error_type, PROVIDER_TIMEOUT)
+        self.assertEqual(info.details["llm_provider_retries_configured"], 0)
+        self.assertEqual(info.details["llm_provider_retry_count"], 0)
+        self.assertEqual(info.details["llm_attempt_count"], 1)
+        self.assertEqual(info.details["request_prompt_name"], "formalizer")
+        self.assertFalse(info.details["request_response_format_enabled"])
 
     def test_formalizer_prompt_is_compact_core_contract(self) -> None:
         prompt = load_prompt("formalizer")

@@ -945,6 +945,7 @@ class FormalizationPipeline:
             "validation": {},
         }
         current_llm_stage: str | None = None
+        current_llm_diagnostics: JsonDict | None = None
 
         try:
             current_llm_stage = "canonicalize"
@@ -1038,15 +1039,22 @@ class FormalizationPipeline:
                     retrieved_candidates=compressed_retrieved_candidates,
                     formalization_context=formalization_context,
                 )
-                stage.metadata.update(
-                    formalizer_payload_size_metadata(
-                        request_dict=formalizer_request.to_dict(),
-                        normalized_intent=compact_normalized_intent,
-                        retrieved_candidates=compressed_retrieved_candidates,
-                        formalization_context=formalization_context,
-                        requested_candidate_count=request.max_candidates,
-                    )
+                formalizer_size_metadata = formalizer_payload_size_metadata(
+                    request_dict=formalizer_request.to_dict(),
+                    normalized_intent=compact_normalized_intent,
+                    retrieved_candidates=compressed_retrieved_candidates,
+                    formalization_context=formalization_context,
+                    requested_candidate_count=request.max_candidates,
                 )
+                formalizer_diagnostics = _formalizer_diagnostics_metadata(
+                    self.llm_client.request_diagnostics(
+                        "formalizer",
+                        formalizer_request,
+                    ),
+                    formalizer_size_metadata,
+                )
+                current_llm_diagnostics = formalizer_diagnostics
+                stage.metadata.update(formalizer_diagnostics)
                 formalized, cache_hit = self._cached_llm_call(
                     run_cache,
                     "formalizer",
@@ -1058,7 +1066,12 @@ class FormalizationPipeline:
                     stage.metadata["formalizer_prompt_chars"] = stage.metadata[
                         "rendered_prompt_chars"
                     ]
-            task.llm_calls.append(_record_to_dict(formalized.record))
+            formalizer_call_record = _record_to_dict(formalized.record)
+            if current_llm_diagnostics:
+                formalizer_call_record.update(
+                    _safe_timing_metadata(current_llm_diagnostics)
+                )
+            task.llm_calls.append(formalizer_call_record)
             formalizer_provenance = _candidate_provenance(formalized.record)
             task.candidates = [
                 CandidateResult.from_draft(
@@ -1078,16 +1091,24 @@ class FormalizationPipeline:
             self._persist_task(task)
             _log_pipeline_stage(task, "formalize", task.timings)
             current_llm_stage = None
+            current_llm_diagnostics = None
         except LLMProviderCallError as exc:
             error_info = getattr(exc, "error_info", None)
             provider_error_info = (
                 error_info if isinstance(error_info, ProviderErrorInfo) else None
             )
             failure_stage = _llm_failure_stage(current_llm_stage)
+            provider_error_details = _provider_error_details(
+                exc,
+                provider_error_info,
+                diagnostics=current_llm_diagnostics
+                if current_llm_stage == "formalize"
+                else None,
+            )
             task.add_error(
                 stage=failure_stage,
                 message=_provider_failure_message(provider_error_info),
-                details=_provider_error_details(exc, provider_error_info),
+                details=provider_error_details,
                 retryable=(
                     provider_error_info.retryable
                     if provider_error_info is not None
@@ -1105,7 +1126,12 @@ class FormalizationPipeline:
             _annotate_timing_stage(
                 task.timings,
                 current_llm_stage,
-                _provider_error_stage_metadata(provider_error_info),
+                _provider_error_stage_metadata(
+                    provider_error_info,
+                    diagnostics=current_llm_diagnostics
+                    if current_llm_stage == "formalize"
+                    else None,
+                ),
             )
             task.add_missing_timing_stages()
             self._persist_task(task)
@@ -1122,7 +1148,7 @@ class FormalizationPipeline:
                     if provider_error_info is not None
                     else True
                 ),
-                details=_provider_error_details(exc, provider_error_info),
+                details=provider_error_details,
             )
             return task
         except LLMResponseError as exc:
@@ -1132,10 +1158,17 @@ class FormalizationPipeline:
             )
             failure_stage = _llm_failure_stage(current_llm_stage)
             response_error_type = _llm_response_error_type(exc, provider_error_info)
+            provider_error_details = _provider_error_details(
+                exc,
+                provider_error_info,
+                diagnostics=current_llm_diagnostics
+                if current_llm_stage == "formalize"
+                else None,
+            )
             task.add_error(
                 stage=failure_stage,
                 message="LLM response could not be parsed",
-                details=_provider_error_details(exc, provider_error_info),
+                details=provider_error_details,
                 retryable=(
                     provider_error_info.retryable
                     if provider_error_info is not None
@@ -1152,6 +1185,9 @@ class FormalizationPipeline:
                 _provider_error_stage_metadata(
                     provider_error_info,
                     error_type=response_error_type,
+                    diagnostics=current_llm_diagnostics
+                    if current_llm_stage == "formalize"
+                    else None,
                 ),
             )
             task.add_missing_timing_stages()
@@ -1165,7 +1201,7 @@ class FormalizationPipeline:
                     if provider_error_info is not None
                     else False
                 ),
-                details=_provider_error_details(exc, provider_error_info),
+                details=provider_error_details,
             )
             return task
 
@@ -2262,13 +2298,16 @@ def _provider_error_stage_metadata(
     error_info: ProviderErrorInfo | None,
     *,
     error_type: str | None = None,
+    diagnostics: Mapping[str, Any] | None = None,
 ) -> JsonDict:
+    diagnostic_metadata = _safe_timing_metadata(diagnostics)
     if error_info is None:
         return {
             "provider_error": True,
             "error_type": error_type or "provider_unknown_error",
             "attempt_count": None,
             "retry_count": None,
+            **diagnostic_metadata,
         }
     details = dict(error_info.details)
     return {
@@ -2286,7 +2325,23 @@ def _provider_error_stage_metadata(
         "retry_after_seconds": _retry_after_seconds(
             details.get("llm_retry_events") or []
         ),
+        "elapsed_ms": details.get("llm_total_duration_ms"),
+        "provider_code": error_info.provider_code,
+        **diagnostic_metadata,
     }
+
+
+def _formalizer_diagnostics_metadata(
+    request_diagnostics: Mapping[str, Any],
+    size_metadata: Mapping[str, Any],
+) -> JsonDict:
+    metadata = _safe_timing_metadata(request_diagnostics)
+    metadata.update(_safe_timing_metadata(size_metadata))
+    if "rendered_prompt_chars" in metadata:
+        metadata["formalizer_prompt_chars"] = metadata["rendered_prompt_chars"]
+    if "input_chars" in metadata:
+        metadata["formalizer_request_input_chars"] = metadata["input_chars"]
+    return metadata
 
 
 def _llm_failure_stage(current_llm_stage: str | None) -> str:
@@ -2455,6 +2510,8 @@ def _metadata_key_is_sensitive(key: str) -> bool:
         "prompt_hash",
         "provider",
         "model",
+        "max_tokens",
+        "request_max_tokens",
     }:
         return False
     if lowered in {"prompt", "prompt_text", "problem", "original_problem"}:
@@ -2548,10 +2605,25 @@ def _provider_failure_message(error_info: ProviderErrorInfo | None) -> str:
 def _provider_error_details(
     exc: Exception,
     error_info: ProviderErrorInfo | None,
+    *,
+    diagnostics: Mapping[str, Any] | None = None,
 ) -> JsonDict:
+    safe_diagnostics = _safe_timing_metadata(diagnostics)
     if error_info is not None:
-        return error_info.to_dict()
-    return {"error": str(exc)}
+        details = error_info.to_dict()
+        if safe_diagnostics:
+            safe_diagnostics.update(
+                _provider_error_stage_metadata(
+                    error_info,
+                    error_type=error_info.error_type,
+                )
+            )
+            details["formalizer_diagnostics"] = safe_diagnostics
+        return details
+    details = {"error": str(exc)}
+    if safe_diagnostics:
+        details["formalizer_diagnostics"] = safe_diagnostics
+    return details
 
 
 def _exception_validation_run(candidate: CandidateResult, exc: Exception) -> JsonDict:
