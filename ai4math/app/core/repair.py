@@ -360,6 +360,8 @@ def _has_non_repairable_task_error(task_errors: Sequence[Mapping[str, Any]]) -> 
 def _has_severe_ambiguity(normalized_intent: Mapping[str, Any] | None) -> bool:
     if not isinstance(normalized_intent, Mapping):
         return False
+    if _is_deterministic_live_normalization(normalized_intent):
+        return False
     ambiguities = normalized_intent.get("ambiguities")
     if isinstance(ambiguities, list):
         for item in ambiguities:
@@ -379,6 +381,18 @@ def _has_severe_ambiguity(normalized_intent: Mapping[str, Any] | None) -> bool:
                 isinstance(note, Mapping) and note.get("severity") == "high"
                 for note in notes
             )
+    return False
+
+
+def _is_deterministic_live_normalization(normalized_intent: Mapping[str, Any]) -> bool:
+    metadata = normalized_intent.get("normalization")
+    if isinstance(metadata, Mapping) and metadata.get("mode") == "deterministic":
+        return True
+    warnings = normalized_intent.get("semantic_ir_warnings")
+    if isinstance(warnings, list):
+        return any("deterministic_normalizer" in str(item) for item in warnings)
+    if isinstance(warnings, str):
+        return "deterministic_normalizer" in warnings
     return False
 
 

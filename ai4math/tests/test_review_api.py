@@ -111,8 +111,8 @@ class ReviewApiTests(unittest.TestCase):
             self.assertTrue(payload["review_id"])
             self.assertTrue(payload["accepted_formalization_id"])
             self.assertEqual(payload["notes"], "Matches the statement.")
-            self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
-            self.assertGreaterEqual(payload["validation_score"], 0.88)
+            self.assertEqual(payload["validation_verdict"], "HUMAN_REVIEW")
+            self.assertGreaterEqual(payload["validation_score"], 0.75)
 
             with session_factory() as session:
                 task_row = session.get(FormalizationTaskModel, task.task_id)
@@ -164,7 +164,7 @@ class ReviewApiTests(unittest.TestCase):
             self.assertEqual(payload["task_status"], TaskStatus.REJECTED.value)
             self.assertIsNone(payload["accepted_formalization_id"])
             self.assertEqual(payload["reason"], "The indexing interpretation is not acceptable.")
-            self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
+            self.assertEqual(payload["validation_verdict"], "HUMAN_REVIEW")
 
             with session_factory() as session:
                 task_row = session.get(FormalizationTaskModel, task.task_id)

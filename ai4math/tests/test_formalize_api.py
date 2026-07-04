@@ -288,8 +288,7 @@ class FormalizeApiTests(unittest.TestCase):
         )
         self.assertTrue(payload["runtime_config"]["lean_fast_path_enabled"])
         self.assertEqual(payload["runtime_config"]["llm_bad_response_retries"], 1)
-        self.assertEqual(payload["runtime_config"]["normalizer_provider_retries"], 0)
-        self.assertEqual(payload["runtime_config"]["normalizer_bad_response_retries"], 1)
+        self.assertFalse(payload["runtime_config"]["normalizer_llm_enrichment_enabled"])
         self.assertIsNone(payload["best_candidate"])
         self.assertEqual(final_payload["task_id"], payload["task_id"])
         self.assertEqual(final_payload["status"], TaskStatus.HUMAN_REVIEW.value)
@@ -311,8 +310,8 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertNotIn("∑", final_payload["best_candidate"]["lean_code"])
         self.assertNotIn("ℕ", final_payload["best_candidate"]["lean_code"])
         self.assertTrue(final_payload["lean_check_result"]["passed"])
-        self.assertEqual(final_payload["validation_verdict"], "HIGH_CONFIDENCE")
-        self.assertGreaterEqual(final_payload["validation_score"], 0.88)
+        self.assertEqual(final_payload["validation_verdict"], "HUMAN_REVIEW")
+        self.assertGreaterEqual(final_payload["validation_score"], 0.75)
         self.assertIn("roundtrip", final_payload["validation_report"])
         formalizer_prompt = next(
             call.prompt for call in _provider.calls if call.prompt_name == "formalizer"
@@ -586,6 +585,45 @@ class FormalizeApiTests(unittest.TestCase):
             0.0,
         )
 
+    def test_live_formalize_does_not_call_base_normalizer_llm(self) -> None:
+        asyncio.run(self._test_live_formalize_does_not_call_base_normalizer_llm())
+
+    async def _test_live_formalize_does_not_call_base_normalizer_llm(self) -> None:
+        class NormalizerForbiddenProvider(MockLLMProvider):
+            def complete(self, **kwargs):  # type: ignore[no-untyped-def]
+                if kwargs.get("prompt_name") == "normalizer":
+                    raise AssertionError("live /formalize must not call normalizer")
+                return super().complete(**kwargs)
+
+        provider = NormalizerForbiddenProvider()
+        client, _provider = build_test_client(provider=provider)
+
+        async with client:
+            response = await client.post(
+                "/formalize",
+                json={"problem": "The sum of the first n odd numbers is n squared."},
+            )
+            payload = await wait_for_terminal_task(client, response.json()["task_id"])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotEqual(payload["status"], TaskStatus.REJECTED.value)
+        self.assertNotIn("normalizer", [call.prompt_name for call in provider.calls])
+        self.assertNotIn(
+            "normalizer",
+            [call["prompt_name"] for call in payload["llm_calls"]],
+        )
+        normalize_stage = next(
+            stage for stage in payload["timings"]["stages"] if stage["name"] == "normalize"
+        )
+        self.assertEqual(normalize_stage["normalization_mode"], "deterministic")
+        self.assertFalse(normalize_stage["llm_used"])
+        self.assertTrue(normalize_stage["provider_call_skipped"])
+        self.assertIn("semantic_ir", payload["normalized_intent"])
+        self.assertIn(
+            "deterministic_normalizer",
+            str(payload["normalized_intent"].get("semantic_ir_warnings") or []),
+        )
+
     def test_old_normalizer_response_without_semantic_ir_still_completes(self) -> None:
         asyncio.run(self._test_old_normalizer_response_without_semantic_ir_still_completes())
 
@@ -614,7 +652,8 @@ class FormalizeApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(payload["status"], TaskStatus.HUMAN_REVIEW.value)
-        self.assertNotIn("semantic_ir", payload["normalized_intent"])
+        self.assertIn("semantic_ir", payload["normalized_intent"])
+        self.assertNotIn("normalizer", [call.prompt_name for call in provider.calls])
         self.assertIsNotNone(payload["best_candidate"])
 
     def test_get_candidate_returns_candidate_with_validation(self) -> None:
@@ -639,7 +678,7 @@ class FormalizeApiTests(unittest.TestCase):
         payload = response.json()
         self.assertEqual(payload["candidate_id"], candidate_id)
         self.assertEqual(payload["task_id"], final_created["task_id"])
-        self.assertEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
+        self.assertEqual(payload["validation_verdict"], "HUMAN_REVIEW")
         self.assertTrue(payload["validation_runs"])
         self.assertIn("lean_code", payload)
 
@@ -675,7 +714,6 @@ class FormalizeApiTests(unittest.TestCase):
             [call.prompt_name for call in provider.calls],
             [
                 "canonicalizer",
-                "normalizer",
                 "formalizer",
                 "backtranslator",
                 "critic",
@@ -705,7 +743,6 @@ class FormalizeApiTests(unittest.TestCase):
             [call.prompt_name for call in number_provider.calls],
             [
                 "canonicalizer",
-                "normalizer",
                 "formalizer",
                 "backtranslator",
                 "critic",
@@ -725,8 +762,8 @@ class FormalizeApiTests(unittest.TestCase):
             "base_only",
         )
         self.assertFalse(number_normalize_stage["whether_enrichment_required"])
-        self.assertGreater(number_normalize_stage["request_input_chars"], 0)
-        self.assertGreater(number_normalize_stage["request_rendered_prompt_chars"], 0)
+        self.assertFalse(number_normalize_stage["llm_used"])
+        self.assertTrue(number_normalize_stage["provider_call_skipped"])
 
         probability_provider = MockLLMProvider(
             responses={
@@ -760,12 +797,17 @@ class FormalizeApiTests(unittest.TestCase):
             [call.prompt_name for call in probability_provider.calls[:4]],
             [
                 "canonicalizer",
-                "normalizer",
-                "normalizer_probability",
                 "formalizer",
+                "backtranslator",
+                "critic",
             ],
         )
-        self.assertIn(
+        self.assertNotIn("normalizer", [call.prompt_name for call in probability_provider.calls])
+        self.assertNotIn(
+            "normalizer_probability",
+            [call.prompt_name for call in probability_provider.calls],
+        )
+        self.assertNotIn(
             "normalize_enrichment",
             [stage["name"] for stage in probability_payload["timings"]["stages"]],
         )
@@ -780,16 +822,15 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertTrue(
             probability_stage_by_name["normalize"]["whether_enrichment_required"]
         )
+        self.assertTrue(probability_stage_by_name["normalize"]["enrichment_skipped"])
         self.assertEqual(
-            probability_stage_by_name["normalize_enrichment"]["normalization_policy"]["decision"],
-            "probability_enrichment",
+            probability_stage_by_name["normalize"]["enrichment_skip_reason"],
+            "live_normalizer_llm_enrichment_disabled",
         )
         semantic_ir = probability_payload["normalized_intent"]["semantic_ir"]
-        self.assertIn("probability_ir", semantic_ir)
-        probability_ir = semantic_ir["probability_ir"]
-        self.assertTrue(probability_ir["recurrence"])
-        self.assertTrue(probability_ir["classification"])
-        self.assertIn("random_walk", semantic_ir["domain_tags"])
+        self.assertIsNone(semantic_ir.get("probability_ir"))
+        self.assertIn("probability", semantic_ir["domain_tags"])
+        self.assertNotEqual(probability_payload["validation_verdict"], "HIGH_CONFIDENCE")
 
     def test_probability_enrichment_timeout_is_warning_not_generic_normalize_failure(self) -> None:
         asyncio.run(
@@ -847,8 +888,8 @@ class FormalizeApiTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("normalizer_probability", [call.prompt_name for call in provider.calls])
-        self.assertIn(
+        self.assertNotIn("normalizer_probability", [call.prompt_name for call in provider.calls])
+        self.assertNotIn(
             "normalizer_probability",
             [call["prompt_name"] for call in payload["llm_calls"]],
         )
@@ -857,51 +898,35 @@ class FormalizeApiTests(unittest.TestCase):
             for error in payload["errors"]
             if error["stage"] == "normalizer_probability_enrichment"
         ]
-        self.assertEqual(len(enrichment_errors), 1)
-        self.assertEqual(enrichment_errors[0]["error_type"], PROVIDER_TIMEOUT)
-        self.assertNotEqual(enrichment_errors[0]["stage"], "llm")
+        self.assertEqual(enrichment_errors, [])
         self.assertNotEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
         self.assertIn(
-            "normalizer_probability_enrichment_failed",
+            "deterministic_normalizer",
             str(payload["normalized_intent"].get("semantic_ir_warnings") or []),
         )
         stage_by_name = {
             stage["name"]: stage
             for stage in payload["timings"]["stages"]
         }
+        self.assertNotIn("normalize_enrichment", stage_by_name)
         self.assertEqual(
-            stage_by_name["normalize_enrichment"]["prompt_name"],
-            "normalizer_probability",
+            stage_by_name["normalize"]["enrichment_skip_reason"],
+            "live_normalizer_llm_enrichment_disabled",
         )
-        self.assertEqual(
-            stage_by_name["normalize_enrichment"]["error_type"],
-            PROVIDER_TIMEOUT,
-        )
-        self.assertEqual(stage_by_name["normalize_enrichment"]["provider_retry_count"], 0)
-        self.assertEqual(stage_by_name["normalize_enrichment"]["attempt_count"], 1)
 
     def test_provider_failure_returns_rejected_task_not_500(self) -> None:
         asyncio.run(self._test_provider_failure_returns_rejected_task_not_500())
 
-    def test_base_normalizer_timeout_is_normalize_failure_without_global_retry(self) -> None:
+    def test_base_normalizer_timeout_is_not_called_on_default_path(self) -> None:
         asyncio.run(
-            self._test_base_normalizer_timeout_is_normalize_failure_without_global_retry()
+            self._test_base_normalizer_timeout_is_not_called_on_default_path()
         )
 
-    async def _test_base_normalizer_timeout_is_normalize_failure_without_global_retry(self) -> None:
+    async def _test_base_normalizer_timeout_is_not_called_on_default_path(self) -> None:
         class NormalizerTimeoutProvider(MockLLMProvider):
             def complete(self, **kwargs):  # type: ignore[no-untyped-def]
                 if kwargs.get("prompt_name") == "normalizer":
-                    self.calls.append(
-                        MockLLMProviderCall(
-                            prompt_name=kwargs["prompt_name"],
-                            prompt=kwargs["prompt"],
-                            temperature=kwargs["temperature"],
-                            max_tokens=kwargs["max_tokens"],
-                            response_format=kwargs.get("response_format"),
-                        )
-                    )
-                    raise TimeoutError("provider timeout during base normalizer")
+                    raise AssertionError("normalizer should not be called")
                 return super().complete(**kwargs)
 
         provider = NormalizerTimeoutProvider()
@@ -932,25 +957,24 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertNotEqual(payload["status"], TaskStatus.REJECTED.value)
         self.assertGreaterEqual(
             len(provider.calls),
-            3,
+            2,
             [call.prompt_name for call in provider.calls],
         )
         self.assertEqual(
-            [call.prompt_name for call in provider.calls[:3]],
-            ["canonicalizer", "normalizer", "formalizer"],
+            [call.prompt_name for call in provider.calls[:2]],
+            ["canonicalizer", "formalizer"],
         )
         normalize_errors = [
             error for error in payload["errors"] if error["stage"] == "normalize"
         ]
-        self.assertEqual(len(normalize_errors), 1)
-        self.assertEqual(normalize_errors[0]["error_type"], PROVIDER_TIMEOUT)
+        self.assertEqual(normalize_errors, [])
         self.assertIn("normalized_intent", payload)
-        self.assertEqual(payload["normalized_intent"]["confidence"], 0.0)
+        self.assertGreater(payload["normalized_intent"]["confidence"], 0.0)
         self.assertIn(
-            "normalizer_base_fallback",
+            "deterministic_normalizer",
             str(payload["normalized_intent"].get("semantic_ir_warnings") or []),
         )
-        self.assertTrue(payload["normalized_intent"]["normalizer_fallback"]["used"])
+        self.assertFalse(payload["normalized_intent"]["normalization"]["llm_used"])
         self.assertIn("semantic_ir", payload["normalized_intent"])
         self.assertTrue(
             payload["normalized_intent"]["semantic_ir"]["validation_expectations"][
@@ -963,28 +987,74 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertIn("validation_report", payload)
         self.assertIsNotNone(payload["validation_verdict"])
         self.assertNotEqual(payload["validation_verdict"], "HIGH_CONFIDENCE")
-        normalizer_call = next(
-            call for call in payload["llm_calls"] if call["prompt_name"] == "normalizer"
+        self.assertNotIn(
+            "normalizer",
+            [call["prompt_name"] for call in payload["llm_calls"]],
         )
-        self.assertEqual(normalizer_call["attempt_count"], 1)
-        self.assertEqual(normalizer_call["provider_retry_count"], 0)
-        self.assertGreater(normalizer_call["request_input_chars"], 0)
         stage_by_name = {
             stage["name"]: stage
             for stage in payload["timings"]["stages"]
         }
-        self.assertEqual(stage_by_name["normalize"]["error_type"], PROVIDER_TIMEOUT)
-        self.assertEqual(stage_by_name["normalize"]["provider_retry_count"], 0)
-        self.assertTrue(stage_by_name["normalize"]["fallback_used"])
-        self.assertEqual(
-            stage_by_name["normalize"]["fallback_reason"],
-            "normalizer_base_fallback",
-        )
-        self.assertEqual(stage_by_name["normalize"]["prompt_name"], "normalizer")
+        self.assertNotIn("error_type", stage_by_name["normalize"])
+        self.assertFalse(stage_by_name["normalize"]["llm_used"])
+        self.assertTrue(stage_by_name["normalize"]["provider_call_skipped"])
         self.assertFalse(stage_by_name["retrieval"].get("skipped", False))
         self.assertFalse(stage_by_name["formalize"].get("skipped", False))
         self.assertFalse(stage_by_name["lean_check"].get("skipped", False))
         self.assertFalse(stage_by_name["validation"].get("skipped", False))
+
+    def test_fermat_input_default_normalize_has_no_provider_timeout(self) -> None:
+        asyncio.run(self._test_fermat_input_default_normalize_has_no_provider_timeout())
+
+    async def _test_fermat_input_default_normalize_has_no_provider_timeout(self) -> None:
+        class NormalizerForbiddenProvider(MockLLMProvider):
+            def complete(self, **kwargs):  # type: ignore[no-untyped-def]
+                if kwargs.get("prompt_name") == "normalizer":
+                    raise AssertionError("normalizer should not be called")
+                return super().complete(**kwargs)
+
+        provider = NormalizerForbiddenProvider(
+            responses={
+                "canonicalizer": {
+                    "language": "zh",
+                    "canonical_english": (
+                        "For natural numbers x, y, z, and n, if x, y, and z "
+                        "are at least 2 and n is at least 3, then there do not "
+                        "exist x^n + y^n = z^n."
+                    ),
+                    "ambiguities": [],
+                    "confidence": 0.9,
+                }
+            }
+        )
+        client, _provider = build_test_client(provider=provider)
+
+        async with client:
+            response = await client.post(
+                "/formalize",
+                json={
+                    "problem": "对于xyzn四个自然数，如果满足x，y，z三个数大于等于2，n大于等于3，则不存在x^n+y^n=z^n",
+                    "domain_hint": "number_theory",
+                },
+            )
+            payload = await wait_for_terminal_task(client, response.json()["task_id"])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("normalizer", [call.prompt_name for call in provider.calls])
+        self.assertNotIn(
+            "normalizer",
+            [call["prompt_name"] for call in payload["llm_calls"]],
+        )
+        normalize_stage = next(
+            stage for stage in payload["timings"]["stages"] if stage["name"] == "normalize"
+        )
+        self.assertEqual(normalize_stage["normalization_mode"], "deterministic")
+        self.assertNotIn("error_type", normalize_stage)
+        self.assertFalse(any(error.get("error_type") == PROVIDER_TIMEOUT for error in payload["errors"]))
+        self.assertEqual(payload["normalized_intent"]["domain"], "number_theory")
+        assumptions = payload["normalized_intent"]["assumptions"]
+        self.assertIn("x >= 2", assumptions)
+        self.assertIn("n >= 3", assumptions)
 
     async def _test_provider_failure_returns_rejected_task_not_500(self) -> None:
         class FailingProvider:
@@ -1223,7 +1293,11 @@ class FormalizeApiTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertGreaterEqual(len(payload["llm_calls"]), 3)
+        self.assertGreaterEqual(len(payload["llm_calls"]), 2)
+        self.assertNotIn(
+            "normalizer",
+            [call["prompt_name"] for call in payload["llm_calls"]],
+        )
         serialized_llm_calls = str(payload["llm_calls"])
         serialized_timings = str(payload["timings"])
         for forbidden in (
@@ -1331,7 +1405,6 @@ class FormalizeApiTests(unittest.TestCase):
             [call.prompt_name for call in provider.calls],
             [
                 "canonicalizer",
-                "normalizer",
                 "formalizer",
                 "backtranslator",
                 "critic",

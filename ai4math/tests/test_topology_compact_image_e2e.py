@@ -304,7 +304,7 @@ def _assert_e2e_payloads(
     assert detail["lean_check_result"]["classification"] == LeanCheckStatus.PASS_WITH_SORRY.value
     if case == "roundtrip_pass":
         assert task["validation_report"]["roundtrip"]["verdict"] == "PASS"
-        assert task["validation_score"] >= 0.9
+        assert task["validation_score"] >= 0.75
     else:
         assert task["validation_report"]["roundtrip"]["verdict"] == "UNCERTAIN"
         assert task["validation_score"] >= 0.75

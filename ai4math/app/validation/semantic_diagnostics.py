@@ -170,6 +170,13 @@ def _domain_issues(
             lean_code=lean_code,
         ):
             continue
+        if _positive_odd_integer_summand_nat_compatible(
+            expected_type=expected_type,
+            actual_types=other_actual,
+            features=features,
+            lean_code=lean_code,
+        ):
+            continue
         if other_actual:
             evidence: JsonDict = {"expected": expected_type, "actual": other_actual}
             expected_context = _context_reference(context, expected_type)
@@ -862,6 +869,41 @@ def _random_walk_lattice_int_modeled_by_zd(
     )
 
 
+def _positive_odd_integer_summand_nat_compatible(
+    *,
+    expected_type: str,
+    actual_types: list[str],
+    features: Mapping[str, Any],
+    lean_code: str,
+) -> bool:
+    """Accept Nat/Finset.range for first-n positive odd integer sums.
+
+    The word "integer" describes the summands in this idiom, not a requirement
+    that the count variable or finite range carrier be modeled over Int.
+    """
+
+    if expected_type != "Int":
+        return False
+    if "Nat" not in actual_types:
+        return False
+    if any(item in actual_types for item in ("Real", "Rat")):
+        return False
+    text = str(features.get("normalized_text") or "").lower()
+    claim_terms = set(_string_list(features.get("normalized_claim_terms")))
+    has_sum_intent = "sum" in claim_terms or re.search(r"\bsum(?:\b|_|\{)|∑", text)
+    if not has_sum_intent:
+        return False
+    if not re.search(r"\b(?:positive\s+)?odd\s+integers?\b", text):
+        return False
+    statement = _lean_statement_surface(lean_code)
+    return bool(
+        re.search(r"\(\s*n\s*:\s*Nat\s*\)", statement)
+        and re.search(r"\bFinset\.range\s+n\b", statement)
+        and re.search(r"\.sum|\bFinset\.sum\b", statement)
+        and re.search(r"2\s*\*\s*[A-Za-z_][A-Za-z0-9_']*\s*\+\s*1", statement)
+    )
+
+
 def _positive_integer_count_variable(features: Mapping[str, Any]) -> str | None:
     normalized_text = str(features.get("normalized_text") or "")
     assumption_choice_text = " ".join(
@@ -1041,10 +1083,10 @@ def _normalized_variables(normalized_intent: Mapping[str, Any]) -> list[JsonDict
 def _normalized_claim_terms(normalized_intent: Mapping[str, Any], text: str) -> list[str]:
     terms: list[str] = []
     claim = str(normalized_intent.get("claim") or "")
-    source = f"{claim} {text}".lower()
-    if "sum" in source or "∑" in source:
+    source = _normalized_claim_text(normalized_intent, fallback=claim).lower()
+    if re.search(r"\bsum\b|∑", source):
         terms.append("sum")
-    if "product" in source or "prod" in source or "∏" in source:
+    if re.search(r"\bproduct\b|\bprod\b|∏", source):
         terms.append("product")
     if "odd" in source or re.search(r"2\s*\*\s*k\s*\+\s*1|2\*k\s*\+\s*1", source):
         terms.append("odd")
@@ -1057,6 +1099,27 @@ def _normalized_claim_terms(normalized_intent: Mapping[str, Any], text: str) -> 
     if "identity" in source or re.search(r"\b1\b", claim):
         terms.append("identity")
     return _ordered_unique(terms)
+
+
+def _normalized_claim_text(
+    normalized_intent: Mapping[str, Any],
+    *,
+    fallback: str,
+) -> str:
+    parts: list[str] = [fallback]
+    semantic_ir = normalized_intent.get("semantic_ir") or normalized_intent.get("expected_ir")
+    if isinstance(semantic_ir, Mapping):
+        for key in ("canonical_statement", "source_text"):
+            value = semantic_ir.get(key)
+            if isinstance(value, str):
+                parts.append(value)
+        conclusion = semantic_ir.get("conclusion")
+        if isinstance(conclusion, Mapping):
+            for key in ("statement", "kind"):
+                value = conclusion.get(key)
+                if isinstance(value, str):
+                    parts.append(value)
+    return " ".join(parts)
 
 
 def _matched_concepts(features: Mapping[str, Any], lean_code: str) -> list[str]:

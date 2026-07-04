@@ -119,10 +119,7 @@ class LLMProviderSelectionTests(unittest.TestCase):
         self.assertEqual(settings.lean_worker_startup_timeout_seconds, 30.0)
         self.assertEqual(settings.lean_worker_max_checks, 100)
         self.assertEqual(settings.llm_bad_response_retries, 1)
-        self.assertEqual(settings.normalizer_provider_retries, 0)
-        self.assertEqual(settings.normalizer_bad_response_retries, 1)
-        self.assertEqual(settings.normalizer_probability_provider_retries, 0)
-        self.assertEqual(settings.normalizer_probability_bad_response_retries, 0)
+        self.assertFalse(settings.enable_normalizer_llm_enrichment)
         self.assertEqual(settings.retrieval_timeout_seconds, 5.0)
         self.assertEqual(settings.external_retrieval_top_k, 5)
         self.assertEqual(settings.external_retrieval_max_top_k, 20)
@@ -261,22 +258,16 @@ class LLMProviderSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigurationError, "AI4MATH_LLM_BAD_RESPONSE_RETRIES"):
             load_settings({"AI4MATH_LLM_BAD_RESPONSE_RETRIES": "3"})
 
-    def test_normalizer_retry_configs_read_environment(self) -> None:
+    def test_normalizer_llm_enrichment_flag_reads_environment(self) -> None:
         settings = load_settings(
             {
                 "AI4MATH_LLM_PROVIDER_RETRIES": "2",
-                "AI4MATH_NORMALIZER_PROVIDER_RETRIES": "0",
-                "AI4MATH_NORMALIZER_BAD_RESPONSE_RETRIES": "1",
-                "AI4MATH_NORMALIZER_PROBABILITY_PROVIDER_RETRIES": "0",
-                "AI4MATH_NORMALIZER_PROBABILITY_BAD_RESPONSE_RETRIES": "1",
+                "AI4MATH_ENABLE_NORMALIZER_LLM_ENRICHMENT": "true",
             }
         )
 
         self.assertEqual(settings.llm_provider_retries, 2)
-        self.assertEqual(settings.normalizer_provider_retries, 0)
-        self.assertEqual(settings.normalizer_bad_response_retries, 1)
-        self.assertEqual(settings.normalizer_probability_provider_retries, 0)
-        self.assertEqual(settings.normalizer_probability_bad_response_retries, 1)
+        self.assertTrue(settings.enable_normalizer_llm_enrichment)
 
         client = create_llm_client(settings)
         self.assertEqual(
@@ -285,14 +276,14 @@ class LLMProviderSelectionTests(unittest.TestCase):
         )
         self.assertEqual(
             client.prompt_retry_budgets["normalizer_probability"].bad_response_retries,
-            1,
+            0,
         )
 
         with self.assertRaisesRegex(
             ConfigurationError,
-            "AI4MATH_NORMALIZER_PROVIDER_RETRIES",
+            "AI4MATH_ENABLE_NORMALIZER_LLM_ENRICHMENT",
         ):
-            load_settings({"AI4MATH_NORMALIZER_PROVIDER_RETRIES": "3"})
+            load_settings({"AI4MATH_ENABLE_NORMALIZER_LLM_ENRICHMENT": "maybe"})
 
     def test_async_formalize_queue_config_reads_environment(self) -> None:
         settings = load_settings(

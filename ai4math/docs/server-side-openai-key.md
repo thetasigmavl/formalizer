@@ -20,14 +20,17 @@ keys, and should not be used by automation to make a live OpenAI request.
   server-side key model: the request enters the AI4Math backend, and the
   backend reads its environment to call OpenAI.
 
-## Current Live Status
+## Historical Live Smoke
 
 The OpenAI-compatible provider/key path is no longer the current backend
-blocker. A manual live smoke test has validated canonicalizer, normalizer, and
-formalizer calls through `provider=openai` with `model=gpt-5.5` and an
-OpenAI-compatible base URL configured. The same run then passed the independent
-live Lean checker hard gate with `PASS_WITH_SORRY`, reached semantic
-validation `HIGH_CONFIDENCE`, was accepted by the human review API, and became
+blocker. A past manual live smoke test validated provider calls through
+`provider=openai` with `model=gpt-5.5` and an OpenAI-compatible base URL
+configured. Current live `/formalize` no longer synchronously calls the base
+LLM normalizer; the remaining provider calls are canonicalizer, formalizer,
+backtranslator, critic, and any explicitly enabled non-default workflows. The
+same smoke run then passed the independent live Lean checker hard gate with
+`PASS_WITH_SORRY`, reached semantic validation `HIGH_CONFIDENCE`, was accepted
+by the human review API, and became
 available to later trusted retrieval.
 
 Provider setup and Lean setup remain independent. A provider smoke can succeed

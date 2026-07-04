@@ -14,12 +14,14 @@ Implement separate prompt roles:
 - Critic: original intent vs Lean theorem -> semantic judgment
 
 Do not combine these into one large opaque prompt. Normalization is split:
-the compact base normalizer runs first, deterministic
-`app.core.normalization_policy` decides whether enrichment is needed, and
-`normalizer_probability` is used only for probability, stochastic-process,
-random-walk, Polya, Markov, recurrence, transience, or almost-sure signals.
+live `/formalize` uses the deterministic normalizer in `app.core` first, and
+the LLM base normalizer is reserved for explicit/offline use. The deterministic
+`app.core.normalization_policy` decides whether enrichment would be useful;
+`normalizer_probability` is only an explicit/offline enrichment prompt for
+probability, stochastic-process, random-walk, Polya, Markov, recurrence,
+transience, or almost-sure signals.
 Ordinary algebra, number theory, geometry, inequalities, and basic analysis
-requests should stay on the base normalizer path.
+requests must stay on the deterministic base path.
 
 ## Provider Abstraction
 

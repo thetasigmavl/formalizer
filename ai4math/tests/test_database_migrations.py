@@ -93,7 +93,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             assert fetched is not None
             self.assertEqual(fetched.status, TaskStatus.HUMAN_REVIEW)
             self.assertEqual(fetched.best_candidate.candidate_id, task.best_candidate.candidate_id)
-            self.assertEqual(fetched.validation_verdict, "HIGH_CONFIDENCE")
+            self.assertEqual(fetched.validation_verdict, "HUMAN_REVIEW")
             repository.create_task(
                 {
                     "task_id": "migration-queue-task",

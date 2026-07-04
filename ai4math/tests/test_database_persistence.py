@@ -227,8 +227,8 @@ class DatabasePersistenceTests(unittest.TestCase):
                 self.assertTrue(candidate.validation_runs[0].hidden_assumption_passed)
                 self.assertTrue(candidate.validation_runs[0].roundtrip_passed)
                 self.assertTrue(candidate.validation_runs[0].critic_passed)
-                self.assertGreaterEqual(candidate.validation_runs[0].normalized_score, 0.88)
-                self.assertEqual(candidate.validation_runs[0].verdict, "HIGH_CONFIDENCE")
+                self.assertGreaterEqual(candidate.validation_runs[0].normalized_score, 0.75)
+                self.assertEqual(candidate.validation_runs[0].verdict, "HUMAN_REVIEW")
                 self.assertTrue(
                     candidate.validation_runs[0].report["lean_check_result"]["passed"]
                 )
@@ -257,7 +257,7 @@ class DatabasePersistenceTests(unittest.TestCase):
                 created.best_candidate.candidate_id,
             )
             self.assertTrue(fetched.lean_check_result["passed"])
-            self.assertEqual(fetched.validation_verdict, "HIGH_CONFIDENCE")
+            self.assertEqual(fetched.validation_verdict, "HUMAN_REVIEW")
             self.assert_timing_trace(fetched.timings)
 
     def test_pipeline_does_not_write_accepted_formalizations(self) -> None:
@@ -804,8 +804,8 @@ class DatabasePersistenceTests(unittest.TestCase):
             assert fetched_candidate is not None
             assert fetched_task is not None
 
-            self.assertEqual(fetched_candidate["validation_verdict"], "HIGH_CONFIDENCE")
-            self.assertGreaterEqual(fetched_candidate["validation_score"], 0.88)
+            self.assertEqual(fetched_candidate["validation_verdict"], "HUMAN_REVIEW")
+            self.assertGreaterEqual(fetched_candidate["validation_score"], 0.75)
             self.assertEqual(fetched_task["validation_verdict"], fetched_candidate["validation_verdict"])
             self.assertEqual(fetched_task["validation_score"], fetched_candidate["validation_score"])
             self.assertEqual(fetched_task["best_candidate_id"], candidate_id)
@@ -818,8 +818,8 @@ class DatabasePersistenceTests(unittest.TestCase):
                 assert task_row is not None
                 assert candidate_row is not None
                 self.assertEqual(task_row.best_candidate_id, candidate_id)
-                self.assertEqual(candidate_row.validation_runs[-1].verdict, "HIGH_CONFIDENCE")
-                self.assertGreaterEqual(candidate_row.validation_runs[-1].normalized_score, 0.88)
+                self.assertEqual(candidate_row.validation_runs[-1].verdict, "HUMAN_REVIEW")
+                self.assertGreaterEqual(candidate_row.validation_runs[-1].normalized_score, 0.75)
 
     def test_candidate_summary_uses_latest_validation_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

@@ -731,27 +731,23 @@
   benchmark evidence includes a complex `Finset` generated-import example
   around 25s versus about 526s with full `Mathlib`; this is still direct
   checker evidence, not a claim that every live `/formalize` request is fast.
-- Normalize is optimized as a lightweight base normalizer plus deterministic
-  domain enrichment. `app.core.normalization_policy` keeps ordinary algebra,
-  number theory, geometry, inequalities, and basic analysis on the base
-  normalizer. Only clear probability, stochastic-process, random-walk, Polya,
-  Markov, recurrence, transience, or almost-sure signals call
-  `normalizer_probability`.
-- Normalizer retry budgets are per prompt. The current defaults are
-  `AI4MATH_NORMALIZER_PROVIDER_RETRIES=0`,
-  `AI4MATH_NORMALIZER_BAD_RESPONSE_RETRIES=1`,
-  `AI4MATH_NORMALIZER_PROBABILITY_PROVIDER_RETRIES=0`, and
-  `AI4MATH_NORMALIZER_PROBABILITY_BAD_RESPONSE_RETRIES=0`. These do not change
-  formalizer, repair, critic, or backtranslator retry behavior.
-- Normalize timing and `llm_calls` metadata record prompt name/version,
-  provider/model, input/rendered prompt character counts, max tokens, retry
-  counts used, policy decision, enrichment status, and precise timeout,
-  schema, or response-parse error types. Base normalize provider/response
-  failure now records the original `normalize` error and continues with a
-  deterministic low-confidence fallback normalized intent; probability
-  enrichment failure keeps the base intent. Both paths record warnings/errors
-  and force conservative validation, so fallback output cannot become
-  `HIGH_CONFIDENCE` or trusted without human accept.
+- Live `/formalize` normalize is now deterministic by default. After
+  canonicalization, `app.core.deterministic_normalizer` creates conservative
+  normalized intent plus compact Semantic IR without synchronously calling the
+  base LLM normalizer, so normalize no longer waits for provider timeout on
+  the blocking request path.
+- `app.core.normalization_policy` still records whether probability,
+  stochastic-process, random-walk, Polya, Markov, recurrence, transience, or
+  almost-sure enrichment would be useful. The `normalizer_probability` prompt
+  remains available for explicit/offline workflows, but live default
+  processing skips synchronous enrichment until a bounded non-blocking worker
+  exists.
+- Normalize timing records `normalization_mode=deterministic`,
+  `llm_used=false`, `provider_call_skipped=true`, policy decision, and
+  enrichment skip status. Default live `llm_calls` do not contain
+  `prompt_name=normalizer`. Deterministic normalized intent forces
+  conservative validation: clean candidates can reach human review, but not
+  `HIGH_CONFIDENCE` or trusted write without human accept.
 - Public async queue defaults now use
   `AI4MATH_FORMALIZE_MAX_CONCURRENT=2` and
   `AI4MATH_FORMALIZE_QUEUE_MAX_SIZE=2`. Queue worker heartbeat, complete, and

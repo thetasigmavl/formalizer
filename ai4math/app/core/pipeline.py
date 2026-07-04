@@ -14,12 +14,11 @@ from threading import Lock
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from app.core.config import AppSettings, load_settings
-from app.core.llm_factory import create_llm_client
-from app.core.normalization_fallback import (
-    build_fallback_normalized_intent,
+from app.core.deterministic_normalizer import (
+    build_deterministic_normalized_intent,
 )
+from app.core.llm_factory import create_llm_client
 from app.core.normalization_policy import (
-    PROBABILITY_ENRICHMENT,
     decide_normalization_policy,
 )
 from app.core.observability import log_event
@@ -52,8 +51,6 @@ from app.llm.schemas import (
     FormalizerRequest,
     LLMCallRecord,
     LeanCandidateDraft,
-    NormalizerRequest,
-    ProbabilityNormalizerRequest,
     RepairRequest,
     to_jsonable,
 )
@@ -964,129 +961,41 @@ class FormalizationPipeline:
             self._persist_task(task)
             _log_pipeline_stage(task, "canonicalize", task.timings)
 
-            current_llm_stage = "normalize"
             normalization_policy = None
-            base_normalizer_fallback_used = False
             with timing.stage("normalize") as stage:
-                normalizer_request = NormalizerRequest(
-                    canonical_english=task.canonical_english,
+                task.normalized_intent = build_deterministic_normalized_intent(
+                    original_problem=request.problem,
+                    canonical_english=task.canonical_english or "",
                     domain_hint=request.domain_hint,
                 )
-                normalized = None
-                try:
-                    normalized, cache_hit = self._cached_llm_call(
-                        run_cache,
-                        "normalizer",
-                        lambda: self.llm_client.normalize(normalizer_request),
-                        normalizer_request,
-                    )
-                except (LLMProviderCallError, LLMResponseError) as exc:
-                    fallback = _build_base_normalizer_fallback(
-                        exc,
-                        task=task,
-                        request=request,
-                    )
-                    task.llm_calls.append(_failed_llm_call_record(fallback.warning))
-                    task.add_error(
-                        stage="normalize",
-                        message=(
-                            "Base normalizer failed; continuing with deterministic "
-                            "low-confidence fallback normalized intent and requiring "
-                            "conservative review."
-                        ),
-                        details=fallback.warning["details"],
-                        retryable=fallback.retryable,
-                        error_type=fallback.error_type,
-                    )
-                    task.normalized_intent = fallback.normalized_intent
-                    base_normalizer_fallback_used = True
-                    stage.metadata.update(fallback.timing_metadata)
-                else:
-                    stage.metadata.update(
-                        _llm_stage_metadata(normalized.record, cache_hit)
-                    )
-                    task.normalized_intent = normalized.data.to_dict()
-                    task.llm_calls.append(_record_to_dict(normalized.record))
                 normalization_policy = decide_normalization_policy(
                     canonical_english=task.canonical_english or "",
                     domain_hint=request.domain_hint,
                     problem_text=request.problem,
                     base_normalized_intent=task.normalized_intent or {},
                 )
+                stage.metadata.update(
+                    {
+                        "normalization_mode": "deterministic",
+                        "llm_used": False,
+                        "provider_call_skipped": True,
+                        "prompt_name": None,
+                    }
+                )
                 stage.metadata["normalization_policy"] = normalization_policy.to_dict()
                 stage.metadata["whether_enrichment_required"] = (
                     normalization_policy.enrichment_required
                 )
-                if (
-                    base_normalizer_fallback_used
-                    and normalization_policy.enrichment_required
-                ):
-                    stage.metadata["enrichment_skipped_due_to_base_fallback"] = True
-            if (
-                not base_normalizer_fallback_used
-                and
-                normalization_policy is not None
-                and normalization_policy.decision == PROBABILITY_ENRICHMENT
-            ):
-                current_llm_stage = "normalize_enrichment"
-                with timing.stage(
-                    "normalize_enrichment",
-                    metadata={
-                        "enrichment_required": normalization_policy.enrichment_required,
-                        "enrichment_domain": normalization_policy.enrichment_domain,
-                        "normalization_policy": normalization_policy.to_dict(),
-                    },
-                ) as enrichment_stage:
-                    enrichment_request = ProbabilityNormalizerRequest(
-                        canonical_english=task.canonical_english or "",
-                        domain_hint=request.domain_hint,
-                        base_normalized_intent=task.normalized_intent,
+                stage.metadata["llm_enrichment_enabled"] = (
+                    self.settings.enable_normalizer_llm_enrichment
+                )
+                if normalization_policy.enrichment_required:
+                    stage.metadata["enrichment_skipped"] = True
+                    stage.metadata["enrichment_skip_reason"] = (
+                        "live_normalizer_llm_enrichment_disabled"
+                        if not self.settings.enable_normalizer_llm_enrichment
+                        else "safe_background_enrichment_not_configured"
                     )
-                    try:
-                        enriched, enrichment_cache_hit = self._cached_llm_call(
-                            run_cache,
-                            "normalizer_probability",
-                            lambda: self.llm_client.normalize_probability(
-                                enrichment_request
-                            ),
-                            enrichment_request,
-                        )
-                    except (LLMProviderCallError, LLMResponseError) as exc:
-                        warning = _normalizer_probability_enrichment_warning(exc)
-                        task.llm_calls.append(_failed_llm_call_record(warning))
-                        task.normalized_intent = (
-                            _normalized_intent_with_enrichment_warning(
-                                task.normalized_intent,
-                                warning,
-                            )
-                        )
-                        task.add_error(
-                            stage="normalizer_probability_enrichment",
-                            message=(
-                                "Probability normalizer enrichment failed; "
-                                "continuing with base normalized intent and "
-                                "requiring conservative review."
-                            ),
-                            details=warning,
-                            retryable=bool(warning.get("retryable", False)),
-                            error_type=str(
-                                warning.get("error_type") or "enrichment_failed"
-                            ),
-                        )
-                        enrichment_stage.metadata.update(
-                            _normalizer_enrichment_failure_metadata(warning)
-                        )
-                    else:
-                        task.normalized_intent = enriched.data.to_dict()
-                        task.llm_calls.append(_record_to_dict(enriched.record))
-                        enrichment_stage.metadata.update(
-                            _llm_stage_metadata(
-                                enriched.record,
-                                enrichment_cache_hit,
-                            )
-                        )
-                        enrichment_stage.metadata["enrichment_succeeded"] = True
-            current_llm_stage = "normalize"
             task.set_status(TaskStatus.NORMALIZED)
             self.store.save_normalized_intent(task.task_id, task.normalized_intent)
             task.timings = timing.snapshot()
@@ -1142,16 +1051,6 @@ class FormalizationPipeline:
                 error_info if isinstance(error_info, ProviderErrorInfo) else None
             )
             failure_stage = _llm_failure_stage(current_llm_stage)
-            if current_llm_stage in {"normalize", "normalize_enrichment"}:
-                task.llm_calls.append(
-                    _failed_llm_call_record(
-                        _llm_failure_warning(
-                            provider_error_info,
-                            prompt_name=current_llm_stage,
-                            exc=exc,
-                        )
-                    )
-                )
             task.add_error(
                 stage=failure_stage,
                 message=_provider_failure_message(provider_error_info),
@@ -1200,17 +1099,6 @@ class FormalizationPipeline:
             )
             failure_stage = _llm_failure_stage(current_llm_stage)
             response_error_type = _llm_response_error_type(exc, provider_error_info)
-            if current_llm_stage in {"normalize", "normalize_enrichment"}:
-                task.llm_calls.append(
-                    _failed_llm_call_record(
-                        _llm_failure_warning(
-                            provider_error_info,
-                            prompt_name=current_llm_stage,
-                            exc=exc,
-                            error_type=response_error_type,
-                        )
-                    )
-                )
             task.add_error(
                 stage=failure_stage,
                 message="LLM response could not be parsed",
@@ -2091,292 +1979,6 @@ def _semantic_ir_payload(normalized_intent: Mapping[str, Any] | None) -> Any | N
     return payload
 
 
-PROBABILITY_ENRICHMENT_WARNING_CODE = "normalizer_probability_enrichment_failed"
-
-
-@dataclass(frozen=True)
-class BaseNormalizerFallback:
-    normalized_intent: JsonDict
-    warning: JsonDict
-    timing_metadata: JsonDict
-    error_type: str
-    retryable: bool
-
-
-def _build_base_normalizer_fallback(
-    exc: LLMProviderCallError | LLMResponseError,
-    *,
-    task: FormalizationTask,
-    request: FormalizationInput,
-) -> BaseNormalizerFallback:
-    error_info = getattr(exc, "error_info", None)
-    provider_error_info = error_info if isinstance(error_info, ProviderErrorInfo) else None
-    error_type = (
-        _llm_response_error_type(exc, provider_error_info)
-        if isinstance(exc, LLMResponseError)
-        else provider_error_info.error_type
-        if provider_error_info is not None
-        else "provider_unknown_error"
-    )
-    retryable = (
-        provider_error_info.retryable
-        if provider_error_info is not None
-        else isinstance(exc, LLMProviderCallError)
-    )
-    details = _provider_error_details(exc, provider_error_info)
-    warning = _llm_failure_warning(
-        provider_error_info,
-        prompt_name="normalize",
-        exc=exc,
-        error_type=error_type,
-    )
-    fallback_intent = build_fallback_normalized_intent(
-        original_problem=request.problem,
-        canonical_english=task.canonical_english or "",
-        domain_hint=request.domain_hint,
-        provider_error_details={
-            **details,
-            "error_type": error_type,
-        },
-    )
-    timing_metadata = {
-        **_provider_error_stage_metadata(
-            provider_error_info,
-            error_type=error_type,
-        ),
-        "prompt_name": "normalizer",
-        "fallback_used": True,
-        "fallback_reason": "normalizer_base_fallback",
-        "normalizer_base_fallback": True,
-    }
-    if provider_error_info is None:
-        timing_metadata.update(
-            {
-                "attempt_count": details.get("llm_attempt_count"),
-                "retry_count": (
-                    int(details.get("llm_bad_response_retry_count") or 0)
-                    + int(details.get("llm_provider_retry_count") or 0)
-                ),
-                "provider_retry_count": details.get("llm_provider_retry_count"),
-                "bad_response_retry_count": details.get(
-                    "llm_bad_response_retry_count"
-                ),
-                "provider_retries_used": details.get("llm_provider_retry_count"),
-                "bad_response_retries_used": details.get(
-                    "llm_bad_response_retry_count"
-                ),
-                "duration_ms": details.get("llm_total_duration_ms"),
-            }
-        )
-    return BaseNormalizerFallback(
-        normalized_intent=fallback_intent,
-        warning=warning,
-        timing_metadata=timing_metadata,
-        error_type=error_type,
-        retryable=retryable,
-    )
-
-
-def _normalizer_probability_enrichment_warning(exc: Exception) -> JsonDict:
-    error_info = getattr(exc, "error_info", None)
-    provider_error_info = error_info if isinstance(error_info, ProviderErrorInfo) else None
-    details = _provider_error_details(exc, provider_error_info)
-    return {
-        "warning_code": PROBABILITY_ENRICHMENT_WARNING_CODE,
-        "error_type": (
-            provider_error_info.error_type
-            if provider_error_info is not None
-            else "enrichment_failed"
-        ),
-        "retryable": (
-            provider_error_info.retryable
-            if provider_error_info is not None
-            else isinstance(exc, LLMProviderCallError)
-        ),
-        "prompt_name": "normalizer_probability",
-        "details": details,
-    }
-
-
-def _llm_failure_warning(
-    error_info: ProviderErrorInfo | None,
-    *,
-    prompt_name: str | None,
-    exc: Exception,
-    error_type: str | None = None,
-) -> JsonDict:
-    resolved_prompt_name = {
-        "normalize": "normalizer",
-        "normalize_enrichment": "normalizer_probability",
-    }.get(str(prompt_name or ""), str(prompt_name or "unknown"))
-    return {
-        "warning_code": "llm_call_failed",
-        "error_type": (
-            error_type
-            or (error_info.error_type if error_info is not None else "llm_failed")
-        ),
-        "retryable": (
-            error_info.retryable
-            if error_info is not None
-            else isinstance(exc, LLMProviderCallError)
-        ),
-        "prompt_name": resolved_prompt_name,
-        "details": _provider_error_details(exc, error_info),
-    }
-
-
-def _normalized_intent_with_enrichment_warning(
-    normalized_intent: Mapping[str, Any] | None,
-    warning: Mapping[str, Any],
-) -> JsonDict:
-    data = copy.deepcopy(dict(normalized_intent or {}))
-    warning_text = (
-        f"{PROBABILITY_ENRICHMENT_WARNING_CODE}: "
-        "detailed probability_ir enrichment failed; base semantic_ir is incomplete "
-        "and requires conservative human review."
-    )
-    warnings = [
-        str(item)
-        for item in data.get("semantic_ir_warnings") or []
-        if isinstance(item, str)
-    ]
-    if warning_text not in warnings:
-        warnings.append(warning_text)
-    data["semantic_ir_warnings"] = warnings
-
-    ambiguities = [
-        str(item)
-        for item in data.get("ambiguities") or []
-        if isinstance(item, str)
-    ]
-    ambiguity_text = (
-        "normalizer_probability_enrichment_failed: detailed probability/random-walk "
-        "Semantic IR is unavailable; human review must treat probability_ir, "
-        "recurrence/transience, and safe semantic prelude choices as unresolved."
-    )
-    if ambiguity_text not in ambiguities:
-        ambiguities.append(ambiguity_text)
-    data["ambiguities"] = ambiguities
-
-    semantic_ir = data.get("semantic_ir")
-    if isinstance(semantic_ir, Mapping):
-        semantic_data = copy.deepcopy(dict(semantic_ir))
-        notes = [
-            dict(item)
-            for item in semantic_data.get("ambiguity_notes") or []
-            if isinstance(item, Mapping)
-        ]
-        if not any(
-            str(note.get("topic")) == PROBABILITY_ENRICHMENT_WARNING_CODE
-            for note in notes
-        ):
-            notes.append(
-                {
-                    "topic": PROBABILITY_ENRICHMENT_WARNING_CODE,
-                    "description": (
-                        "Detailed probability_ir enrichment failed; base Semantic IR "
-                        "does not contain enough probability/random-walk structure for "
-                        "high-confidence automation."
-                    ),
-                    "severity": "high",
-                    "resolution": "Require human review or rerun enrichment.",
-                }
-            )
-        semantic_data["ambiguity_notes"] = notes
-        expectations = semantic_data.get("validation_expectations")
-        if isinstance(expectations, Mapping):
-            expectation_data = copy.deepcopy(dict(expectations))
-        else:
-            expectation_data = {}
-        expectation_data["requires_human_ambiguity_resolution"] = True
-        semantic_data["validation_expectations"] = expectation_data
-        data["semantic_ir"] = semantic_data
-
-    metadata = dict(data.get("normalizer_enrichment") or {})
-    metadata.update(
-        {
-            "normalizer_probability": {
-                "status": "failed",
-                "warning_code": PROBABILITY_ENRICHMENT_WARNING_CODE,
-                "error_type": warning.get("error_type"),
-                "retryable": warning.get("retryable"),
-            }
-        }
-    )
-    data["normalizer_enrichment"] = metadata
-    return data
-
-
-def _normalizer_enrichment_failure_metadata(warning: Mapping[str, Any]) -> JsonDict:
-    details = warning.get("details")
-    error_details = dict(details) if isinstance(details, Mapping) else {}
-    retry_events = error_details.get("llm_retry_events") or []
-    return {
-        "enrichment_succeeded": False,
-        "provider_error": True,
-        "prompt_name": warning.get("prompt_name") or "normalizer_probability",
-        "prompt_version": error_details.get("request_prompt_version"),
-        "error_type": warning.get("error_type"),
-        "retryable": bool(warning.get("retryable", False)),
-        "attempt_count": error_details.get("llm_attempt_count"),
-        "provider_retry_count": error_details.get("llm_provider_retry_count"),
-        "bad_response_retry_count": error_details.get("llm_bad_response_retry_count"),
-        "provider_retries_used": error_details.get("llm_provider_retry_count"),
-        "bad_response_retries_used": error_details.get(
-            "llm_bad_response_retry_count"
-        ),
-        "duration_ms": error_details.get("llm_total_duration_ms"),
-        "input_chars": error_details.get("request_input_chars"),
-        "rendered_prompt_chars": error_details.get("request_rendered_prompt_chars"),
-        "max_tokens": error_details.get("request_max_tokens"),
-        "retry_after_seconds": _retry_after_seconds(retry_events),
-    }
-
-
-def _failed_llm_call_record(warning: Mapping[str, Any]) -> JsonDict:
-    details = warning.get("details")
-    error_details = dict(details) if isinstance(details, Mapping) else {}
-    retry_events = error_details.get("llm_retry_events") or []
-    attempt_count = error_details.get("llm_attempt_count")
-    provider_retry_count = error_details.get("llm_provider_retry_count")
-    bad_response_retry_count = error_details.get("llm_bad_response_retry_count")
-    return {
-        "provider": error_details.get("request_provider") or error_details.get("provider") or None,
-        "model": error_details.get("request_model") or error_details.get("model") or None,
-        "prompt_name": warning.get("prompt_name") or "normalizer_probability",
-        "prompt_version": error_details.get("request_prompt_version"),
-        "prompt_hash": None,
-        "temperature": error_details.get("request_temperature"),
-        "max_tokens": error_details.get("request_max_tokens"),
-        "attempt_count": attempt_count,
-        "provider_attempt_count": attempt_count,
-        "retry_count": (
-            int(provider_retry_count or 0) + int(bad_response_retry_count or 0)
-        ),
-        "provider_retry_count": provider_retry_count,
-        "bad_response_retry_count": bad_response_retry_count,
-        "retry_after_seconds": _retry_after_seconds(retry_events),
-        "retry_events": [_safe_retry_event(event) for event in retry_events],
-        "duration_ms": error_details.get("llm_total_duration_ms"),
-        "provider_duration_ms": error_details.get("llm_total_duration_ms"),
-        "cache_hit": False,
-        "error_type": warning.get("error_type"),
-        "request_model": error_details.get("request_model"),
-        "request_provider": error_details.get("request_provider"),
-        "request_prompt_name": error_details.get("request_prompt_name"),
-        "request_prompt_version": error_details.get("request_prompt_version"),
-        "request_input_chars": error_details.get("request_input_chars"),
-        "request_rendered_prompt_chars": error_details.get(
-            "request_rendered_prompt_chars"
-        ),
-        "request_max_tokens": error_details.get("request_max_tokens"),
-        "request_temperature": error_details.get("request_temperature"),
-        "request_response_format_enabled": error_details.get(
-            "request_response_format_enabled"
-        ),
-    }
-
-
 def _llm_cache_key(prompt_name: str, request: Any) -> str:
     return _json_cache_key(
         "llm",
@@ -2655,8 +2257,6 @@ def _provider_error_stage_metadata(
 
 
 def _llm_failure_stage(current_llm_stage: str | None) -> str:
-    if current_llm_stage in {"normalize", "normalize_enrichment"}:
-        return current_llm_stage
     return "llm"
 
 

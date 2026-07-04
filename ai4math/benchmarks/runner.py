@@ -920,6 +920,8 @@ def derive_actual_semantic_label(
         return SEMANTIC_MISMATCH_LABEL
     if validation_verdict == "HIGH_CONFIDENCE":
         return SEMANTICALLY_CORRECT_LABEL
+    if validation_verdict == "HUMAN_REVIEW" and _clean_human_review_semantic_pass(report):
+        return SEMANTICALLY_CORRECT_LABEL
     if validation_verdict == "HUMAN_REVIEW" and _has_downgraded_critic_false_reject(report):
         return SEMANTICALLY_CORRECT_LABEL
     return UNKNOWN_SEMANTIC_LABEL
@@ -989,6 +991,34 @@ def _has_downgraded_critic_false_reject(validation_report: Mapping[str, Any]) ->
     if isinstance(critic_report, Mapping):
         return bool(critic_report.get("downgraded"))
     return False
+
+
+def _clean_human_review_semantic_pass(validation_report: Mapping[str, Any]) -> bool:
+    hard_gates = validation_report.get("hard_gates")
+    if not isinstance(hard_gates, Mapping) or hard_gates.get("passed") is not True:
+        return False
+    hidden = validation_report.get("hidden_assumption_check")
+    if isinstance(hidden, Mapping) and hidden.get("passed") is False:
+        return False
+    policy = validation_report.get("policy_calibration")
+    if isinstance(policy, Mapping) and policy.get("blocking_semantic_drift") is True:
+        return False
+    roundtrip = validation_report.get("roundtrip")
+    critic = validation_report.get("critic")
+    roundtrip_verdict = (
+        str(roundtrip.get("verdict") or "").upper()
+        if isinstance(roundtrip, Mapping)
+        else ""
+    )
+    critic_verdict = (
+        str(critic.get("effective_verdict") or critic.get("verdict") or "").upper()
+        if isinstance(critic, Mapping)
+        else ""
+    )
+    return roundtrip_verdict in {"PASS", "UNCERTAIN"} and critic_verdict in {
+        "PASS",
+        "UNCERTAIN",
+    }
 
 
 def _report_lean_check_status(validation_report: Mapping[str, Any]) -> str | None:

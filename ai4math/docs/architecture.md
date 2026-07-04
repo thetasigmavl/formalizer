@@ -126,28 +126,26 @@ Semantic-IR/retrieval domain imports, then an explicitly reported full
 
 ## Normalization Boundary
 
-Every task first calls the compact base normalizer. It preserves legacy
-normalized intent fields and produces compact `semantic_ir`. It must not carry
-domain-specific expanded schemas for every request.
+Live `/formalize` does not synchronously call the base normalizer LLM. After
+canonicalization, the normalize stage uses
+`app.core.deterministic_normalizer` to produce conservative legacy normalized
+intent fields plus compact `semantic_ir` in milliseconds. The LLM
+`normalizer` prompt remains available for explicit/offline enrichment paths,
+but it is not on the blocking live request path.
 
 `app.core.normalization_policy` then performs a non-LLM routing decision. It
 keeps ordinary algebra, number theory, geometry, inequalities, and basic
-analysis on the base path. It calls `normalizer_probability` only for clear
-probability, stochastic-process, random-walk, Polya, Markov, recurrence,
-transience, or almost-sure signals from the domain hint, base normalized
-intent, Semantic IR domain tags, canonical English, or original problem text.
+analysis on the deterministic base path. Probability, stochastic-process,
+random-walk, Polya, Markov, recurrence, transience, or almost-sure signals are
+recorded as policy signals, but live processing does not synchronously wait for
+`normalizer_probability`. Safe background enrichment is deferred until it can
+run through a bounded worker without overwriting already validated results.
 
-Base normalize provider/response failure uses a deterministic low-confidence
-fallback normalized intent: the original normalize error is recorded, fallback
-metadata is persisted, and retrieval/formalization/Lean/validation continue
-without any extra LLM call. Validation remains conservative so the task cannot
-silently become high confidence or trusted. Probability enrichment failure is
-also non-terminal for the pipeline: the base intent is retained, a
-warning/error is recorded, and validation remains conservative.
-
-Normalizer retry budgets are prompt-specific. The current defaults are zero
-provider retries for both `normalizer` and `normalizer_probability`; the base
-normalizer keeps one lightweight bad-response retry for schema/JSON recovery.
+Deterministic normalization records `normalization_mode=deterministic`,
+`llm_used=false`, and `provider_call_skipped=true` in timing metadata.
+Validation treats this as conservative review metadata: a clean Lean and
+semantic pass can reach human review, but not high confidence or trusted write
+without human acceptance.
 
 ## Formalize Queue Boundary
 

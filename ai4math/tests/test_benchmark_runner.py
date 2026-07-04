@@ -207,7 +207,8 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(metrics["completed_cases"], 2)
         self.assertEqual(metrics["failed_cases"], 0)
         self.assertEqual(metrics["lean_pass_count"], 2)
-        self.assertEqual(metrics["high_confidence_count"], 2)
+        self.assertEqual(metrics["high_confidence_count"], 0)
+        self.assertEqual(metrics["human_review_count"], 2)
         self.assertEqual(metrics["expected_contains_pass_count"], 2)
         self.assertEqual(len(report["per_case_results"]), 2)
         self.assertTrue(all(case["task_id"] for case in report["per_case_results"]))
@@ -418,7 +419,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
                         "problem": "The sum of the first n odd numbers is n squared.",
                         "expected_semantic_label": "semantically_correct",
                         "expected_drift_categories": [],
-                        "expected_validation_verdict": "HIGH_CONFIDENCE",
+                        "expected_validation_verdict": "HUMAN_REVIEW",
                     }
                 )
                 + "\n",
@@ -430,8 +431,8 @@ class BenchmarkRunnerTests(unittest.TestCase):
         result = report["per_case_results"][0]
         self.assertEqual(result["expected_semantic_label"], "semantically_correct")
         self.assertEqual(result["expected_drift_categories"], [])
-        self.assertEqual(result["expected_validation_verdict"], "HIGH_CONFIDENCE")
-        self.assertEqual(result["validation_verdict"], "HIGH_CONFIDENCE")
+        self.assertEqual(result["expected_validation_verdict"], "HUMAN_REVIEW")
+        self.assertEqual(result["validation_verdict"], "HUMAN_REVIEW")
         self.assertEqual(result["actual_semantic_label"], "semantically_correct")
         self.assertTrue(result["semantic_label_match"])
         self.assertEqual(result["actual_drift_categories"], [])

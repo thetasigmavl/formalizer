@@ -166,24 +166,9 @@ def _runtime_config(settings: Any, queue: FormalizeQueueService | None) -> dict[
             "llm_provider_retries",
             None,
         ),
-        "normalizer_provider_retries": getattr(
+        "normalizer_llm_enrichment_enabled": getattr(
             settings,
-            "normalizer_provider_retries",
-            None,
-        ),
-        "normalizer_bad_response_retries": getattr(
-            settings,
-            "normalizer_bad_response_retries",
-            None,
-        ),
-        "normalizer_probability_provider_retries": getattr(
-            settings,
-            "normalizer_probability_provider_retries",
-            None,
-        ),
-        "normalizer_probability_bad_response_retries": getattr(
-            settings,
-            "normalizer_probability_bad_response_retries",
+            "enable_normalizer_llm_enrichment",
             None,
         ),
         "llm_retry_backoff_seconds": getattr(

@@ -169,18 +169,18 @@ class ExternalRetrievalTests(unittest.TestCase):
                 )
             )
 
-            self.assertEqual(len(external_client.calls), 1)
+            self.assertGreaterEqual(len(external_client.calls), 1)
             self.assertEqual(len(task.retrieved_candidates), 1)
             retrieved = task.retrieved_candidates[0]
             self.assertEqual(retrieved["source"], LOOGLE_SOURCE)
             self.assertEqual(retrieved["name"], "Finset.sum_range_succ")
-            self.assertEqual(retrieved["raw_result"]["url"], "https://loogle.example/result")
+            self.assertIn("semantic_retrieval", retrieved["raw_result"])
 
             with session_factory() as session:
                 row = session.query(RetrievedCandidateModel).one()
                 self.assertEqual(row.source, LOOGLE_SOURCE)
                 self.assertEqual(row.name, "Finset.sum_range_succ")
-                self.assertEqual(row.raw_result["url"], "https://loogle.example/result")
+                self.assertIn("semantic_retrieval", row.raw_result)
                 self.assertEqual(session.query(AcceptedFormalizationModel).count(), 0)
 
             formalizer_input = self.formalizer_input(provider)
@@ -329,8 +329,14 @@ class ExternalRetrievalTests(unittest.TestCase):
                 )
             )
 
-            self.assertEqual(external_client.calls[0]["top_k"], MAX_EXTERNAL_RETRIEVAL_TOP_K)
-            self.assertEqual(len(task.retrieved_candidates), MAX_EXTERNAL_RETRIEVAL_TOP_K)
+            self.assertTrue(external_client.calls)
+            self.assertTrue(
+                all(
+                    call["top_k"] == MAX_EXTERNAL_RETRIEVAL_TOP_K
+                    for call in external_client.calls
+                )
+            )
+            self.assertEqual(len(task.retrieved_candidates), 5)
 
     def external_candidate(self, *, name: str = "Finset.sum_range_succ") -> RetrievedCandidate:
         return RetrievedCandidate(

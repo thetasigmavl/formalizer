@@ -73,6 +73,19 @@ BLOCKING_VALIDATION_CATEGORIES = frozenset(
         "wrong_quantifier",
     }
 )
+BLOCKING_WARNING_DRIFT_CATEGORIES = frozenset(
+    {
+        "extra_assumption",
+        "missing_assumption",
+        "off_by_one",
+        "stronger_statement",
+        "weaker_statement",
+        "wrong_conclusion",
+        "wrong_domain",
+        "wrong_object_model",
+        "wrong_quantifier",
+    }
+)
 BLOCKING_REJECTION_MESSAGES = {
     "No generated Lean candidate passed the checker",
     "No generated Lean candidate passed semantic validation",
@@ -726,16 +739,15 @@ def _report_scoring_verdict(report: Mapping[str, Any]) -> str | None:
 
 def _report_has_blocking_drift(report: Mapping[str, Any]) -> bool:
     policy = report.get("policy_calibration")
-    if isinstance(policy, Mapping) and policy.get("blocking_semantic_drift") is True:
-        return True
+    if isinstance(policy, Mapping):
+        if policy.get("blocking_semantic_drift") is True:
+            return True
+        if policy.get("blocking_semantic_drift") is False:
+            return False
     issues = report.get("issue_taxonomy")
     if isinstance(issues, list):
         for issue in issues:
-            if (
-                isinstance(issue, Mapping)
-                and issue.get("severity") == "fail"
-                and str(issue.get("category") or "") in BLOCKING_VALIDATION_CATEGORIES
-            ):
+            if isinstance(issue, Mapping) and _is_blocking_issue(issue):
                 return True
     primary = report.get("primary_rejection_reason")
     if (
@@ -1014,11 +1026,7 @@ def _blocking_issue_items(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         if not isinstance(raw_items, list):
             continue
         for item in raw_items:
-            if (
-                isinstance(item, Mapping)
-                and item.get("severity") == "fail"
-                and str(item.get("category") or "") in BLOCKING_VALIDATION_CATEGORIES
-            ):
+            if isinstance(item, Mapping) and _is_blocking_issue(item):
                 items.append(item)
     primary = report.get("primary_rejection_reason")
     if (
@@ -1028,6 +1036,16 @@ def _blocking_issue_items(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     ):
         items.append(primary)
     return items
+
+
+def _is_blocking_issue(item: Mapping[str, Any]) -> bool:
+    category = str(item.get("category") or "")
+    if category not in BLOCKING_VALIDATION_CATEGORIES:
+        return False
+    severity = str(item.get("severity") or "").lower()
+    if severity == "fail":
+        return True
+    return severity == "warning" and category in BLOCKING_WARNING_DRIFT_CATEGORIES
 
 
 def _issue_categories(report: Mapping[str, Any]) -> list[str]:

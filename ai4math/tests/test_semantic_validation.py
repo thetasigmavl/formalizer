@@ -1893,7 +1893,7 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
         self.assertGreaterEqual(result.normalized_score, 0.88)
 
-    def test_base_normalizer_fallback_warning_caps_high_confidence(self) -> None:
+    def test_deterministic_normalizer_warning_caps_high_confidence(self) -> None:
         provider = MockLLMProvider(
             responses={
                 "backtranslator": {
@@ -1935,8 +1935,14 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
                         "odd numbers is n squared."
                     ),
                     "semantic_ir_warnings": [
-                        "normalizer_base_fallback: base normalizer failed"
+                        "deterministic_normalizer: live normalize used deterministic local structure",
+                        "llm_normalizer_not_blocking: base LLM normalizer was skipped",
                     ],
+                    "normalization": {
+                        "mode": "deterministic",
+                        "llm_used": False,
+                        "provider_call_skipped": True,
+                    },
                 },
                 lean_code=ODD_SUM_LEAN,
                 lean_check_result=passing_lean_result(ODD_SUM_LEAN),
@@ -1952,6 +1958,62 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertIn(
             "conservative_review_cap",
             str(result.report["scoring"].get("score_adjustments") or []),
+        )
+
+    def test_deterministic_normalizer_clean_nat_eq_self_is_review_not_rejected(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": "For every natural number n, n is equal to itself.",
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "ambiguities": [],
+                    "confidence": 1.0,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 1.0,
+                    "issues": [],
+                    "reasoning": "The Lean statement exactly matches n = n for Nat.",
+                    "confidence": 1.0,
+                },
+            }
+        )
+        validator = SemanticValidator(LLMClient(provider))
+
+        result = validator.validate(
+            SemanticValidationInput(
+                candidate_id="deterministic-nat-eq-self",
+                original_problem="自然数n等于它本身",
+                canonical_english="For every natural number n, n is equal to itself.",
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "For every natural number n, n is equal to itself.",
+                    "formal_choices": ["Deterministic local normalization used for live formalize."],
+                    "ambiguities": [],
+                    "semantic_ir_warnings": [
+                        "deterministic_normalizer: live normalize used deterministic local structure"
+                    ],
+                    "normalization": {
+                        "mode": "deterministic",
+                        "llm_used": False,
+                        "provider_call_skipped": True,
+                    },
+                },
+                lean_code=NAT_EQ_SELF_LEAN,
+                lean_check_result=passing_lean_result(NAT_EQ_SELF_LEAN),
+                candidate_confidence=1.0,
+            )
+        )
+
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertGreaterEqual(result.normalized_score, 0.75)
+        self.assertNotEqual(result.normalized_score, 0.54)
+        self.assertTrue(
+            result.report["policy_calibration"]["conservative_review_required"]
         )
 
     def test_scoring_policy_uncertain_roundtrip_with_clean_critic_is_human_review(self) -> None:

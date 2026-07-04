@@ -185,6 +185,7 @@ class SemanticValidator:
         blocking_semantic_drift = (
             _has_blocking_critic_drift(critic, critic_calibration)
             or _has_blocking_diagnostic_drift(diagnostics.to_dict())
+            or _has_blocking_candidate_issue(request.candidate_possible_issues)
         )
         soft_warning_review_floor = _soft_warning_review_floor_applies(
             hard_gates=hard_gates,
@@ -365,15 +366,15 @@ def _conservative_review_required(normalized_intent: Mapping[str, Any]) -> bool:
         warning_text = ""
     metadata = normalized_intent.get("normalizer_enrichment")
     metadata_text = str(metadata) if isinstance(metadata, Mapping) else ""
-    fallback = normalized_intent.get("normalizer_fallback")
-    fallback_text = str(fallback) if isinstance(fallback, Mapping) else ""
-    joined = warning_text + " " + metadata_text + " " + fallback_text
+    normalization = normalized_intent.get("normalization")
+    normalization_text = str(normalization) if isinstance(normalization, Mapping) else ""
+    joined = warning_text + " " + metadata_text + " " + normalization_text
     return any(
         marker in joined
         for marker in (
             "normalizer_probability_enrichment_failed",
-            "normalizer_base_fallback",
-            "normalizer_base_failed",
+            "deterministic_normalizer",
+            "llm_normalizer_not_blocking",
         )
     )
 
@@ -720,7 +721,7 @@ def _diagnostic_categories(diagnostics: Mapping[str, Any]) -> list[str]:
         if (
             isinstance(category, str)
             and category in BLOCKING_SEMANTIC_CATEGORIES
-            and str(issue.get("severity") or "").lower() == "fail"
+            and str(issue.get("severity") or "").lower() != "info"
         ):
             categories.append(category)
     return _ordered_unique(categories)
@@ -768,13 +769,20 @@ def _has_blocking_critic_drift(
     critic: CriticValidationResult | None,
     calibration: CriticCalibrationResult,
 ) -> bool:
-    if critic is None or calibration.downgraded or critic.verdict != "FAIL":
+    if critic is None or calibration.downgraded:
         return False
     return bool(_drift_categories(critic.detected_drifts))
 
 
 def _has_blocking_diagnostic_drift(diagnostics: Mapping[str, Any]) -> bool:
     return bool(_diagnostic_categories(diagnostics))
+
+
+def _has_blocking_candidate_issue(possible_issues: Sequence[str]) -> bool:
+    return any(
+        str(issue).strip() in BLOCKING_SEMANTIC_CATEGORIES
+        for issue in possible_issues
+    )
 
 
 def _soft_warning_review_floor_applies(

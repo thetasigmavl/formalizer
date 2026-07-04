@@ -70,13 +70,9 @@ sequenceDiagram
     LLM-->>Pipe: canonical English + ambiguities
     Pipe->>DB: save canonicalization
 
-    Pipe->>LLM: normalize mathematical intent
-    LLM-->>Pipe: variables + assumptions + claim + Semantic IR
+    Pipe->>Pipe: deterministic normalize mathematical intent
+    Pipe-->>Pipe: variables + assumptions + claim + compact Semantic IR
     Pipe->>Pipe: deterministic normalization policy
-    opt probability/random-walk enrichment only
-        Pipe->>LLM: normalizer_probability enrichment
-        LLM-->>Pipe: enriched Semantic IR probability fields
-    end
     Pipe->>DB: save normalized_intent
 
     Pipe->>Ret: retrieve related examples and configured external evidence
@@ -282,9 +278,10 @@ Output:
 }
 ```
 
-The base normalizer is intentionally compact. It returns the legacy fields
-above plus compact `semantic_ir`. It must not include expanded domain-specific
-IR blocks for every request.
+Live `/formalize` normalization is deterministic by default. It returns the
+legacy fields above plus compact `semantic_ir` without calling the base
+normalizer LLM on the blocking request path. The runtime LLM normalizer prompt
+is kept for explicit/offline workflows, not for live default normalization.
 
 `semantic_ir` is optional for backward compatibility. When present and valid,
 it is stored in `normalized_intent`, used by semantic-IR-aware retrieval, and
@@ -294,24 +291,22 @@ contract. If it is missing or malformed, the pipeline keeps the old
 most sanitized internal warnings; the task does not fail solely because
 Semantic IR is absent.
 
-After base normalization, `app.core.normalization_policy` decides whether a
-domain enrichment prompt is needed. Ordinary number theory, algebra, geometry,
-inequality, and basic-analysis statements stay base-only. Probability,
-stochastic-process, random-walk, Polya, Markov, recurrence, transience, and
-almost-sure signals trigger `normalizer_probability`.
+After deterministic normalization, `app.core.normalization_policy` records
+whether probability/random-walk enrichment would be useful. Ordinary number
+theory, algebra, geometry, inequality, and basic-analysis statements stay
+base-only. Probability, stochastic-process, random-walk, Polya, Markov,
+recurrence, transience, and almost-sure signals do not trigger a synchronous
+provider call by default.
 
-The probability enrichment prompt carries the detailed probability/random-walk
-IR contract, including recurrence/transience/classification, dimension and
-lattice signals, and safe semantic prelude hints. Enrichment timeout or schema
-failure is recorded under `normalize_enrichment` /
-`normalizer_probability_enrichment_failed`; the base normalized intent remains
-available, but validation must stay conservative and must not silently treat
-the result as high confidence.
+The probability enrichment prompt still exists as an explicit/offline contract
+for detailed recurrence/transience/classification, dimension and lattice
+signals, and safe semantic prelude hints. It is not part of the live blocking
+path until a bounded non-blocking enrichment worker is implemented.
 
-Normalize task timing and `llm_calls` metadata record prompt name/version,
-provider/model, input and rendered prompt sizes, retry counts used, policy
-decision, enrichment status, max tokens, and precise timeout/schema/parse
-error types.
+Normalize task timing records `normalization_mode=deterministic`,
+`llm_used=false`, `provider_call_skipped=true`, the policy decision, and
+whether enrichment was skipped. Default live `llm_calls` do not contain
+`prompt_name=normalizer`.
 
 ### 3. Retrieval
 

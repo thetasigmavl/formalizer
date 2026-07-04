@@ -1169,7 +1169,7 @@ def _intent_record(intent: Mapping[str, Any]) -> JsonDict:
         "confidence": intent.get("confidence"),
         "raw_intent": copy.deepcopy(dict(intent)),
     }
-    for key in ("semantic_ir", "semantic_ir_warnings", "normalizer_fallback"):
+    for key in ("semantic_ir", "semantic_ir_warnings", "normalization"):
         if key in intent:
             record[key] = copy.deepcopy(intent[key])
     return record
@@ -1367,7 +1367,7 @@ def _normalized_intent_model_to_record(intent: NormalizedIntentModel) -> JsonDic
             "confidence": intent.confidence,
             "raw_intent": copy.deepcopy(raw),
         }
-        for key in ("semantic_ir", "semantic_ir_warnings", "normalizer_fallback"):
+        for key in ("semantic_ir", "semantic_ir_warnings", "normalization"):
             if key in raw:
                 record[key] = copy.deepcopy(raw[key])
         return record
