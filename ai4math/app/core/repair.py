@@ -277,9 +277,61 @@ def _compact_lean_report(lean_result: Mapping[str, Any]) -> JsonDict:
         "classification": _safe_text(lean_result.get("classification")),
         "passed": bool(lean_result.get("passed")),
         "message": _safe_text(lean_result.get("message")),
+        "error_summary": _lean_error_summary(lean_result),
         "stderr_prefix": _safe_text(lean_result.get("stderr"), max_length=800),
         "stdout_prefix": _safe_text(lean_result.get("stdout"), max_length=400),
     }
+
+
+def _lean_error_summary(lean_result: Mapping[str, Any]) -> JsonDict:
+    output = "\n".join(
+        str(lean_result.get(key) or "")
+        for key in ("stdout", "stderr", "message")
+    )
+    if not output.strip():
+        return {}
+
+    invalid_field = re.search(
+        r"Invalid field `([^`]+)`:[^\n]*environment does not contain `([^`]+)`",
+        output,
+    )
+    if invalid_field:
+        field, missing = invalid_field.groups()
+        return {
+            "kind": "invalid_field_projection",
+            "field": _safe_text(field, max_length=120),
+            "missing_declaration": _safe_text(missing, max_length=160),
+            "guidance": (
+                "Do not reuse this field projection unless the matching Mathlib "
+                "import and declaration are verified."
+            ),
+        }
+
+    unknown = re.search(
+        r"(?:unknown identifier|unknown constant|unknown declaration|unknown namespace)\s+'?`?([^'`\s]+)",
+        output,
+        re.IGNORECASE,
+    )
+    if unknown:
+        return {
+            "kind": "unknown_identifier",
+            "identifier": _safe_text(unknown.group(1), max_length=160),
+            "guidance": "Use only verified API names or choose an API-light statement shape.",
+        }
+
+    import_error = re.search(
+        r"(?:unknown module prefix|cannot find module|failed to load module)\s+'?`?([^'`\s]+)",
+        output,
+        re.IGNORECASE,
+    )
+    if import_error:
+        return {
+            "kind": "import_error",
+            "module": _safe_text(import_error.group(1), max_length=180),
+            "guidance": "Use verified import hints or fall back to import Mathlib.",
+        }
+
+    return {}
 
 
 def _compact_validation_report(report: Mapping[str, Any], candidate: Any) -> JsonDict:

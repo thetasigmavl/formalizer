@@ -81,8 +81,13 @@ def build_formalization_context(
             *mathlib_hints.get("api_names", []),
             *mathlib_hints.get("theorem_names", []),
             *mathlib_hints.get("structures", []),
-            *_domain_hint_values(domain_tags, "api_names"),
             *_retrieved_values(retrieval_context, "name"),
+        ],
+        limit=MAX_LIST_ITEMS,
+    )
+    candidate_api_hints = _bounded_unique(
+        [
+            *_domain_hint_values(domain_tags, "api_names"),
         ],
         limit=MAX_LIST_ITEMS,
     )
@@ -102,6 +107,7 @@ def build_formalization_context(
             "forbidden_patterns": _forbidden_patterns(domain_tags),
             "verified_import_hints": verified_import_hints,
             "verified_api_hints": verified_api_hints,
+            "candidate_api_hints": candidate_api_hints,
             "target_shape_hints": target_shape_hints,
             "ambiguity_notes": ambiguity_notes,
             "context_warnings": context_warnings,

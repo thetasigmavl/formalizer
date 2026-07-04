@@ -438,6 +438,9 @@ class FormalizeApiTests(unittest.TestCase):
                 self.assertTrue(set(tags) & set(context["domain_tags"]))
                 self.assertIn(expected_hint, str(context))
                 self.assertIn("no True/False/vacuous conclusion", context["forbidden_patterns"])
+                if "mathlib_hints" not in semantic_ir:
+                    self.assertIn(expected_hint, context.get("candidate_api_hints", []))
+                    self.assertNotIn(expected_hint, context.get("verified_api_hints", []))
 
     def test_post_formalize_returns_task_quickly_and_get_returns_best_candidate(self) -> None:
         asyncio.run(self._test_post_formalize_returns_task_id_and_best_candidate())

@@ -171,6 +171,10 @@ _COMMON_SYMBOLS = (
     "Rat",
     "Real",
     "SimpleGraph",
+    "Adj",
+    "DecidableRel",
+    "Walk",
+    "IsCycle",
     "Order",
     "Preorder",
     "PartialOrder",
@@ -291,6 +295,14 @@ _CATALOG_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
         (
             "Mathlib.Combinatorics.SimpleGraph.Basic",
             "Mathlib.Combinatorics.SimpleGraph.Finite",
+        ),
+    ),
+    (
+        "graph walks",
+        ("Walk", "IsCycle"),
+        (
+            "Mathlib.Combinatorics.SimpleGraph.Walks.Basic",
+            "Mathlib.Combinatorics.SimpleGraph.Paths",
         ),
     ),
     (
@@ -1392,6 +1404,10 @@ def _unknown_inference_identifier_reason(source: str, features: Sequence[str]) -
         "Real",
         "Set",
         "SimpleGraph",
+        "Adj",
+        "DecidableRel",
+        "Walk",
+        "IsCycle",
         "Submodule",
     }
     allowed_capitalized = {
@@ -1412,8 +1428,11 @@ def _unknown_inference_identifier_reason(source: str, features: Sequence[str]) -
         "HausdorffSpace",
         "Injective",
         "Ideal",
+        "Adj",
+        "DecidableRel",
         "IsFiniteMeasure",
         "IsProbabilityMeasure",
+        "IsCycle",
         "IsClosed",
         "IsCompact",
         "IsOpen",
@@ -1441,12 +1460,14 @@ def _unknown_inference_identifier_reason(source: str, features: Sequence[str]) -
         "SimpleGraph",
         "Submodule",
         "Surjective",
+        "Walk",
         "T2Space",
         "TopologicalSpace",
     }
     allowed_lower = {
         *_INIT_SAFE_ALLOWED_LOWER_IDENTIFIERS,
         "card",
+        "degree",
         "finrank",
         "range",
         "sum",

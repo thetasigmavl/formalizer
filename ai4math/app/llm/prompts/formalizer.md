@@ -1,4 +1,4 @@
-Prompt-Version: v12
+Prompt-Version: v13
 
 # Formalizer
 
@@ -32,6 +32,9 @@ Hard rules:
 
 Use compact `formalization_context` for domain-specific constraints. Do not
 invent Mathlib APIs absent from context, retrieval, or semantic hints.
+Treat `verified_api_hints` as directly usable only when their imports/context
+are also present. Treat `candidate_api_hints` as search/modeling hints, not as
+permission to invent field projections or methods.
 
 Style:
 - Prefer `Nat` rather than Unicode alias `ℕ` for natural-number theorem

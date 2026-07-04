@@ -718,6 +718,34 @@ theorem generated_import_success : True := by
         self.assertEqual(result.import_attempts[0]["full_mathlib"], False)
         self.assertIn("topology", result.import_attempts[0]["reason"])
 
+    def test_graph_walk_cycle_surface_uses_walks_catalog_imports(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem simple_graph_walk_cycle_surface
+    {V : Type*} [Fintype V] (G : SimpleGraph V) [DecidableRel G.Adj]
+    (hdeg : ∀ v : V, 2 ≤ G.degree v) :
+    ∃ v : V, ∃ p : G.Walk v v, p.IsCycle := by
+  sorry
+"""
+        result, runner = self.check_with_fake_runner(
+            lean_code,
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertFalse(result.full_mathlib_used)
+        self.assertEqual(result.import_attempts[0]["attempt"], "catalog_minimized")
+        self.assertEqual(len(runner.calls), 1)
+        self.assertIn("Mathlib.Combinatorics.SimpleGraph.Basic", result.checked_imports)
+        self.assertIn("Mathlib.Combinatorics.SimpleGraph.Finite", result.checked_imports)
+        self.assertIn("Mathlib.Combinatorics.SimpleGraph.Walks.Basic", result.checked_imports)
+        self.assertIn("Mathlib.Combinatorics.SimpleGraph.Paths", result.checked_imports)
+        self.assertFalse(runner.candidates[0].startswith("import Mathlib\n"))
+
     def test_missing_universe_declarations_are_inserted_before_lean_check(self) -> None:
         result, runner = self.check_with_fake_runner(
             TOPOLOGY_COMPACT_IMAGE_THEOREM_WITHOUT_UNIVERSES,

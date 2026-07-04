@@ -320,13 +320,18 @@ class LLMClientTests(unittest.TestCase):
         prompt = load_prompt("formalizer")
         normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v12")
+        self.assertEqual(prompt.version, "v13")
         self.assertLess(len(prompt.text), 3500)
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
         self.assertIn("Prefer `Nat`", prompt.text)
         self.assertIn("Unicode alias `ℕ`", prompt.text)
         self.assertIn("Imports are suggestions for checking", prompt.text)
+        self.assertIn("candidate_api_hints", prompt.text)
+        self.assertIn(
+            "not as permission to invent field projections",
+            normalized_text,
+        )
         self.assertIn("Do not generate a proof", prompt.text)
         self.assertIn("normalized_intent.semantic_ir", prompt.text)
         self.assertIn("Preserve the canonical theorem statement", normalized_text)
@@ -372,9 +377,42 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("topology", context["domain_tags"])
         self.assertIn("Mathlib.Topology.Compactness.Compact", context["verified_import_hints"])
         self.assertIn("Continuous", context["verified_api_hints"])
+        self.assertIn("IsCompact", context["verified_api_hints"])
         self.assertTrue(
             any("preserve topology" in item for item in context["forbidden_patterns"])
         )
+
+    def test_domain_catalog_api_hints_are_not_marked_verified(self) -> None:
+        normalized = {
+            "domain": "graph_theory",
+            "variables": [],
+            "assumptions": [],
+            "claim": "If every graph vertex has degree at least two, then it contains a cycle.",
+            "formal_choices": [],
+            "ambiguities": [],
+            "semantic_ir": {
+                "domain_tags": ["graph_theory"],
+                "conclusion": {
+                    "statement": (
+                        "If every graph vertex has degree at least two, then it "
+                        "contains a cycle."
+                    )
+                },
+            },
+        }
+
+        context = build_formalization_context(
+            original_problem=normalized["claim"],
+            canonical_english=normalized["claim"],
+            normalized_intent=normalized,
+            retrieved_candidates=[],
+            domain_hint="graph_theory",
+        )
+
+        self.assertIn("SimpleGraph", context["candidate_api_hints"])
+        self.assertIn("SimpleGraph.IsClique", context["candidate_api_hints"])
+        self.assertNotIn("SimpleGraph", context.get("verified_api_hints", []))
+        self.assertNotIn("SimpleGraph.IsClique", context.get("verified_api_hints", []))
 
     def test_semantic_prompts_do_not_require_exact_import_mathlib(self) -> None:
         critic_prompt = load_prompt("critic")

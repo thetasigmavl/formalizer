@@ -291,7 +291,37 @@ def _extract_assumptions(
             assumptions.append("simple symmetric random walk")
         if "integer lattice" in lowered or "z^d" in lowered:
             assumptions.append("integer lattice Z^d")
+    assumptions.extend(_extract_conditional_antecedents(text))
     return _unique(assumptions)
+
+
+def _extract_conditional_antecedents(text: str) -> list[str]:
+    """Extract explicit if/then hypotheses without rewriting the theorem."""
+
+    antecedents: list[str] = []
+    normalized = " ".join(str(text or "").replace("\r\n", "\n").split())
+    patterns = (
+        r"\bif\s+(.{4,260}?)\s*,?\s+then\b",
+        r"\bsuppose\s+(.{4,260}?)\s*,?\s+then\b",
+        r"\bassume\s+(.{4,260}?)\s*,?\s+then\b",
+    )
+    for pattern in patterns:
+        for match in re.finditer(pattern, normalized, flags=re.IGNORECASE):
+            antecedent = _clean_conditional_antecedent(match.group(1))
+            if antecedent:
+                antecedents.append(antecedent)
+    return antecedents
+
+
+def _clean_conditional_antecedent(value: str) -> str:
+    text = str(value or "").strip(" ,.;:")
+    text = re.sub(r"^(that|in)\s+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text)
+    if not text:
+        return ""
+    if len(text) > 220:
+        text = text[:219].rstrip() + "..."
+    return text
 
 
 def _split_variable_names(value: str) -> list[str]:

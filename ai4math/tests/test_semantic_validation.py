@@ -253,6 +253,53 @@ theorem wrong_positive_variable (n : Nat) (m : Nat) (hm : 0 < m) :
         self.assertEqual(result.detected_drifts[0].category, "extra_assumption")
         self.assertEqual(result.detected_drifts[0].evidence, "(hm : 0 < m)")
 
+    def test_explicit_if_then_assumption_allows_matching_hypothesis(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem graph_degree_condition_has_cycle
+    {V : Type*} (G : SimpleGraph V)
+    (hdeg : ∀ v : V, 2 ≤ G.degree v) :
+    ∃ n : Nat, 3 ≤ n := by
+  sorry
+"""
+
+        result = check_hidden_assumptions(
+            normalized_intent={
+                "domain": "graph_theory",
+                "variables": [{"name": "G", "type": "SimpleGraph V", "role": "graph"}],
+                "assumptions": ["every vertex of an undirected graph has degree at least 2"],
+                "claim": "If every vertex has degree at least 2, then the graph contains a cycle.",
+            },
+            lean_code=lean_code,
+        )
+
+        self.assertTrue(result.passed)
+
+    def test_unmatched_hypothesis_still_fails_when_other_assumptions_exist(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem odd_sum_with_extra_bound (n : Nat) (h : n < 10) :
+    n = n := by
+  sorry
+"""
+
+        result = check_hidden_assumptions(
+            normalized_intent={
+                "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                "assumptions": ["n is a natural number"],
+            },
+            lean_code=lean_code,
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.detected_drifts[0].category, "extra_assumption")
+
     def test_group_intent_with_commgroup_candidate_fails_strength_check(self) -> None:
         lean_code = """\
 import Mathlib

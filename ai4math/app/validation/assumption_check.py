@@ -66,21 +66,23 @@ def check_hidden_assumptions(
     drifts: list[Drift] = []
     normalized_assumptions = _normalized_assumptions(normalized_intent)
 
-    if not normalized_assumptions:
-        for binder in binders:
-            if _is_extra_prop_assumption(binder):
-                if _is_allowed_positive_integer_assumption(
-                    binder=binder,
-                    normalized_intent=normalized_intent,
-                ):
-                    continue
-                drifts.append(
-                    Drift(
-                        category="extra_assumption",
-                        message="Lean theorem includes an extra proposition-valued assumption.",
-                        evidence=binder.raw,
-                    )
-                )
+    for binder in binders:
+        if not _is_extra_prop_assumption(binder):
+            continue
+        if _is_allowed_positive_integer_assumption(
+            binder=binder,
+            normalized_intent=normalized_intent,
+        ):
+            continue
+        if _is_allowed_explicit_assumption(binder, normalized_assumptions):
+            continue
+        drifts.append(
+            Drift(
+                category="extra_assumption",
+                message="Lean theorem includes an extra proposition-valued assumption.",
+                evidence=binder.raw,
+            )
+        )
 
     expected_typeclasses = _expected_typeclasses(normalized_intent)
     for binder in binders:
@@ -319,6 +321,124 @@ def _looks_like_prop(type_expr: str) -> bool:
 def _normalized_assumptions(normalized_intent: Mapping[str, Any]) -> list[Any]:
     assumptions = normalized_intent.get("assumptions")
     return list(assumptions) if isinstance(assumptions, list) else []
+
+
+def _is_allowed_explicit_assumption(
+    binder: Binder,
+    normalized_assumptions: list[Any],
+) -> bool:
+    if not binder.type_expr or not normalized_assumptions:
+        return False
+    binder_tokens = _assumption_tokens(binder.type_expr)
+    if not binder_tokens:
+        return False
+    for assumption in normalized_assumptions:
+        assumption_text = _assumption_text(assumption)
+        if not assumption_text:
+            continue
+        assumption_tokens = _assumption_tokens(assumption_text)
+        if not assumption_tokens:
+            continue
+        if _numeric_bound_assumption_matches(
+            binder.type_expr,
+            assumption_text,
+            binder_tokens=binder_tokens,
+            assumption_tokens=assumption_tokens,
+        ):
+            return True
+        shared = binder_tokens & assumption_tokens
+        required_overlap = 2 if len(assumption_tokens) <= 5 else 3
+        if len(shared) >= required_overlap:
+            return True
+    return False
+
+
+def _assumption_text(value: Any) -> str:
+    if isinstance(value, Mapping):
+        for key in ("statement", "claim", "description", "natural_language"):
+            item = value.get(key)
+            if isinstance(item, str) and item.strip():
+                return item
+        return " ".join(str(item) for item in value.values() if isinstance(item, str))
+    return str(value or "")
+
+
+def _assumption_tokens(value: str) -> set[str]:
+    text = value.casefold()
+    replacements = {
+        "∀": " forall ",
+        "∃": " exists ",
+        "≤": " le ",
+        "≥": " ge ",
+        "<=": " le ",
+        ">=": " ge ",
+        "<": " lt ",
+        ">": " gt ",
+        "≠": " ne ",
+        "∧": " and ",
+        "∨": " or ",
+        "->": " implies ",
+        "→": " implies ",
+    }
+    for needle, replacement in replacements.items():
+        text = text.replace(needle, replacement)
+    token_aliases = {
+        "vertices": "vertex",
+        "graphs": "graph",
+        "degrees": "degree",
+        "neighbors": "neighbor",
+        "adjacent": "adj",
+        "adjacency": "adj",
+        "adj": "adj",
+    }
+    ignored = {
+        "a",
+        "an",
+        "and",
+        "are",
+        "at",
+        "by",
+        "every",
+        "for",
+        "forall",
+        "has",
+        "have",
+        "if",
+        "in",
+        "is",
+        "of",
+        "or",
+        "the",
+        "then",
+        "to",
+        "with",
+    }
+    tokens: set[str] = set()
+    for token in re.findall(r"[A-Za-z0-9_']+", text):
+        if len(token) == 1 and not token.isdigit():
+            continue
+        normalized = token_aliases.get(token, token)
+        if normalized in ignored:
+            continue
+        tokens.add(normalized)
+    return tokens
+
+
+def _numeric_bound_assumption_matches(
+    binder_expr: str,
+    assumption_text: str,
+    *,
+    binder_tokens: set[str],
+    assumption_tokens: set[str],
+) -> bool:
+    binder_numbers = set(re.findall(r"\b\d+\b", binder_expr))
+    assumption_numbers = set(re.findall(r"\b\d+\b", assumption_text))
+    if not binder_numbers or not assumption_numbers or not (binder_numbers & assumption_numbers):
+        return False
+    bound_markers = {"le", "ge", "lt", "gt", "least", "greater", "less", "degree"}
+    if not (binder_tokens & bound_markers) or not (assumption_tokens & bound_markers):
+        return False
+    return bool(binder_tokens & assumption_tokens)
 
 
 def _expected_typeclasses(normalized_intent: Mapping[str, Any]) -> set[str]:

@@ -4,7 +4,7 @@ import unittest
 from typing import Any, Mapping
 
 from app.core.pipeline import FormalizationInput, FormalizationPipeline
-from app.core.repair import RepairPolicy, build_repair_decision
+from app.core.repair import RepairPolicy, build_repair_decision, build_repair_error_report
 from app.core.status import TaskStatus
 from app.db.repositories import InMemoryFormalizationRepository
 from app.lean.checker import LeanCheckResult
@@ -516,12 +516,47 @@ class RepairRerankTests(unittest.TestCase):
         prompt = repair_prompts[0]
         self.assertIn("repair_trigger", prompt)
         self.assertIn("stderr_prefix", prompt)
+        self.assertIn("error_summary", prompt)
         self.assertIn('"semantic_ir"', prompt)
         self.assertIn('"theorem_family": "finite_sum_odd_numbers"', prompt)
         self.assertLess(len(prompt), 20000)
         self.assertNotIn("provider_config", prompt)
         self.assertNotIn("AI4MATH_OPENAI_BASE_URL", prompt)
         self.assertNotIn("OPENAI_API_KEY", prompt)
+
+    def test_repair_error_report_structures_invalid_field_feedback(self) -> None:
+        class StubCandidate:
+            candidate_id = "bad-api"
+            theorem_name = "bad_api"
+            confidence = 0.6
+            lean_check_result = {
+                "status": LeanCheckStatus.OTHER_ERROR.value,
+                "classification": LeanCheckStatus.OTHER_ERROR.value,
+                "passed": False,
+                "message": LeanCheckStatus.OTHER_ERROR.value,
+                "stdout": (
+                    "Candidate.lean:8:21: error(lean.invalidField): Invalid field `Walk`: "
+                    "The environment does not contain `SimpleGraph.Walk`, so it is not "
+                    "possible to project the field `Walk` from an expression"
+                ),
+                "stderr": "",
+            }
+            validation_report: dict[str, Any] = {}
+            validation_verdict = "REJECTED"
+            validation_score = 0.0
+
+        decision = build_repair_decision(candidates=[StubCandidate()])
+        report = build_repair_error_report(
+            candidate=StubCandidate(),
+            decision=decision,
+            policy=RepairPolicy(),
+        )
+
+        summary = report["lean"]["error_summary"]
+        self.assertEqual(summary["kind"], "invalid_field_projection")
+        self.assertEqual(summary["field"], "Walk")
+        self.assertEqual(summary["missing_declaration"], "SimpleGraph.Walk")
+        self.assertIn("Do not reuse this field projection", summary["guidance"])
 
 
 def _stub_candidate(*, verdict: str, score: float) -> Any:
