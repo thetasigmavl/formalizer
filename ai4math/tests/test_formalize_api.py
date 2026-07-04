@@ -64,6 +64,16 @@ theorem compact_image_fail {X : Type u} {Y : Type v}
   sorry
 """
 
+ODD_SUM_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem number_theory_sum_first_n_odd_numbers (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+"""
+
 
 def passing_lean_checker(lean_code: str) -> LeanCheckResult:
     return LeanCheckResult(
@@ -164,6 +174,82 @@ def lean_result_dict(
         "stderr": "" if passed else "unknown universe level `u`\nUnknown identifier `T2Space`",
         "sanitized_code": lean_code,
     }
+
+
+def _seed_accepted_odd_sum_example(store: InMemoryTaskStore) -> str:
+    task_id = "trusted-odd-sum-task"
+    candidate_id = "trusted-odd-sum-candidate"
+    store.create_task(
+        {
+            "task_id": task_id,
+            "status": TaskStatus.HUMAN_REVIEW.value,
+            "original_problem": "The sum of the first n odd numbers is n squared.",
+            "language_hint": "en",
+            "domain_hint": "number_theory",
+            "max_candidates": 1,
+            "canonical_english": (
+                "For every natural number n, the sum of the first n odd numbers "
+                "is n squared."
+            ),
+            "domain": "number_theory",
+        }
+    )
+    store.save_normalized_intent(
+        task_id,
+        {
+            "domain": "number_theory",
+            "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+            "assumptions": [],
+            "claim": "The sum of the first n odd numbers is n squared.",
+            "formal_choices": ["Use Finset.range n"],
+            "ambiguities": [],
+            "confidence": 0.91,
+        },
+    )
+    store.save_lean_candidate(
+        task_id,
+        {
+            "candidate_id": candidate_id,
+            "theorem_name": "number_theory_sum_first_n_odd_numbers",
+            "lean_code": ODD_SUM_LEAN,
+            "imports": ["Mathlib"],
+            "formalization_notes": ["Human accepted odd-sum theorem."],
+            "possible_issues": [],
+            "confidence": 0.95,
+        },
+        {
+            "generated_by": "test",
+            "generation_model": "test",
+            "generation_prompt_hash": "test",
+            "generation_prompt_version": "test",
+        },
+    )
+    store.save_validation_run(
+        candidate_id,
+        {
+            "lean_typecheck_passed": True,
+            "hard_gates_passed": True,
+            "hidden_assumption_passed": True,
+            "roundtrip_passed": True,
+            "critic_passed": True,
+            "small_test_passed": None,
+            "retrieval_consistency_passed": None,
+            "score": 0.95,
+            "normalized_score": 0.95,
+            "verdict": "HIGH_CONFIDENCE",
+            "report": {
+                "warnings": [],
+                "lean_check_result": passing_lean_checker(ODD_SUM_LEAN).to_dict(),
+            },
+        },
+    )
+    store.accept_candidate(
+        task_id=task_id,
+        candidate_id=candidate_id,
+        accepted_by="test-reviewer",
+        task_status=TaskStatus.HUMAN_ACCEPTED.value,
+    )
+    return candidate_id
 
 
 def build_test_client(
@@ -1202,7 +1288,7 @@ class FormalizeApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(payload["status"], TaskStatus.REJECTED.value)
-        self.assertEqual(payload["errors"][0]["stage"], "llm")
+        self.assertEqual(payload["errors"][0]["stage"], "canonicalize")
         self.assertEqual(
             payload["errors"][0]["message"],
             "LLM provider credential or configuration is invalid",
@@ -1280,7 +1366,7 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertIsNone(payload["lean_check_result"])
         self.assertIsNone(payload["validation_report"])
         [error] = payload["errors"]
-        self.assertEqual(error["stage"], "llm")
+        self.assertEqual(error["stage"], "canonicalize")
         self.assertEqual(error["error_type"], PROVIDER_QUOTA_EXCEEDED)
         self.assertEqual(error["message"], "LLM provider quota or budget was exceeded")
         self.assertTrue(error["retryable"])
@@ -1427,8 +1513,22 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertEqual(error["error_type"], PROVIDER_TIMEOUT)
         details = error["details"]
         self.assertEqual(details["provider_error_type"], PROVIDER_TIMEOUT)
+        self.assertEqual(error["stage"], "formalize")
         self.assertEqual(details["request_prompt_name"], "formalizer")
         self.assertFalse(details["request_response_format_enabled"])
+        for key in (
+            "attempt_count",
+            "provider_retry_count",
+            "bad_response_retry_count",
+            "elapsed_ms",
+            "request_model",
+            "request_response_format_enabled",
+            "request_input_chars",
+            "request_rendered_prompt_chars",
+        ):
+            self.assertIn(key, details)
+        self.assertEqual(details["provider_retry_count"], 0)
+        self.assertEqual(details["attempt_count"], 1)
         diagnostics = details["formalizer_diagnostics"]
         for key in (
             "provider",
@@ -1461,6 +1561,9 @@ class FormalizeApiTests(unittest.TestCase):
             stage["name"]: stage
             for stage in payload["timings"]["stages"]
         }
+        self.assertIn("lean_check", stage_by_name)
+        self.assertIn("validation", stage_by_name)
+        self.assertIn("persistence", stage_by_name)
         formalize_stage = stage_by_name["formalize"]
         self.assertEqual(formalize_stage["error_type"], PROVIDER_TIMEOUT)
         self.assertEqual(formalize_stage["prompt_name"], "formalizer")
@@ -1468,9 +1571,113 @@ class FormalizeApiTests(unittest.TestCase):
         self.assertIn("formalizer_prompt_chars", formalize_stage)
         self.assertIn("formalization_context_chars", formalize_stage)
         self.assertFalse(formalize_stage["response_format_enabled"])
+        self.assertTrue(formalize_stage["formalizer_continuation_used"])
+        self.assertEqual(
+            formalize_stage["formalizer_continuation_strategy"],
+            "no_candidate_source",
+        )
+        self.assertEqual(
+            formalize_stage["formalizer_continuation_candidate_count"],
+            0,
+        )
+        self.assertEqual(stage_by_name["lean_check"]["candidate_count"], 0)
+        self.assertEqual(stage_by_name["validation"]["candidate_count"], 0)
+        self.assertFalse(stage_by_name["lean_check"].get("skipped", False))
+        self.assertFalse(stage_by_name["validation"].get("skipped", False))
         self.assertNotIn(
             "formalizer",
             [call["prompt_name"] for call in payload["llm_calls"]],
+        )
+        self.assertTrue(
+            any(error["stage"] == "lean_check" for error in payload["errors"])
+        )
+
+    def test_formalizer_timeout_can_continue_with_trusted_retrieval_candidate(self) -> None:
+        class FormalizerTimeoutProvider(MockLLMProvider):
+            def complete(self, **kwargs):  # type: ignore[no-untyped-def]
+                if kwargs.get("prompt_name") == "formalizer":
+                    self.calls.append(
+                        MockLLMProviderCall(
+                            prompt_name=kwargs["prompt_name"],
+                            prompt=kwargs["prompt"],
+                            temperature=kwargs["temperature"],
+                            max_tokens=kwargs["max_tokens"],
+                            response_format=kwargs.get("response_format"),
+                        )
+                    )
+                    raise TimeoutError("formalizer provider timed out")
+                return super().complete(**kwargs)
+
+        store = InMemoryTaskStore()
+        _seed_accepted_odd_sum_example(store)
+        provider = FormalizerTimeoutProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "For every natural number n, the sum of the first n "
+                        "odd numbers is n squared."
+                    ),
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "The first n odd numbers sum to n squared.",
+                    "ambiguities": [],
+                    "confidence": 1.0,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 1.0,
+                    "issues": [],
+                    "reasoning": "The Lean statement preserves the odd-sum identity.",
+                    "confidence": 1.0,
+                },
+            }
+        )
+        pipeline = FormalizationPipeline(
+            store=store,
+            llm_client=LLMClient(provider),
+            lean_checker=passing_lean_checker,
+        )
+
+        task = pipeline.run(
+            FormalizationInput(
+                problem="The sum of the first n odd numbers is n squared.",
+                domain_hint="number_theory",
+                max_candidates=1,
+            )
+        )
+
+        self.assertEqual(task.status, TaskStatus.HUMAN_REVIEW)
+        self.assertEqual(len(task.candidates), 1)
+        self.assertEqual(
+            task.candidates[0].generated_by,
+            "trusted_db:formalizer_failure_continuation",
+        )
+        self.assertIn(
+            "trusted_retrieval_continuation_requires_human_review",
+            task.candidates[0].possible_issues,
+        )
+        self.assertEqual(task.validation_verdict, "HUMAN_REVIEW")
+        self.assertLess(task.validation_score or 0.0, 0.88)
+        self.assertTrue(
+            any(error["stage"] == "formalize" for error in task.errors)
+        )
+        stage_by_name = {
+            stage["name"]: stage
+            for stage in task.timings["stages"]
+        }
+        self.assertEqual(
+            stage_by_name["formalize"]["formalizer_continuation_strategy"],
+            "trusted_db_candidate",
+        )
+        self.assertEqual(
+            stage_by_name["formalize"]["formalizer_continuation_candidate_count"],
+            1,
+        )
+        self.assertEqual(stage_by_name["lean_check"]["candidate_count"], 1)
+        self.assertEqual(stage_by_name["validation"]["candidate_count"], 1)
+        self.assertNotIn(
+            "formalizer",
+            [call["prompt_name"] for call in task.llm_calls],
         )
 
     def test_task_llm_and_timing_metadata_are_compact_and_sanitized(self) -> None:

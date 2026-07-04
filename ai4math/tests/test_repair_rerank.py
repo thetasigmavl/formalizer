@@ -294,7 +294,7 @@ class RepairRerankTests(unittest.TestCase):
 
         self.assertEqual(task.status, TaskStatus.REJECTED)
         self.assertEqual(_repair_call_count(provider), 0)
-        self.assertTrue(any(error.get("stage") == "llm" for error in task.errors))
+        self.assertTrue(any(error.get("stage") == "formalize" for error in task.errors))
 
     def test_low_validation_score_in_repairable_range_triggers_repair(self) -> None:
         provider = _provider(

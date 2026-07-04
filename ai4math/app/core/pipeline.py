@@ -60,7 +60,12 @@ from app.llm.schemas import (
     RepairRequest,
     to_jsonable,
 )
-from app.retrieval import RetrievalRequest, RetrievalService, RetrievalServiceSettings
+from app.retrieval import (
+    RetrievalRequest,
+    RetrievalService,
+    RetrievalServiceSettings,
+)
+from app.retrieval.models import TRUSTED_DB_SOURCE
 from app.validation import SemanticValidationInput, SemanticValidator
 from app.validation.scoring import (
     blocking_rejection_reasons,
@@ -1055,43 +1060,152 @@ class FormalizationPipeline:
                 )
                 current_llm_diagnostics = formalizer_diagnostics
                 stage.metadata.update(formalizer_diagnostics)
-                formalized, cache_hit = self._cached_llm_call(
-                    run_cache,
-                    "formalizer",
-                    lambda: self.llm_client.formalize(formalizer_request),
-                    formalizer_request,
-                )
-                stage.metadata.update(_llm_stage_metadata(formalized.record, cache_hit))
-                if "rendered_prompt_chars" in stage.metadata:
-                    stage.metadata["formalizer_prompt_chars"] = stage.metadata[
-                        "rendered_prompt_chars"
+                try:
+                    formalized, cache_hit = self._cached_llm_call(
+                        run_cache,
+                        "formalizer",
+                        lambda: self.llm_client.formalize(formalizer_request),
+                        formalizer_request,
+                    )
+                except LLMProviderCallError as exc:
+                    provider_error_info = _provider_error_info_from_exception(exc)
+                    error_details = _provider_error_details(
+                        exc,
+                        provider_error_info,
+                        diagnostics=current_llm_diagnostics,
+                    )
+                    task.add_error(
+                        stage="formalize",
+                        message=_provider_failure_message(provider_error_info),
+                        details=error_details,
+                        retryable=(
+                            provider_error_info.retryable
+                            if provider_error_info is not None
+                            else True
+                        ),
+                        error_type=(
+                            provider_error_info.error_type
+                            if provider_error_info is not None
+                            else "provider_unknown_error"
+                        ),
+                    )
+                    stage.metadata.update(
+                        _provider_error_stage_metadata(
+                            provider_error_info,
+                            diagnostics=current_llm_diagnostics,
+                        )
+                    )
+                    continuation_metadata = self._continue_after_formalizer_failure(
+                        task,
+                        request_max_candidates=request.max_candidates,
+                        error_type=(
+                            provider_error_info.error_type
+                            if provider_error_info is not None
+                            else "provider_unknown_error"
+                        ),
+                    )
+                    stage.metadata.update(continuation_metadata)
+                    _log_pipeline_error(
+                        task,
+                        stage="formalize",
+                        error_type=(
+                            provider_error_info.error_type
+                            if provider_error_info is not None
+                            else "provider_unknown_error"
+                        ),
+                        retryable=(
+                            provider_error_info.retryable
+                            if provider_error_info is not None
+                            else True
+                        ),
+                        details=error_details,
+                    )
+                    current_llm_stage = None
+                    current_llm_diagnostics = None
+                except LLMResponseError as exc:
+                    provider_error_info = _provider_error_info_from_exception(exc)
+                    response_error_type = _llm_response_error_type(
+                        exc,
+                        provider_error_info,
+                    )
+                    error_details = _provider_error_details(
+                        exc,
+                        provider_error_info,
+                        diagnostics=current_llm_diagnostics,
+                    )
+                    task.add_error(
+                        stage="formalize",
+                        message="LLM response could not be parsed",
+                        details=error_details,
+                        retryable=(
+                            provider_error_info.retryable
+                            if provider_error_info is not None
+                            else False
+                        ),
+                        error_type=response_error_type,
+                    )
+                    stage.metadata.update(
+                        _provider_error_stage_metadata(
+                            provider_error_info,
+                            error_type=response_error_type,
+                            diagnostics=current_llm_diagnostics,
+                        )
+                    )
+                    continuation_metadata = self._continue_after_formalizer_failure(
+                        task,
+                        request_max_candidates=request.max_candidates,
+                        error_type=response_error_type,
+                    )
+                    stage.metadata.update(continuation_metadata)
+                    _log_pipeline_error(
+                        task,
+                        stage="formalize",
+                        error_type=response_error_type,
+                        retryable=(
+                            provider_error_info.retryable
+                            if provider_error_info is not None
+                            else False
+                        ),
+                        details=error_details,
+                    )
+                    current_llm_stage = None
+                    current_llm_diagnostics = None
+                else:
+                    stage.metadata.update(
+                        _llm_stage_metadata(formalized.record, cache_hit)
+                    )
+                    if "rendered_prompt_chars" in stage.metadata:
+                        stage.metadata["formalizer_prompt_chars"] = stage.metadata[
+                            "rendered_prompt_chars"
+                        ]
+                    formalizer_call_record = _record_to_dict(formalized.record)
+                    if current_llm_diagnostics:
+                        formalizer_call_record.update(
+                            _safe_timing_metadata(current_llm_diagnostics)
+                        )
+                    task.llm_calls.append(formalizer_call_record)
+                    formalizer_provenance = _candidate_provenance(formalized.record)
+                    task.candidates = [
+                        CandidateResult.from_draft(
+                            candidate,
+                            provenance=formalizer_provenance,
+                        )
+                        for candidate in formalized.data.candidates[
+                            : request.max_candidates
+                        ]
                     ]
-            formalizer_call_record = _record_to_dict(formalized.record)
-            if current_llm_diagnostics:
-                formalizer_call_record.update(
-                    _safe_timing_metadata(current_llm_diagnostics)
-                )
-            task.llm_calls.append(formalizer_call_record)
-            formalizer_provenance = _candidate_provenance(formalized.record)
-            task.candidates = [
-                CandidateResult.from_draft(
-                    candidate,
-                    provenance=formalizer_provenance,
-                )
-                for candidate in formalized.data.candidates[: request.max_candidates]
-            ]
-            for candidate in task.candidates:
-                self.store.save_lean_candidate(
-                    task.task_id,
-                    candidate.to_dict(),
-                    formalizer_provenance,
-                )
+                    for candidate in task.candidates:
+                        self.store.save_lean_candidate(
+                            task.task_id,
+                            candidate.to_dict(),
+                            formalizer_provenance,
+                        )
+                    current_llm_stage = None
+                    current_llm_diagnostics = None
             task.set_status(TaskStatus.GENERATED)
             task.timings = timing.snapshot()
             self._persist_task(task)
             _log_pipeline_stage(task, "formalize", task.timings)
-            current_llm_stage = None
-            current_llm_diagnostics = None
         except LLMProviderCallError as exc:
             error_info = getattr(exc, "error_info", None)
             provider_error_info = (
@@ -1837,6 +1951,91 @@ class FormalizationPipeline:
         if persist:
             self._persist_task(task)
 
+    def _continue_after_formalizer_failure(
+        self,
+        task: FormalizationTask,
+        *,
+        request_max_candidates: int,
+        error_type: str,
+    ) -> JsonDict:
+        provenance = {
+            "generated_by": "trusted_db:formalizer_failure_continuation",
+            "generation_model": None,
+            "generation_prompt_hash": None,
+            "generation_prompt_version": None,
+        }
+        continuation_candidates = (
+            self._trusted_retrieval_candidates_for_formalizer_failure(
+                task,
+                max_candidates=request_max_candidates,
+                error_type=error_type,
+                provenance=provenance,
+            )
+        )
+        task.candidates = continuation_candidates
+        for candidate in task.candidates:
+            self.store.save_lean_candidate(
+                task.task_id,
+                candidate.to_dict(),
+                provenance,
+            )
+        return {
+            "formalizer_continuation_used": True,
+            "formalizer_continuation_reason": error_type,
+            "formalizer_continuation_strategy": (
+                "trusted_db_candidate"
+                if continuation_candidates
+                else "no_candidate_source"
+            ),
+            "formalizer_continuation_candidate_count": len(continuation_candidates),
+            "formalizer_continuation_candidate_sources": (
+                ["trusted_db"] if continuation_candidates else []
+            ),
+            "formalizer_continuation_llm_used": False,
+        }
+
+    def _trusted_retrieval_candidates_for_formalizer_failure(
+        self,
+        task: FormalizationTask,
+        *,
+        max_candidates: int,
+        error_type: str,
+        provenance: Mapping[str, Any],
+    ) -> list[CandidateResult]:
+        if max_candidates <= 0:
+            return []
+        candidates: list[CandidateResult] = []
+        seen_candidate_ids: set[str] = set()
+        ordered_retrieved = sorted(
+            task.retrieved_candidates,
+            key=lambda item: _optional_float(item.get("score")) or 0.0,
+            reverse=True,
+        )
+        for retrieved in ordered_retrieved:
+            if len(candidates) >= max_candidates:
+                break
+            if str(retrieved.get("source") or "") != TRUSTED_DB_SOURCE:
+                continue
+            accepted_candidate_id = _retrieved_accepted_candidate_id(retrieved)
+            if accepted_candidate_id is None or accepted_candidate_id in seen_candidate_ids:
+                continue
+            seen_candidate_ids.add(accepted_candidate_id)
+            stored_candidate = self.store.get_candidate(accepted_candidate_id)
+            draft = _trusted_retrieval_draft_for_formalizer_failure(
+                stored_candidate,
+                retrieved_candidate=retrieved,
+                error_type=error_type,
+            )
+            if draft is None:
+                continue
+            candidates.append(
+                CandidateResult.from_draft(
+                    draft,
+                    provenance=provenance,
+                )
+            )
+        return candidates
+
     def _persist_task(self, task: FormalizationTask) -> None:
         self.store.update_task(
             task.task_id,
@@ -2345,7 +2544,7 @@ def _formalizer_diagnostics_metadata(
 
 
 def _llm_failure_stage(current_llm_stage: str | None) -> str:
-    return "llm"
+    return current_llm_stage or "llm"
 
 
 def _llm_response_error_type(
@@ -2570,6 +2769,70 @@ def _repair_timing_metadata(metadata: Mapping[str, Any]) -> JsonDict:
     }
 
 
+def _provider_error_info_from_exception(
+    exc: LLMProviderCallError | LLMResponseError,
+) -> ProviderErrorInfo | None:
+    error_info = getattr(exc, "error_info", None)
+    return error_info if isinstance(error_info, ProviderErrorInfo) else None
+
+
+def _retrieved_accepted_candidate_id(candidate: Mapping[str, Any]) -> str | None:
+    raw_result = candidate.get("raw_result")
+    if not isinstance(raw_result, Mapping):
+        return None
+    candidate_id = raw_result.get("accepted_candidate_id")
+    if candidate_id is None:
+        return None
+    candidate_id_text = str(candidate_id).strip()
+    return candidate_id_text or None
+
+
+def _trusted_retrieval_draft_for_formalizer_failure(
+    stored_candidate: Mapping[str, Any] | None,
+    *,
+    retrieved_candidate: Mapping[str, Any],
+    error_type: str,
+) -> LeanCandidateDraft | None:
+    if not isinstance(stored_candidate, Mapping):
+        return None
+    lean_code = str(stored_candidate.get("lean_code") or "").strip()
+    if not _looks_like_theorem_statement_with_sorry(lean_code):
+        return None
+    retrieved_score = _optional_float(retrieved_candidate.get("score"))
+    confidence = min(0.35, max(0.0, retrieved_score or 0.0))
+    theorem_name = str(
+        stored_candidate.get("theorem_name")
+        or retrieved_candidate.get("name")
+        or "trusted_retrieval_candidate"
+    )
+    return LeanCandidateDraft(
+        theorem_name=theorem_name,
+        lean_code=lean_code,
+        imports=[str(item) for item in stored_candidate.get("imports") or []],
+        formalization_notes=[
+            (
+                "Formalizer provider failed; reusing a human-accepted retrieved "
+                "candidate only so Lean and semantic validation can continue."
+            ),
+            "This candidate is not trusted for the new task without human review.",
+        ],
+        possible_issues=[
+            "formalizer_provider_failure",
+            "trusted_retrieval_continuation_requires_human_review",
+            f"formalizer_error_type:{error_type}",
+        ],
+        confidence=confidence,
+    )
+
+
+def _looks_like_theorem_statement_with_sorry(lean_code: str) -> bool:
+    return (
+        "theorem " in lean_code
+        and ":=" in lean_code
+        and re.search(r"\bsorry\b", lean_code) is not None
+    )
+
+
 def _candidate_by_id(
     candidates: Sequence[CandidateResult],
     candidate_id: str | None,
@@ -2612,12 +2875,13 @@ def _provider_error_details(
     if error_info is not None:
         details = error_info.to_dict()
         if safe_diagnostics:
-            safe_diagnostics.update(
-                _provider_error_stage_metadata(
-                    error_info,
-                    error_type=error_info.error_type,
-                )
+            error_stage_metadata = _provider_error_stage_metadata(
+                error_info,
+                error_type=error_info.error_type,
             )
+            safe_diagnostics.update(error_stage_metadata)
+            for key, value in error_stage_metadata.items():
+                details.setdefault(key, value)
             details["formalizer_diagnostics"] = safe_diagnostics
         return details
     details = {"error": str(exc)}

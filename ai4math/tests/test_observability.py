@@ -422,6 +422,9 @@ class ObservabilityTests(unittest.TestCase):
             "Authorization": "Bearer raw-authorization-token",
             "Cookie": "session=secret-cookie",
             "redis_url": REDIS_SECRET_URL,
+            "request_max_tokens": 2048,
+            "max_tokens": 2048,
+            "auth_token": "secret-auth-token",
             "nested": {"password": "db-password"},
         }
 
@@ -434,6 +437,9 @@ class ObservabilityTests(unittest.TestCase):
         self.assertNotIn("secret-cookie", rendered)
         self.assertNotIn("redis-password", rendered)
         self.assertNotIn("db-password", rendered)
+        self.assertNotIn("secret-auth-token", rendered)
+        self.assertEqual(redacted["request_max_tokens"], 2048)
+        self.assertEqual(redacted["max_tokens"], 2048)
         self.assertIn("[REDACTED]", rendered)
 
     def test_input_preview_flag_includes_only_short_redacted_preview(self) -> None:

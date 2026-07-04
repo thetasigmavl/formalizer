@@ -196,7 +196,8 @@ class SemanticValidator:
             diagnostics=diagnostics.to_dict(),
         )
         conservative_review_required = _conservative_review_required(
-            request.normalized_intent
+            request.normalized_intent,
+            candidate_possible_issues=request.candidate_possible_issues,
         )
         scoring = score_validation(
             hard_gates_passed=hard_gates.passed,
@@ -353,7 +354,11 @@ def _not_run(reason: str) -> JsonDict:
     }
 
 
-def _conservative_review_required(normalized_intent: Mapping[str, Any]) -> bool:
+def _conservative_review_required(
+    normalized_intent: Mapping[str, Any],
+    *,
+    candidate_possible_issues: Sequence[str] = (),
+) -> bool:
     warning_values = normalized_intent.get("semantic_ir_warnings")
     if isinstance(warning_values, str):
         warning_text = warning_values
@@ -368,13 +373,23 @@ def _conservative_review_required(normalized_intent: Mapping[str, Any]) -> bool:
     metadata_text = str(metadata) if isinstance(metadata, Mapping) else ""
     normalization = normalized_intent.get("normalization")
     normalization_text = str(normalization) if isinstance(normalization, Mapping) else ""
-    joined = warning_text + " " + metadata_text + " " + normalization_text
+    possible_issue_text = " ".join(str(item) for item in candidate_possible_issues)
+    joined = (
+        warning_text
+        + " "
+        + metadata_text
+        + " "
+        + normalization_text
+        + " "
+        + possible_issue_text
+    )
     return any(
         marker in joined
         for marker in (
             "normalizer_probability_enrichment_failed",
             "deterministic_normalizer",
             "llm_normalizer_not_blocking",
+            "trusted_retrieval_continuation_requires_human_review",
         )
     )
 

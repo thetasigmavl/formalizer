@@ -1974,6 +1974,68 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
             str(result.report["scoring"].get("score_adjustments") or []),
         )
 
+    def test_trusted_retrieval_continuation_caps_high_confidence(self) -> None:
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": (
+                        "For every natural number n, the sum of the first n "
+                        "odd numbers is n squared."
+                    ),
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "The sum of the first n odd numbers is n squared.",
+                    "ambiguities": [],
+                    "confidence": 1.0,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 1.0,
+                    "issues": [],
+                    "reasoning": "The statement matches.",
+                    "confidence": 1.0,
+                },
+            }
+        )
+        validator = SemanticValidator(LLMClient(provider))
+
+        result = validator.validate(
+            SemanticValidationInput(
+                candidate_id="trusted-retrieval-continuation",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd "
+                    "numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": (
+                        "For every natural number n, the sum of the first n "
+                        "odd numbers is n squared."
+                    ),
+                },
+                lean_code=ODD_SUM_LEAN,
+                lean_check_result=passing_lean_result(ODD_SUM_LEAN),
+                candidate_confidence=1.0,
+                candidate_possible_issues=[
+                    "formalizer_provider_failure",
+                    "trusted_retrieval_continuation_requires_human_review",
+                ],
+            )
+        )
+
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertLess(result.normalized_score, 0.88)
+        self.assertTrue(
+            result.report["policy_calibration"]["conservative_review_required"]
+        )
+        self.assertIn(
+            "conservative_review_cap",
+            str(result.report["scoring"].get("score_adjustments") or []),
+        )
+
     def test_deterministic_normalizer_clean_nat_eq_self_is_review_not_rejected(self) -> None:
         provider = MockLLMProvider(
             responses={

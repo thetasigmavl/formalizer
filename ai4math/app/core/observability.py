@@ -49,6 +49,11 @@ _SECRET_EXACT_KEYS = {
     "api-key",
     "x-api-key",
 }
+_NON_SECRET_TELEMETRY_KEYS = {
+    "llm_max_tokens",
+    "max_tokens",
+    "request_max_tokens",
+}
 
 _SECRET_VALUE_PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9_-]{8,}"),
@@ -250,6 +255,8 @@ def _normalize_log_level(level: str) -> int:
 def _is_secret_key(key: str) -> bool:
     lowered = key.lower()
     normalized = lowered.replace("-", "_")
+    if normalized in _NON_SECRET_TELEMETRY_KEYS:
+        return False
     return (
         lowered in _SECRET_EXACT_KEYS
         or normalized.endswith("_key")
