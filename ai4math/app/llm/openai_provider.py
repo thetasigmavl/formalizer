@@ -86,6 +86,7 @@ class OpenAIProvider:
         temperature: float,
         max_tokens: int,
         response_format: Mapping[str, object] | None = _DEFAULT_RESPONSE_FORMAT,
+        provider_options: Mapping[str, object] | None = None,
     ) -> str:
         payload = _chat_completion_payload(
             model=self.model_name,
@@ -93,6 +94,7 @@ class OpenAIProvider:
             temperature=temperature,
             max_tokens=max_tokens,
             response_format=response_format,
+            provider_options=provider_options,
         )
         self.last_response_metadata = _request_payload_metadata(payload)
 
@@ -298,6 +300,7 @@ def _chat_completion_payload(
     temperature: float,
     max_tokens: int,
     response_format: Mapping[str, object] | None = _DEFAULT_RESPONSE_FORMAT,
+    provider_options: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "model": model,
@@ -314,9 +317,19 @@ def _chat_completion_payload(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    if provider_options:
+        payload.update(_safe_provider_options(provider_options))
     if response_format is not None:
         payload["response_format"] = dict(response_format)
     return payload
+
+
+def _safe_provider_options(options: Mapping[str, object]) -> dict[str, object]:
+    safe: dict[str, object] = {}
+    reasoning_effort = options.get("reasoning_effort")
+    if isinstance(reasoning_effort, str) and reasoning_effort.strip():
+        safe["reasoning_effort"] = reasoning_effort.strip()
+    return safe
 
 
 def _extract_response_text(response: Any) -> str:
@@ -529,13 +542,16 @@ def _provider_response_details(
 
 def _request_payload_metadata(payload: Mapping[str, object]) -> dict[str, object]:
     response_format = payload.get("response_format")
-    return {
+    metadata = {
         "request_model": payload.get("model"),
         "request_max_tokens": payload.get("max_tokens"),
         "request_temperature": payload.get("temperature"),
         "request_response_format_enabled": response_format is not None,
         "request_response_format": response_format if response_format is not None else None,
     }
+    if payload.get("reasoning_effort") is not None:
+        metadata["request_reasoning_effort"] = payload.get("reasoning_effort")
+    return metadata
 
 
 def _strip_bom(text: str) -> str:

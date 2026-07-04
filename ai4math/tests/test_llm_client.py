@@ -256,12 +256,24 @@ class LLMClientTests(unittest.TestCase):
             formalization_context={"domain_tags": ["number_theory"]},
         )
 
-        diagnostics = client.request_diagnostics("formalizer", request)
+        diagnostics = client.request_diagnostics(
+            "formalizer",
+            request,
+            provider_options={
+                "reasoning_effort": "low",
+                "api_key": "sk-test-secret",
+            },
+        )
 
         self.assertEqual(diagnostics["prompt_name"], "formalizer")
         self.assertEqual(diagnostics["request_prompt_name"], "formalizer")
         self.assertFalse(diagnostics["response_format_enabled"])
         self.assertFalse(diagnostics["request_response_format_enabled"])
+        self.assertEqual(diagnostics["request_reasoning_effort"], "low")
+        self.assertEqual(
+            diagnostics["request_provider_options"],
+            {"reasoning_effort": "low"},
+        )
         self.assertIn("prompt_hash", diagnostics)
         self.assertIn("rendered_prompt_chars", diagnostics)
         self.assertIn("input_chars", diagnostics)
@@ -284,6 +296,7 @@ class LLMClientTests(unittest.TestCase):
                 temperature: float,
                 max_tokens: int,
                 response_format: dict[str, object] | None = None,
+                provider_options: dict[str, object] | None = None,
             ) -> str:
                 self.calls += 1
                 raise TimeoutError("formalizer timed out")
@@ -304,7 +317,8 @@ class LLMClientTests(unittest.TestCase):
                     normalized_intent={"domain": "number_theory", "claim": "n = n"},
                     retrieved_candidates=[],
                     formalization_context={"domain_tags": ["number_theory"]},
-                )
+                ),
+                provider_options={"reasoning_effort": "low"},
             )
 
         info = context.exception.error_info
@@ -315,6 +329,7 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(info.details["llm_attempt_count"], 1)
         self.assertEqual(info.details["request_prompt_name"], "formalizer")
         self.assertFalse(info.details["request_response_format_enabled"])
+        self.assertEqual(info.details["request_reasoning_effort"], "low")
 
     def test_formalizer_prompt_is_compact_core_contract(self) -> None:
         prompt = load_prompt("formalizer")

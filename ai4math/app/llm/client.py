@@ -77,6 +77,7 @@ class LLMProvider(Protocol):
         temperature: float,
         max_tokens: int,
         response_format: Mapping[str, object] | None = None,
+        provider_options: Mapping[str, object] | None = None,
     ) -> str:
         """Return the provider's raw text response."""
 
@@ -222,6 +223,7 @@ class LLMClient:
         *,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        provider_options: Mapping[str, object] | None = None,
     ) -> LLMCallResult[FormalizerResponse]:
         return self._complete(
             "formalizer",
@@ -229,6 +231,7 @@ class LLMClient:
             FormalizerResponse,
             temperature=temperature,
             max_tokens=max_tokens,
+            provider_options=provider_options,
         )
 
     def request_diagnostics(
@@ -238,6 +241,7 @@ class LLMClient:
         *,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        provider_options: Mapping[str, object] | None = None,
     ) -> dict[str, Any]:
         """Return sanitized local diagnostics for a prompt request."""
 
@@ -247,6 +251,7 @@ class LLMClient:
         request_data = to_jsonable(request)
         prompt = render_prompt(prompt_template, request_data)
         response_format = self._response_format_for_prompt(prompt_name)
+        resolved_provider_options = _safe_provider_options(provider_options)
         request_metadata = _provider_request_metadata(
             prompt_name=prompt_name,
             prompt_template_version=prompt_template.version,
@@ -255,6 +260,7 @@ class LLMClient:
             temperature=resolved_temperature,
             max_tokens=resolved_max_tokens,
             response_format=response_format,
+            provider_options=resolved_provider_options,
             input_chars=len(json.dumps(request_data, ensure_ascii=False, sort_keys=True)),
             rendered_prompt_chars=len(prompt),
         )
@@ -334,6 +340,7 @@ class LLMClient:
         temperature: float | None,
         max_tokens: int | None,
         retry_budget: RetryBudget | None = None,
+        provider_options: Mapping[str, object] | None = None,
     ) -> LLMCallResult[ResponseT]:
         resolved_temperature = self.default_temperature if temperature is None else temperature
         resolved_max_tokens = self.default_max_tokens if max_tokens is None else max_tokens
@@ -360,6 +367,7 @@ class LLMClient:
         )
         initial_response_format = self._response_format_for_prompt(prompt_name)
         use_json_mode = initial_response_format is not None
+        resolved_provider_options = _safe_provider_options(provider_options)
 
         for attempt_index in range(max_attempts):
             attempt_number = attempt_index + 1
@@ -373,6 +381,7 @@ class LLMClient:
                 temperature=resolved_temperature,
                 max_tokens=resolved_max_tokens,
                 response_format=response_format,
+                provider_options=resolved_provider_options,
                 input_chars=input_chars,
                 rendered_prompt_chars=rendered_prompt_chars,
             )
@@ -383,6 +392,7 @@ class LLMClient:
                     temperature=resolved_temperature,
                     max_tokens=resolved_max_tokens,
                     response_format=response_format,
+                    provider_options=resolved_provider_options,
                 )
                 provider_metadata.update(_provider_response_metadata(self.provider))
             except Exception as exc:
@@ -580,6 +590,7 @@ class LLMClient:
         temperature: float,
         max_tokens: int,
         response_format: Mapping[str, object] | None,
+        provider_options: Mapping[str, object] | None,
     ) -> str:
         try:
             return self.provider.complete(
@@ -588,16 +599,28 @@ class LLMClient:
                 temperature=temperature,
                 max_tokens=max_tokens,
                 response_format=response_format,
+                provider_options=provider_options,
             )
         except TypeError as exc:
-            if "response_format" not in str(exc):
+            if "response_format" not in str(exc) and "provider_options" not in str(exc):
                 raise
-            return self.provider.complete(
-                prompt_name=prompt_name,
-                prompt=prompt,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+            try:
+                return self.provider.complete(
+                    prompt_name=prompt_name,
+                    prompt=prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    response_format=response_format,
+                )
+            except TypeError as second_exc:
+                if "response_format" not in str(second_exc):
+                    raise
+                return self.provider.complete(
+                    prompt_name=prompt_name,
+                    prompt=prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
 
     def _parse_json(
         self,
@@ -657,7 +680,7 @@ class LLMClient:
     def _should_retry_error(
         self,
         error_info: ProviderErrorInfo,
-                retry_events: Sequence[dict[str, Any]],
+        retry_events: Sequence[dict[str, Any]],
         retry_budget: RetryBudget,
     ) -> bool:
         if error_info.error_type in _BAD_RESPONSE_ERROR_TYPES:
@@ -740,10 +763,11 @@ def _provider_request_metadata(
     temperature: float,
     max_tokens: int,
     response_format: Mapping[str, object] | None,
+    provider_options: Mapping[str, object] | None,
     input_chars: int,
     rendered_prompt_chars: int,
 ) -> dict[str, Any]:
-    return {
+    metadata = {
         "request_model": model,
         "request_provider": provider,
         "request_prompt_name": prompt_name,
@@ -755,6 +779,24 @@ def _provider_request_metadata(
         "request_response_format_enabled": response_format is not None,
         "request_response_format": dict(response_format) if response_format is not None else None,
     }
+    safe_options = _safe_provider_options(provider_options)
+    if safe_options:
+        metadata["request_provider_options"] = safe_options
+    if "reasoning_effort" in safe_options:
+        metadata["request_reasoning_effort"] = safe_options["reasoning_effort"]
+    return metadata
+
+
+def _safe_provider_options(
+    provider_options: Mapping[str, object] | None,
+) -> dict[str, object]:
+    if not isinstance(provider_options, Mapping):
+        return {}
+    safe: dict[str, object] = {}
+    reasoning_effort = provider_options.get("reasoning_effort")
+    if isinstance(reasoning_effort, str) and reasoning_effort.strip():
+        safe["reasoning_effort"] = reasoning_effort.strip()
+    return safe
 
 
 def _provider_response_metadata(provider: Any) -> dict[str, Any]:
@@ -992,6 +1034,8 @@ def _retry_event(
         "request_rendered_prompt_chars",
         "request_response_format_enabled",
         "request_response_format",
+        "request_provider_options",
+        "request_reasoning_effort",
     ):
         if key in error_info.details:
             event[key] = error_info.details[key]

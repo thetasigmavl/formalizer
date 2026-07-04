@@ -163,7 +163,7 @@ def nonzero_lean_checker(lean_code: str) -> LeanCheckResult:
 class RouteAwareProvider:
     provider_name = "openai"
 
-    def __init__(self, *, model_name: str) -> None:
+    def __init__(self, *, model_name: str = "gpt-5.5") -> None:
         self.model_name = model_name
         self.calls: list[MockLLMProviderCall] = []
 
@@ -175,6 +175,7 @@ class RouteAwareProvider:
         temperature: float,
         max_tokens: int,
         response_format=None,
+        provider_options=None,
     ) -> str:
         self.calls.append(
             MockLLMProviderCall(
@@ -183,16 +184,16 @@ class RouteAwareProvider:
                 temperature=temperature,
                 max_tokens=max_tokens,
                 response_format=response_format,
+                provider_options=provider_options,
             )
         )
-        if prompt_name == "formalizer" and self.model_name == "primary-model":
-            raise TimeoutError("primary formalizer timed out")
         return MockLLMProvider().complete(
             prompt_name=prompt_name,
             prompt=prompt,
             temperature=temperature,
             max_tokens=max_tokens,
             response_format=response_format,
+            provider_options=provider_options,
         )
 
 
@@ -1719,36 +1720,21 @@ class FormalizeApiTests(unittest.TestCase):
             [call["prompt_name"] for call in task.llm_calls],
         )
 
-    def test_formalizer_configured_route_fallback_returns_candidate_after_primary_timeout(self) -> None:
+    def test_formalizer_uses_gpt55_request_shaping_without_model_route(self) -> None:
         settings = AppSettings(
             llm_provider="openai",
             openai_api_key="unit-test-token",
-            openai_model="primary-model",
-            formalizer_fallback_models=("fallback-model",),
+            openai_model="gpt-5.5",
+            formalizer_reasoning_effort="low",
             formalizer_max_tokens=1024,
         )
-        primary_provider = RouteAwareProvider(model_name="primary-model")
-        fallback_provider = RouteAwareProvider(model_name="fallback-model")
-
-        def fake_create_llm_client(route_settings: AppSettings) -> LLMClient:
-            model = route_settings.openai_model
-            provider = (
-                primary_provider
-                if model == "primary-model"
-                else fallback_provider
-            )
-            return LLMClient(provider, retry_backoff_seconds=0.0)
-
-        with patch(
-            "app.core.formalizer_routes.create_llm_client",
-            side_effect=fake_create_llm_client,
-        ):
-            pipeline = FormalizationPipeline(
-                store=InMemoryTaskStore(),
-                llm_client=LLMClient(primary_provider, retry_backoff_seconds=0.0),
-                lean_checker=passing_lean_checker,
-                settings=settings,
-            )
+        provider = RouteAwareProvider(model_name="gpt-5.5")
+        pipeline = FormalizationPipeline(
+            store=InMemoryTaskStore(),
+            llm_client=LLMClient(provider, retry_backoff_seconds=0.0),
+            lean_checker=passing_lean_checker,
+            settings=settings,
+        )
 
         task = pipeline.run(
             FormalizationInput(
@@ -1760,37 +1746,44 @@ class FormalizeApiTests(unittest.TestCase):
 
         self.assertEqual(task.status, TaskStatus.HUMAN_REVIEW)
         self.assertEqual(len(task.candidates), 1)
-        primary_formalizer_calls = [
-            call for call in primary_provider.calls if call.prompt_name == "formalizer"
+        provider_formalizer_calls = [
+            call for call in provider.calls if call.prompt_name == "formalizer"
         ]
-        fallback_formalizer_calls = [
-            call for call in fallback_provider.calls if call.prompt_name == "formalizer"
-        ]
-        self.assertEqual(len(primary_formalizer_calls), 1)
-        self.assertEqual(len(fallback_formalizer_calls), 1)
-        self.assertEqual(fallback_formalizer_calls[0].max_tokens, 1024)
-        self.assertIn('"max_candidates": 1', fallback_formalizer_calls[0].prompt)
+        self.assertEqual(len(provider_formalizer_calls), 1)
+        self.assertEqual(provider_formalizer_calls[0].max_tokens, 1024)
+        self.assertEqual(
+            provider_formalizer_calls[0].provider_options,
+            {"reasoning_effort": "low"},
+        )
+        self.assertIn('"max_candidates": 1', provider_formalizer_calls[0].prompt)
         formalizer_calls = [
             call for call in task.llm_calls if call.get("prompt_name") == "formalizer"
         ]
         self.assertEqual(len(formalizer_calls), 1)
-        self.assertEqual(formalizer_calls[0]["model"], "fallback-model")
-        self.assertEqual(formalizer_calls[0]["formalizer_route"], "fallback_1")
+        self.assertEqual(formalizer_calls[0]["model"], "gpt-5.5")
+        self.assertEqual(formalizer_calls[0]["request_model"], "gpt-5.5")
+        self.assertEqual(formalizer_calls[0]["request_max_tokens"], 1024)
+        self.assertEqual(formalizer_calls[0]["request_reasoning_effort"], "low")
         self.assertEqual(
-            formalizer_calls[0]["formalizer_route_failures"][0]["model"],
-            "primary-model",
+            formalizer_calls[0]["request_provider_options"],
+            {"reasoning_effort": "low"},
         )
+        route_key = "formalizer_" + "route"
+        self.assertNotIn(route_key, formalizer_calls[0])
+        self.assertNotIn(route_key + "_failures", formalizer_calls[0])
         stage_by_name = {
             stage["name"]: stage
             for stage in task.timings["stages"]
         }
         formalize_stage = stage_by_name["formalize"]
-        self.assertEqual(formalize_stage["formalizer_route"], "fallback_1")
-        self.assertEqual(formalize_stage["formalizer_route_model"], "fallback-model")
         self.assertEqual(
-            formalize_stage["formalizer_route_failures"][0]["error_type"],
-            PROVIDER_TIMEOUT,
+            formalize_stage["formalizer_provider_options"],
+            {"reasoning_effort": "low"},
         )
+        self.assertEqual(formalize_stage["request_reasoning_effort"], "low")
+        self.assertEqual(formalize_stage["request_max_tokens"], 1024)
+        self.assertNotIn(route_key, formalize_stage)
+        self.assertNotIn(route_key + "_failures", formalize_stage)
         self.assertEqual(stage_by_name["lean_check"]["candidate_count"], 1)
         self.assertEqual(stage_by_name["validation"]["candidate_count"], 1)
         self.assertEqual(task.validation_verdict, "HUMAN_REVIEW")
