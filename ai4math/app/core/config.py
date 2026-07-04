@@ -36,6 +36,8 @@ class AppSettings:
     openai_base_url: str | None = None
     openai_org_id: str | None = None
     openai_project_id: str | None = None
+    formalizer_reasoning_effort: str | None = "low"
+    formalizer_max_tokens: int | None = None
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 60.0
     llm_bad_response_retries: int = 1
@@ -86,6 +88,32 @@ class AppSettings:
                 f"{sorted(SUPPORTED_LEAN_CHECKER_BACKENDS)}, got {normalized_backend!r}"
             )
         object.__setattr__(self, "lean_checker_backend", normalized_backend)
+        normalized_formalizer_reasoning_effort = _optional_str(
+            self.formalizer_reasoning_effort
+        )
+        if normalized_formalizer_reasoning_effort is not None:
+            normalized_formalizer_reasoning_effort = (
+                normalized_formalizer_reasoning_effort.lower()
+            )
+        if normalized_formalizer_reasoning_effort not in {
+            None,
+            "low",
+            "medium",
+            "high",
+        }:
+            raise ConfigurationError(
+                "AI4MATH_FORMALIZER_REASONING_EFFORT must be one of "
+                "'low', 'medium', 'high', or empty"
+            )
+        object.__setattr__(
+            self,
+            "formalizer_reasoning_effort",
+            normalized_formalizer_reasoning_effort,
+        )
+        if self.formalizer_max_tokens is not None and self.formalizer_max_tokens < 1:
+            raise ConfigurationError(
+                "AI4MATH_FORMALIZER_MAX_TOKENS must be at least 1"
+            )
         normalized_import_strategy = self.lean_import_strategy.strip().lower()
         if normalized_import_strategy not in SUPPORTED_LEAN_IMPORT_STRATEGIES:
             raise ConfigurationError(
@@ -230,6 +258,14 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
     openai_base_url = _optional_url(env_map.get("AI4MATH_OPENAI_BASE_URL"))
     openai_org_id = _optional_str(env_map.get("AI4MATH_OPENAI_ORG_ID"))
     openai_project_id = _optional_str(env_map.get("AI4MATH_OPENAI_PROJECT_ID"))
+    formalizer_reasoning_effort = _optional_str(
+        env_map.get("AI4MATH_FORMALIZER_REASONING_EFFORT", "low")
+    )
+    formalizer_max_tokens = _optional_int_env(
+        env_map,
+        "AI4MATH_FORMALIZER_MAX_TOKENS",
+        minimum=1,
+    )
     llm_temperature = _float_env(
         env_map,
         "AI4MATH_LLM_TEMPERATURE",
@@ -454,6 +490,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         openai_base_url=openai_base_url,
         openai_org_id=openai_org_id,
         openai_project_id=openai_project_id,
+        formalizer_reasoning_effort=formalizer_reasoning_effort,
+        formalizer_max_tokens=formalizer_max_tokens,
         llm_temperature=llm_temperature,
         llm_timeout_seconds=llm_timeout_seconds,
         llm_bad_response_retries=llm_bad_response_retries,
@@ -584,6 +622,26 @@ def _optional_float_env(
         value = float(raw_value)
     except ValueError as exc:
         raise ConfigurationError(f"{name} must be a number, got {raw_value!r}") from exc
+
+    if value < minimum:
+        raise ConfigurationError(f"{name} must be at least {minimum}, got {value}")
+    return value
+
+
+def _optional_int_env(
+    env: Mapping[str, str],
+    name: str,
+    *,
+    minimum: int,
+) -> int | None:
+    raw_value = env.get(name)
+    if raw_value is None or not raw_value.strip():
+        return None
+
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise ConfigurationError(f"{name} must be an integer, got {raw_value!r}") from exc
 
     if value < minimum:
         raise ConfigurationError(f"{name} must be at least {minimum}, got {value}")

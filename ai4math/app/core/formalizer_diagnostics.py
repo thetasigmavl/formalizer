@@ -13,7 +13,7 @@ import sys
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from app.core.config import load_settings
+from app.core.config import AppSettings, load_settings
 from app.core.formalization_context import (
     build_formalization_context,
     compact_normalized_intent_for_formalizer,
@@ -78,10 +78,17 @@ def formalizer_request_diagnostics(
     llm_client: LLMClient,
     request: FormalizerRequest,
     size_metadata: Mapping[str, Any] | None = None,
+    provider_options: Mapping[str, object] | None = None,
 ) -> JsonDict:
     """Return sanitized formalizer diagnostics without calling the provider."""
 
-    diagnostics = dict(llm_client.request_diagnostics("formalizer", request))
+    diagnostics = dict(
+        llm_client.request_diagnostics(
+            "formalizer",
+            request,
+            provider_options=provider_options,
+        )
+    )
     diagnostics.update({str(key): value for key, value in (size_metadata or {}).items()})
     diagnostics["timeout_risk_categories"] = classify_formalizer_timeout_risk(
         diagnostics
@@ -95,6 +102,7 @@ def collect_benchmark_formalizer_diagnostics(
     dataset_path: str = DEFAULT_HARD_THEOREM_DATASET,
     domains: Iterable[str] | None = None,
     limit: int | None = None,
+    provider_options: Mapping[str, object] | None = None,
 ) -> list[JsonDict]:
     """Collect dry-run formalizer diagnostics across existing benchmark rows."""
 
@@ -109,6 +117,7 @@ def collect_benchmark_formalizer_diagnostics(
             llm_client=llm_client,
             request=request,
             size_metadata=size_metadata,
+            provider_options=provider_options,
         )
         diagnostics["case_id"] = row.id
         diagnostics["domain"] = row.domain
@@ -170,6 +179,8 @@ def sanitize_formalizer_diagnostics(data: Mapping[str, Any]) -> JsonDict:
         "request_prompt_name",
         "request_prompt_version",
         "request_provider",
+        "request_provider_options",
+        "request_reasoning_effort",
         "request_rendered_prompt_chars",
         "request_response_format",
         "request_response_format_enabled",
@@ -195,6 +206,7 @@ def replay_formalizer_request(
     llm_client: LLMClient,
     request: FormalizerRequest,
     size_metadata: Mapping[str, Any] | None = None,
+    provider_options: Mapping[str, object] | None = None,
 ) -> JsonDict:
     """Run one explicit formalizer provider call and return sanitized diagnostics."""
 
@@ -202,9 +214,10 @@ def replay_formalizer_request(
         llm_client=llm_client,
         request=request,
         size_metadata=size_metadata,
+        provider_options=provider_options,
     )
     try:
-        result = llm_client.formalize(request)
+        result = llm_client.formalize(request, provider_options=provider_options)
     except (LLMProviderCallError, LLMResponseError) as exc:
         error_info = getattr(exc, "error_info", None)
         if error_info is not None:
@@ -267,11 +280,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    llm_client = (
-        create_llm_client(load_settings())
-        if args.live
-        else LLMClient(MockLLMProvider())
-    )
+    settings = load_settings()
+    llm_client = create_llm_client(settings) if args.live else LLMClient(MockLLMProvider())
+    provider_options = _formalizer_provider_options(settings) if args.live else None
     rows = load_hard_theorem_benchmark_jsonl(args.dataset)
     domain_filter = {
         str(domain).strip()
@@ -288,6 +299,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 llm_client=llm_client,
                 request=request,
                 size_metadata=size_metadata,
+                provider_options=provider_options,
             )
             if args.live
             else formalizer_request_diagnostics(
@@ -304,6 +316,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.limit is not None and emitted >= args.limit:
             break
     return 0
+
+
+def _formalizer_provider_options(settings: AppSettings) -> JsonDict:
+    if not settings.formalizer_reasoning_effort:
+        return {}
+    return {"reasoning_effort": settings.formalizer_reasoning_effort}
 
 
 def _normalized_intent_payload(row: HardTheoremBenchmarkRow) -> JsonDict:

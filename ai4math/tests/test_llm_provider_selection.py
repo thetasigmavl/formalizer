@@ -120,9 +120,36 @@ class LLMProviderSelectionTests(unittest.TestCase):
         self.assertEqual(settings.lean_worker_max_checks, 100)
         self.assertEqual(settings.llm_bad_response_retries, 1)
         self.assertFalse(settings.enable_normalizer_llm_enrichment)
+        self.assertEqual(settings.formalizer_reasoning_effort, "low")
+        self.assertIsNone(settings.formalizer_max_tokens)
         self.assertEqual(settings.retrieval_timeout_seconds, 5.0)
         self.assertEqual(settings.external_retrieval_top_k, 5)
         self.assertEqual(settings.external_retrieval_max_top_k, 20)
+
+    def test_formalizer_request_shaping_config_reads_environment(self) -> None:
+        settings = load_settings(
+            {
+                "AI4MATH_FORMALIZER_REASONING_EFFORT": "medium",
+                "AI4MATH_FORMALIZER_MAX_TOKENS": "1024",
+            }
+        )
+
+        self.assertEqual(settings.formalizer_reasoning_effort, "medium")
+        self.assertEqual(settings.formalizer_max_tokens, 1024)
+
+    def test_formalizer_max_tokens_rejects_invalid_value(self) -> None:
+        with self.assertRaisesRegex(
+            ConfigurationError,
+            "AI4MATH_FORMALIZER_MAX_TOKENS",
+        ):
+            load_settings({"AI4MATH_FORMALIZER_MAX_TOKENS": "0"})
+
+    def test_formalizer_reasoning_effort_rejects_invalid_value(self) -> None:
+        with self.assertRaisesRegex(
+            ConfigurationError,
+            "AI4MATH_FORMALIZER_REASONING_EFFORT",
+        ):
+            load_settings({"AI4MATH_FORMALIZER_REASONING_EFFORT": "fast"})
 
     def test_lean_timeout_config_reads_environment(self) -> None:
         settings = load_settings({"AI4MATH_LEAN_TIMEOUT_SECONDS": "180"})

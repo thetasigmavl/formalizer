@@ -132,6 +132,7 @@ class FormalizerRequest:
     normalized_intent: Mapping[str, Any] | NormalizerResponse
     retrieved_candidates: list[Mapping[str, Any]]
     formalization_context: Mapping[str, Any] | None = None
+    max_candidates: int = 1
 
     def to_dict(self) -> JsonDict:
         data = {
@@ -139,6 +140,7 @@ class FormalizerRequest:
             "canonical_english": self.canonical_english,
             "normalized_intent": to_jsonable(self.normalized_intent),
             "retrieved_candidates": [dict(item) for item in self.retrieved_candidates],
+            "max_candidates": self.max_candidates,
         }
         if self.formalization_context is not None:
             data["formalization_context"] = to_jsonable(self.formalization_context)

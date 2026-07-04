@@ -256,12 +256,24 @@ class LLMClientTests(unittest.TestCase):
             formalization_context={"domain_tags": ["number_theory"]},
         )
 
-        diagnostics = client.request_diagnostics("formalizer", request)
+        diagnostics = client.request_diagnostics(
+            "formalizer",
+            request,
+            provider_options={
+                "reasoning_effort": "low",
+                "api_key": "sk-test-secret",
+            },
+        )
 
         self.assertEqual(diagnostics["prompt_name"], "formalizer")
         self.assertEqual(diagnostics["request_prompt_name"], "formalizer")
         self.assertFalse(diagnostics["response_format_enabled"])
         self.assertFalse(diagnostics["request_response_format_enabled"])
+        self.assertEqual(diagnostics["request_reasoning_effort"], "low")
+        self.assertEqual(
+            diagnostics["request_provider_options"],
+            {"reasoning_effort": "low"},
+        )
         self.assertIn("prompt_hash", diagnostics)
         self.assertIn("rendered_prompt_chars", diagnostics)
         self.assertIn("input_chars", diagnostics)
@@ -284,6 +296,7 @@ class LLMClientTests(unittest.TestCase):
                 temperature: float,
                 max_tokens: int,
                 response_format: dict[str, object] | None = None,
+                provider_options: dict[str, object] | None = None,
             ) -> str:
                 self.calls += 1
                 raise TimeoutError("formalizer timed out")
@@ -304,7 +317,8 @@ class LLMClientTests(unittest.TestCase):
                     normalized_intent={"domain": "number_theory", "claim": "n = n"},
                     retrieved_candidates=[],
                     formalization_context={"domain_tags": ["number_theory"]},
-                )
+                ),
+                provider_options={"reasoning_effort": "low"},
             )
 
         info = context.exception.error_info
@@ -315,12 +329,13 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(info.details["llm_attempt_count"], 1)
         self.assertEqual(info.details["request_prompt_name"], "formalizer")
         self.assertFalse(info.details["request_response_format_enabled"])
+        self.assertEqual(info.details["request_reasoning_effort"], "low")
 
     def test_formalizer_prompt_is_compact_core_contract(self) -> None:
         prompt = load_prompt("formalizer")
         normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v13")
+        self.assertEqual(prompt.version, "v14")
         self.assertLess(len(prompt.text), 3500)
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
@@ -329,7 +344,7 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("Imports are suggestions for checking", prompt.text)
         self.assertIn("candidate_api_hints", prompt.text)
         self.assertIn(
-            "not as permission to invent field projections",
+            "not permission to invent field projections",
             normalized_text,
         )
         self.assertIn("Do not generate a proof", prompt.text)
@@ -337,6 +352,9 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("Preserve the canonical theorem statement", normalized_text)
         self.assertIn("formalization_context", prompt.text)
         self.assertIn("retrieved_candidates", prompt.text)
+        self.assertIn("max_candidates", prompt.text)
+        self.assertIn("Return at most `max_candidates`", prompt.text)
+        self.assertIn("return one best candidate", prompt.text)
         self.assertIn("The theorem body must be proof-placeholder style", prompt.text)
         self.assertIn("fresh `Is*`/`Has*` predicate parameters", prompt.text)
         self.assertIn("low-confidence", prompt.text)

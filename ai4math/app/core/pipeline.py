@@ -1043,6 +1043,7 @@ class FormalizationPipeline:
                     normalized_intent=compact_normalized_intent,
                     retrieved_candidates=compressed_retrieved_candidates,
                     formalization_context=formalization_context,
+                    max_candidates=request.max_candidates,
                 )
                 formalizer_size_metadata = formalizer_payload_size_metadata(
                     request_dict=formalizer_request.to_dict(),
@@ -1051,20 +1052,37 @@ class FormalizationPipeline:
                     formalization_context=formalization_context,
                     requested_candidate_count=request.max_candidates,
                 )
+                formalizer_max_tokens = _formalizer_max_tokens(
+                    self.settings,
+                    request.max_candidates,
+                )
+                formalizer_provider_options = _formalizer_provider_options(
+                    self.settings
+                )
                 formalizer_diagnostics = _formalizer_diagnostics_metadata(
                     self.llm_client.request_diagnostics(
                         "formalizer",
                         formalizer_request,
+                        max_tokens=formalizer_max_tokens,
+                        provider_options=formalizer_provider_options,
                     ),
                     formalizer_size_metadata,
                 )
                 current_llm_diagnostics = formalizer_diagnostics
                 stage.metadata.update(formalizer_diagnostics)
+                stage.metadata["formalizer_max_tokens"] = formalizer_max_tokens
+                stage.metadata["formalizer_provider_options"] = (
+                    formalizer_provider_options
+                )
                 try:
                     formalized, cache_hit = self._cached_llm_call(
                         run_cache,
                         "formalizer",
-                        lambda: self.llm_client.formalize(formalizer_request),
+                        lambda: self.llm_client.formalize(
+                            formalizer_request,
+                            max_tokens=formalizer_max_tokens,
+                            provider_options=formalizer_provider_options,
+                        ),
                         formalizer_request,
                     )
                 except LLMProviderCallError as exc:
@@ -1179,10 +1197,9 @@ class FormalizationPipeline:
                             "rendered_prompt_chars"
                         ]
                     formalizer_call_record = _record_to_dict(formalized.record)
-                    if current_llm_diagnostics:
-                        formalizer_call_record.update(
-                            _safe_timing_metadata(current_llm_diagnostics)
-                        )
+                    formalizer_call_record.update(
+                        _safe_timing_metadata(formalizer_size_metadata)
+                    )
                     task.llm_calls.append(formalizer_call_record)
                     formalizer_provenance = _candidate_provenance(formalized.record)
                     task.candidates = [
@@ -2543,6 +2560,25 @@ def _formalizer_diagnostics_metadata(
     return metadata
 
 
+def _formalizer_max_tokens(
+    settings: AppSettings,
+    requested_candidate_count: int,
+) -> int | None:
+    if settings.formalizer_max_tokens is not None:
+        return settings.formalizer_max_tokens
+    if requested_candidate_count <= 1:
+        return 1024
+    if requested_candidate_count <= 2:
+        return 1536
+    return None
+
+
+def _formalizer_provider_options(settings: AppSettings) -> JsonDict:
+    if not settings.formalizer_reasoning_effort:
+        return {}
+    return {"reasoning_effort": settings.formalizer_reasoning_effort}
+
+
 def _llm_failure_stage(current_llm_stage: str | None) -> str:
     return current_llm_stage or "llm"
 
@@ -2600,6 +2636,8 @@ def _safe_retry_event(event: Mapping[str, Any]) -> JsonDict:
         "request_rendered_prompt_chars",
         "request_response_format_enabled",
         "request_response_format",
+        "request_provider_options",
+        "request_reasoning_effort",
     ):
         if key in event:
             safe[key] = event[key]
@@ -2626,6 +2664,8 @@ def _safe_llm_response_metadata(metadata: Mapping[str, Any] | None) -> JsonDict:
         "request_rendered_prompt_chars",
         "request_response_format_enabled",
         "request_response_format",
+        "request_provider_options",
+        "request_reasoning_effort",
         "parse_mode",
     ):
         if key in metadata and metadata[key] is not None:

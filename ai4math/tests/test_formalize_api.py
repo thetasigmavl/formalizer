@@ -160,6 +160,43 @@ def nonzero_lean_checker(lean_code: str) -> LeanCheckResult:
     )
 
 
+class RouteAwareProvider:
+    provider_name = "openai"
+
+    def __init__(self, *, model_name: str = "gpt-5.5") -> None:
+        self.model_name = model_name
+        self.calls: list[MockLLMProviderCall] = []
+
+    def complete(
+        self,
+        *,
+        prompt_name: str,
+        prompt: str,
+        temperature: float,
+        max_tokens: int,
+        response_format=None,
+        provider_options=None,
+    ) -> str:
+        self.calls.append(
+            MockLLMProviderCall(
+                prompt_name=prompt_name,
+                prompt=prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format=response_format,
+                provider_options=provider_options,
+            )
+        )
+        return MockLLMProvider().complete(
+            prompt_name=prompt_name,
+            prompt=prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=response_format,
+            provider_options=provider_options,
+        )
+
+
 def lean_result_dict(
     *,
     passed: bool,
@@ -1682,6 +1719,74 @@ class FormalizeApiTests(unittest.TestCase):
             "formalizer",
             [call["prompt_name"] for call in task.llm_calls],
         )
+
+    def test_formalizer_uses_gpt55_request_shaping_without_model_route(self) -> None:
+        settings = AppSettings(
+            llm_provider="openai",
+            openai_api_key="unit-test-token",
+            openai_model="gpt-5.5",
+            formalizer_reasoning_effort="low",
+            formalizer_max_tokens=1024,
+        )
+        provider = RouteAwareProvider(model_name="gpt-5.5")
+        pipeline = FormalizationPipeline(
+            store=InMemoryTaskStore(),
+            llm_client=LLMClient(provider, retry_backoff_seconds=0.0),
+            lean_checker=passing_lean_checker,
+            settings=settings,
+        )
+
+        task = pipeline.run(
+            FormalizationInput(
+                problem="The sum of the first n odd numbers is n squared.",
+                domain_hint="number_theory",
+                max_candidates=1,
+            )
+        )
+
+        self.assertEqual(task.status, TaskStatus.HUMAN_REVIEW)
+        self.assertEqual(len(task.candidates), 1)
+        provider_formalizer_calls = [
+            call for call in provider.calls if call.prompt_name == "formalizer"
+        ]
+        self.assertEqual(len(provider_formalizer_calls), 1)
+        self.assertEqual(provider_formalizer_calls[0].max_tokens, 1024)
+        self.assertEqual(
+            provider_formalizer_calls[0].provider_options,
+            {"reasoning_effort": "low"},
+        )
+        self.assertIn('"max_candidates": 1', provider_formalizer_calls[0].prompt)
+        formalizer_calls = [
+            call for call in task.llm_calls if call.get("prompt_name") == "formalizer"
+        ]
+        self.assertEqual(len(formalizer_calls), 1)
+        self.assertEqual(formalizer_calls[0]["model"], "gpt-5.5")
+        self.assertEqual(formalizer_calls[0]["request_model"], "gpt-5.5")
+        self.assertEqual(formalizer_calls[0]["request_max_tokens"], 1024)
+        self.assertEqual(formalizer_calls[0]["request_reasoning_effort"], "low")
+        self.assertEqual(
+            formalizer_calls[0]["request_provider_options"],
+            {"reasoning_effort": "low"},
+        )
+        route_key = "formalizer_" + "route"
+        self.assertNotIn(route_key, formalizer_calls[0])
+        self.assertNotIn(route_key + "_failures", formalizer_calls[0])
+        stage_by_name = {
+            stage["name"]: stage
+            for stage in task.timings["stages"]
+        }
+        formalize_stage = stage_by_name["formalize"]
+        self.assertEqual(
+            formalize_stage["formalizer_provider_options"],
+            {"reasoning_effort": "low"},
+        )
+        self.assertEqual(formalize_stage["request_reasoning_effort"], "low")
+        self.assertEqual(formalize_stage["request_max_tokens"], 1024)
+        self.assertNotIn(route_key, formalize_stage)
+        self.assertNotIn(route_key + "_failures", formalize_stage)
+        self.assertEqual(stage_by_name["lean_check"]["candidate_count"], 1)
+        self.assertEqual(stage_by_name["validation"]["candidate_count"], 1)
+        self.assertEqual(task.validation_verdict, "HUMAN_REVIEW")
 
     def test_task_llm_and_timing_metadata_are_compact_and_sanitized(self) -> None:
         asyncio.run(self._test_task_llm_and_timing_metadata_are_compact_and_sanitized())
