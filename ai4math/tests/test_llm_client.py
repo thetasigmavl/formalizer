@@ -335,7 +335,7 @@ class LLMClientTests(unittest.TestCase):
         prompt = load_prompt("formalizer")
         normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v14")
+        self.assertEqual(prompt.version, "v15")
         self.assertLess(len(prompt.text), 3500)
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
@@ -343,6 +343,9 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("Unicode alias `ℕ`", prompt.text)
         self.assertIn("Imports are suggestions for checking", prompt.text)
         self.assertIn("candidate_api_hints", prompt.text)
+        self.assertIn("validation_friendly_shapes", prompt.text)
+        self.assertIn("preferred_statement_shapes", prompt.text)
+        self.assertIn("validation risk", prompt.text)
         self.assertIn(
             "not permission to invent field projections",
             normalized_text,
@@ -431,6 +434,18 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("SimpleGraph.IsClique", context["candidate_api_hints"])
         self.assertNotIn("SimpleGraph", context.get("verified_api_hints", []))
         self.assertNotIn("SimpleGraph.IsClique", context.get("verified_api_hints", []))
+        self.assertTrue(
+            any(
+                "G.Walk v v" in item and "p.IsCycle" in item
+                for item in context.get("validation_friendly_shapes", [])
+            )
+        )
+        self.assertTrue(
+            any(
+                "SimpleGraph walk/cycle" in item
+                for item in context.get("preferred_statement_shapes", [])
+            )
+        )
 
     def test_semantic_prompts_do_not_require_exact_import_mathlib(self) -> None:
         critic_prompt = load_prompt("critic")

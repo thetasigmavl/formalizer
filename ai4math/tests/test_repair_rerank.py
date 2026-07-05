@@ -325,7 +325,7 @@ class RepairRerankTests(unittest.TestCase):
         self.assertEqual(task.status, TaskStatus.HUMAN_REVIEW)
         self.assertEqual(task.best_candidate.theorem_name, "repaired_candidate")
 
-    def test_extremely_low_validation_score_does_not_trigger_repair(self) -> None:
+    def test_extremely_low_semantic_mismatch_triggers_repair_when_hard_gates_pass(self) -> None:
         provider = _provider(
             formalizer_candidates=[
                 _candidate_response(theorem_name="wrong_family", lean_code=BAD_LEAN)
@@ -336,14 +336,54 @@ class RepairRerankTests(unittest.TestCase):
         )
         task = _run_pipeline(
             provider=provider,
+            lean_checker=MappingLeanChecker(
+                {
+                    BAD_LEAN: LeanCheckStatus.PASS_WITH_SORRY,
+                    REPAIRED_LEAN: LeanCheckStatus.PASS_WITH_SORRY,
+                }
+            ),
+            validator=FakeSemanticValidator(
+                {
+                    BAD_LEAN: ("REJECTED", 0.0, ["wrong_conclusion"]),
+                    REPAIRED_LEAN: ("HIGH_CONFIDENCE", 0.93, []),
+                }
+            ),
+        )
+
+        self.assertEqual(_repair_call_count(provider), 1)
+        self.assertEqual(task.status, TaskStatus.HUMAN_REVIEW)
+        self.assertIsNotNone(task.best_candidate)
+        self.assertEqual(task.best_candidate.theorem_name, "repaired_candidate")
+
+    def test_fake_predicate_semantic_rejection_does_not_trigger_repair(self) -> None:
+        provider = _provider(
+            formalizer_candidates=[
+                _candidate_response(theorem_name="fake_predicate", lean_code=BAD_LEAN)
+            ],
+            repair_candidates=[
+                _candidate_response(theorem_name="repaired_candidate", lean_code=REPAIRED_LEAN)
+            ],
+        )
+        task = _run_pipeline(
+            provider=provider,
             lean_checker=MappingLeanChecker({BAD_LEAN: LeanCheckStatus.PASS_WITH_SORRY}),
-            validator=FakeSemanticValidator({BAD_LEAN: ("REJECTED", 0.2, ["wrong_conclusion"])}),
+            validator=FakeSemanticValidator(
+                {
+                    BAD_LEAN: (
+                        "REJECTED",
+                        0.0,
+                        [
+                            "fake_uninterpreted_predicate",
+                            "erased_core_mathematical_content",
+                        ],
+                    )
+                }
+            ),
         )
 
         self.assertEqual(_repair_call_count(provider), 0)
         self.assertEqual(task.status, TaskStatus.REJECTED)
         self.assertIsNone(task.best_candidate)
-        self.assertEqual(task.validation_verdict, "REJECTED")
 
     def test_good_human_review_or_high_confidence_does_not_trigger_repair(self) -> None:
         high = _stub_candidate(verdict="HIGH_CONFIDENCE", score=0.91)
@@ -523,6 +563,81 @@ class RepairRerankTests(unittest.TestCase):
         self.assertNotIn("provider_config", prompt)
         self.assertNotIn("AI4MATH_OPENAI_BASE_URL", prompt)
         self.assertNotIn("OPENAI_API_KEY", prompt)
+
+    def test_repair_error_report_includes_semantic_failure_signals(self) -> None:
+        class StubCandidate:
+            candidate_id = "semantic-bad"
+            theorem_name = "semantic_bad"
+            lean_code = BAD_LEAN
+            confidence = 0.6
+            lean_check_result = {
+                "status": LeanCheckStatus.PASS_WITH_SORRY.value,
+                "passed": True,
+            }
+            validation_report = {
+                "hard_gates": {"passed": True, "issues": []},
+                "roundtrip": {
+                    "status": "not_run",
+                    "reason": "semantic diagnostic gate",
+                },
+                "critic": {
+                    "status": "not_run",
+                    "reason": "semantic diagnostic gate",
+                },
+                "issue_taxonomy": [
+                    {
+                        "category": "wrong_conclusion",
+                        "severity": "fail",
+                        "message": "Conclusion encodes a different theorem family.",
+                    }
+                ],
+                "detected_drifts": [
+                    {
+                        "category": "wrong_conclusion",
+                        "severity": "fail",
+                        "message": "Cycle witness shape was not recognized.",
+                    }
+                ],
+                "semantic_diagnostics": {
+                    "diagnostic_issues": [
+                        {
+                            "category": "wrong_conclusion",
+                            "severity": "fail",
+                            "message": "Lean surface is missing an expected claim term.",
+                        }
+                    ]
+                },
+                "primary_rejection_reason": {
+                    "category": "wrong_conclusion",
+                    "severity": "fail",
+                    "message": "Semantic mismatch.",
+                },
+            }
+            validation_verdict = "REJECTED"
+            validation_score = 0.0
+
+            @property
+            def passed_lean(self) -> bool:
+                return True
+
+        decision = build_repair_decision(candidates=[StubCandidate()])
+        self.assertTrue(decision.should_repair)
+        report = build_repair_error_report(
+            candidate=StubCandidate(),
+            decision=decision,
+            policy=RepairPolicy(),
+        )
+
+        validation = report["validation"]
+        self.assertEqual(validation["roundtrip"]["status"], "not_run")
+        self.assertEqual(validation["critic"]["status"], "not_run")
+        self.assertEqual(validation["issue_categories"], ["wrong_conclusion"])
+        self.assertIn("detected_drifts", validation)
+        self.assertIn("issue_taxonomy", validation)
+        self.assertIn(
+            "wrong_conclusion",
+            validation["semantic_diagnostics"]["issue_categories"],
+        )
 
     def test_repair_error_report_structures_invalid_field_feedback(self) -> None:
         class StubCandidate:

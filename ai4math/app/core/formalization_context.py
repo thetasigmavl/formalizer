@@ -12,6 +12,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from app.lean.imports import plan_generated_imports
 from app.retrieval.semantic_ir import DOMAIN_RETRIEVAL_HINTS
 
 
@@ -108,6 +109,18 @@ def build_formalization_context(
             "verified_import_hints": verified_import_hints,
             "verified_api_hints": verified_api_hints,
             "candidate_api_hints": candidate_api_hints,
+            "preferred_statement_shapes": _preferred_statement_shapes(
+                domain_tags,
+                canonical_english,
+                normalized,
+                semantic_ir,
+            ),
+            "validation_friendly_shapes": _validation_friendly_shapes(
+                domain_tags,
+                canonical_english,
+                normalized,
+                semantic_ir,
+            ),
             "target_shape_hints": target_shape_hints,
             "ambiguity_notes": ambiguity_notes,
             "context_warnings": context_warnings,
@@ -296,6 +309,57 @@ def _forbidden_patterns(domain_tags: list[str]) -> list[str]:
     return patterns
 
 
+def _preferred_statement_shapes(
+    domain_tags: list[str],
+    canonical_english: str,
+    normalized_intent: Mapping[str, Any],
+    semantic_ir: Mapping[str, Any],
+) -> list[str]:
+    text = _context_text(canonical_english, normalized_intent, semantic_ir)
+    shapes = [
+        "keep main conclusion visible",
+        "use direct Mathlib structures, not auxiliary predicates",
+    ]
+    if _mentions_graph_cycle(domain_tags, text):
+        shapes.append(
+            "graph cycle: prefer verified SimpleGraph walk/cycle surface"
+        )
+    if "topology" in set(domain_tags) and _contains_any(text, ("compact", "continuous", "image")):
+        shapes.append(
+            "compact image: keep Continuous/IsCompact/Set.image visible"
+        )
+    if set(domain_tags) & {"group_theory", "abstract_algebra"} and _contains_any(
+        text,
+        ("inverse", "identity", "group"),
+    ):
+        shapes.append("group: keep Group, multiplication, inverse, identity visible")
+    return _bounded_unique(shapes, limit=MAX_LIST_ITEMS)
+
+
+def _validation_friendly_shapes(
+    domain_tags: list[str],
+    canonical_english: str,
+    normalized_intent: Mapping[str, Any],
+    semantic_ir: Mapping[str, Any],
+) -> list[str]:
+    text = _context_text(canonical_english, normalized_intent, semantic_ir)
+    shapes = [
+        "prefer direct validated surface over indirect helper witnesses",
+        "indirect encoding: explain modeling and lower confidence",
+    ]
+    if _mentions_graph_cycle(domain_tags, text):
+        graph_cycle_shape = (
+            "graph cycle surface: ∃ v : V, ∃ p : G.Walk v v, p.IsCycle"
+        )
+        if _verified_by_import_catalog(graph_cycle_shape):
+            shapes.append(graph_cycle_shape)
+    if set(domain_tags) & {"probability", "random_walk"}:
+        shapes.append(
+            "preserve law, recurrence/transience, dimension, almost-sure content"
+        )
+    return _bounded_unique(shapes, limit=MAX_LIST_ITEMS)
+
+
 def _compact_variable(value: Any) -> JsonDict:
     if not isinstance(value, Mapping):
         return {"raw": _truncate(str(value), 120)}
@@ -304,6 +368,51 @@ def _compact_variable(value: Any) -> JsonDict:
         if key in value:
             result[key] = _truncate(value.get(key), 120)
     return _drop_empty(result)
+
+
+def _context_text(
+    canonical_english: str,
+    normalized_intent: Mapping[str, Any],
+    semantic_ir: Mapping[str, Any],
+) -> str:
+    parts: list[str] = [canonical_english]
+    for key in ("claim", "assumptions", "formal_choices", "ambiguities"):
+        value = normalized_intent.get(key)
+        if isinstance(value, str):
+            parts.append(value)
+        elif isinstance(value, list):
+            parts.extend(str(item) for item in value)
+    conclusion = semantic_ir.get("conclusion")
+    if isinstance(conclusion, Mapping):
+        parts.extend(str(value) for value in conclusion.values())
+    elif isinstance(conclusion, str):
+        parts.append(conclusion)
+    return " ".join(parts).lower()
+
+
+def _mentions_graph_cycle(domain_tags: list[str], text: str) -> bool:
+    return "graph_theory" in set(domain_tags) and _contains_any(
+        text,
+        ("cycle", "circuit", "walk", "环"),
+    )
+
+
+def _contains_any(text: str, needles: tuple[str, ...]) -> bool:
+    return any(needle.lower() in text for needle in needles)
+
+
+def _verified_by_import_catalog(lean_surface: str) -> bool:
+    probe = (
+        "set_option autoImplicit false\n\n"
+        "theorem formalizer_context_import_probe "
+        "{V : Type*} (G : SimpleGraph V) : "
+        f"{lean_surface} := by\n  sorry"
+    )
+    result = plan_generated_imports(probe)
+    return (
+        "Mathlib.Combinatorics.SimpleGraph.Walks.Basic" in result.modules
+        and "Mathlib.Combinatorics.SimpleGraph.Paths" in result.modules
+    )
 
 
 def _compact_semantic_value(key: str, value: Any) -> Any:

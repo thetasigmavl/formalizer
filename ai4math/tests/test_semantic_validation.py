@@ -1073,6 +1073,8 @@ theorem odd_sum_with_extra_h (n : Nat) (h : 0 < n) :
             "extra_assumption",
         )
         self.assertEqual(result.report["roundtrip"]["status"], "not_run")
+        self.assertEqual(result.report["roundtrip"]["reason"], "hidden_assumption_failed")
+        self.assertEqual(result.report["critic"]["reason"], "hidden_assumption_failed")
 
     def test_stronger_typeclass_report_classifies_stronger_statement(self) -> None:
         lean_code = """\

@@ -475,6 +475,19 @@ class FormalizeApiTests(unittest.TestCase):
                 self.assertTrue(set(tags) & set(context["domain_tags"]))
                 self.assertIn(expected_hint, str(context))
                 self.assertIn("no True/False/vacuous conclusion", context["forbidden_patterns"])
+                self.assertIn("preferred_statement_shapes", context)
+                self.assertIn("validation_friendly_shapes", context)
+                self.assertTrue(
+                    any(
+                        "canonical conclusion" in item
+                        or "direct" in item
+                        or "indirect encoding" in item
+                        for item in (
+                            context["preferred_statement_shapes"]
+                            + context["validation_friendly_shapes"]
+                        )
+                    )
+                )
                 if "mathlib_hints" not in semantic_ir:
                     self.assertIn(expected_hint, context.get("candidate_api_hints", []))
                     self.assertNotIn(expected_hint, context.get("verified_api_hints", []))

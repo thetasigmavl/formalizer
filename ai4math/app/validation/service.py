@@ -289,10 +289,14 @@ def _build_report(
     detected_drifts = [drift.to_dict() for drift in assumption_check.detected_drifts]
     if critic is not None:
         detected_drifts.extend(critic.detected_drifts)
+    soft_validation_not_run_reason = _soft_validation_not_run_reason(
+        hard_gates=hard_gates,
+        assumption_check=assumption_check,
+    )
     critic_report = _critic_report_with_calibration(
         critic,
         critic_calibration,
-        not_run_reason="hard_gates_or_assumptions_failed",
+        not_run_reason=soft_validation_not_run_reason,
     )
     issue_taxonomy = _base_issue_taxonomy(
         hard_gates=hard_gates,
@@ -320,7 +324,7 @@ def _build_report(
     return {
         "hard_gates": hard_gates.to_dict(),
         "hidden_assumption_check": assumption_check.to_dict(),
-        "roundtrip": roundtrip.to_dict() if roundtrip else _not_run("hard_gates_or_assumptions_failed"),
+        "roundtrip": roundtrip.to_dict() if roundtrip else _not_run(soft_validation_not_run_reason),
         "critic": critic_report,
         "retrieval_consistency": _not_run("not_implemented_phase_5"),
         "small_instance_tests": _not_run("not_implemented_phase_5"),
@@ -352,6 +356,18 @@ def _not_run(reason: str) -> JsonDict:
         "status": "not_run",
         "reason": reason,
     }
+
+
+def _soft_validation_not_run_reason(
+    *,
+    hard_gates: HardGateResult,
+    assumption_check: AssumptionCheckResult,
+) -> str:
+    if not hard_gates.passed:
+        return "hard_gates_failed"
+    if not assumption_check.passed:
+        return "hidden_assumption_failed"
+    return "soft_validation_not_run"
 
 
 def _conservative_review_required(

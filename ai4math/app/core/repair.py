@@ -36,6 +36,19 @@ REPAIRABLE_VALIDATION_CATEGORIES = frozenset(
         "lean_typecheck",
     }
 )
+NON_REPAIRABLE_VALIDATION_CATEGORIES = frozenset(
+    {
+        "auto_implicit",
+        "erased_core_mathematical_content",
+        "fake_uninterpreted_predicate",
+        "hard_gate_failure",
+        "malformed_theorem_statement",
+        "proof_placeholder",
+        "provider_validation_error",
+        "schematic_hard_domain_formalization",
+        "statement_shape",
+    }
+)
 NON_REPAIRABLE_ERROR_TYPES = frozenset(
     {
         "provider_quota_exceeded",
@@ -232,14 +245,20 @@ def _validation_repairable(candidate: Any, policy: RepairPolicy) -> bool:
         score is None or score >= policy.low_confidence_threshold
     ):
         return False
-    if score is not None and score < policy.min_score_for_repair:
-        return False
-    if verdict == "NEEDS_REPAIR":
-        return True
     report = _validation_report(candidate)
     categories = set(_issue_categories(report))
-    if verdict == "REJECTED" and categories & REPAIRABLE_VALIDATION_CATEGORIES:
-        return score is not None and score >= policy.min_score_for_repair
+    if _has_non_repairable_validation_failure(report, categories):
+        return False
+    if not _semantic_validation_gates_passed(candidate, report):
+        return False
+    if categories & REPAIRABLE_VALIDATION_CATEGORIES and verdict in {
+        "REJECTED",
+        "NEEDS_REPAIR",
+        "HUMAN_REVIEW",
+    }:
+        return True
+    if verdict == "NEEDS_REPAIR":
+        return True
     if verdict == "HUMAN_REVIEW" and score is not None and score < policy.low_confidence_threshold:
         return bool(categories & REPAIRABLE_VALIDATION_CATEGORIES)
     return False
@@ -341,11 +360,42 @@ def _compact_validation_report(report: Mapping[str, Any], candidate: Any) -> Jso
     return {
         "verdict": _validation_verdict(candidate),
         "score": _validation_score(candidate),
+        "hard_gates": _compact_gate_report(report.get("hard_gates")),
+        "hidden_assumption_check": _compact_gate_report(report.get("hidden_assumption_check")),
+        "roundtrip": _compact_semantic_stage(report.get("roundtrip")),
+        "critic": _compact_semantic_stage(report.get("critic")),
         "issue_categories": categories[:20],
         "primary_rejection_reason": _compact_issue(report.get("primary_rejection_reason")),
+        "detected_drifts": _compact_issues(report.get("detected_drifts")),
+        "issue_taxonomy": _compact_issues(report.get("issue_taxonomy")),
         "review_summary": _safe_text(report.get("review_summary"), max_length=500),
         "semantic_diagnostics": _compact_diagnostic_summary(semantic_diagnostics),
         "concept_diagnostics": _compact_diagnostic_summary(concept_diagnostics),
+    }
+
+
+def _compact_gate_report(value: Any) -> JsonDict:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        "passed": value.get("passed"),
+        "issues": _compact_issues(value.get("issues")),
+        "detected_drifts": _compact_issues(value.get("detected_drifts")),
+    }
+
+
+def _compact_semantic_stage(value: Any) -> JsonDict:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        "verdict": _safe_text(value.get("verdict")),
+        "label": _safe_text(value.get("label")),
+        "score": value.get("score"),
+        "passed": value.get("passed"),
+        "status": _safe_text(value.get("status")),
+        "reason": _safe_text(value.get("reason") or value.get("reasoning"), max_length=500),
+        "claim": _safe_text(value.get("claim"), max_length=500),
+        "issues": _compact_issues(value.get("issues")),
     }
 
 
@@ -357,6 +407,13 @@ def _compact_issue(value: Any) -> JsonDict | None:
         "severity": _safe_text(value.get("severity")),
         "message": _safe_text(value.get("message"), max_length=400),
     }
+
+
+def _compact_issues(value: Any, *, limit: int = 8) -> list[JsonDict]:
+    if not isinstance(value, list):
+        return []
+    issues = [_compact_issue(item) for item in value[:limit]]
+    return [item for item in issues if item]
 
 
 def _compact_diagnostic_summary(value: Any) -> JsonDict:
@@ -399,6 +456,29 @@ def _issue_categories(report: Mapping[str, Any]) -> list[str]:
                 if isinstance(issue, Mapping) and issue.get("category"):
                     categories.append(str(issue["category"]))
     return _unique(categories)
+
+
+def _has_non_repairable_validation_failure(
+    report: Mapping[str, Any],
+    categories: set[str],
+) -> bool:
+    if categories & NON_REPAIRABLE_VALIDATION_CATEGORIES:
+        return True
+    hard_gates = report.get("hard_gates")
+    if isinstance(hard_gates, Mapping) and hard_gates.get("passed") is False:
+        return True
+    return False
+
+
+def _semantic_validation_gates_passed(candidate: Any, report: Mapping[str, Any]) -> bool:
+    if not _passed_lean(candidate):
+        return False
+    hard_gates = report.get("hard_gates")
+    if isinstance(hard_gates, Mapping) and hard_gates.get("passed") is False:
+        return False
+    if getattr(candidate, "validation_report", None) is None:
+        return False
+    return True
 
 
 def _has_non_repairable_task_error(task_errors: Sequence[Mapping[str, Any]]) -> bool:
