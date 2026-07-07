@@ -1,4 +1,4 @@
-Prompt-Version: v3
+Prompt-Version: v4
 
 # Repair
 
@@ -36,9 +36,19 @@ The `error_report` includes:
 - hard gate result
 - validation verdict and score
 - blocking rejection reasons
+- compact semantic rejection diagnostics: issue taxonomy, primary rejection
+  reason, deterministic semantic diagnostics, round-trip/backtranslation when
+  available, critic drift when available
 - repair trigger
 - candidate fingerprint / source normalization info
 - previous imports and change summary
+
+If `error_report.repair_focus.kind` is `semantic_validation_rewrite`, repair the
+statement semantics or validation-readable statement shape. Do not merely rename
+the theorem, change imports, reformat, or return an equivalent source
+fingerprint. Keep the canonical conclusion visible and address the listed
+repairable categories such as wrong conclusion, wrong object model, wrong
+quantifier, extra/missing assumptions, or domain drift.
 
 The `trusted_capabilities` input includes verified symbols, imports, namespaces,
 type signatures, required instances, and semantic tags. Treat unverified API

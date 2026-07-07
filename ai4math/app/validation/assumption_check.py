@@ -1,4 +1,4 @@
-"""MVP hidden-assumption checks over Lean theorem binders."""
+"""Hidden-assumption checks over Lean theorem binders."""
 
 from __future__ import annotations
 
@@ -346,6 +346,13 @@ def _is_allowed_explicit_assumption(
             assumption_tokens=assumption_tokens,
         ):
             return True
+        if _equivalent_assumption_matches(
+            binder.type_expr,
+            assumption_text,
+            binder_tokens=binder_tokens,
+            assumption_tokens=assumption_tokens,
+        ):
+            return True
         shared = binder_tokens & assumption_tokens
         required_overlap = 2 if len(assumption_tokens) <= 5 else 3
         if len(shared) >= required_overlap:
@@ -439,6 +446,52 @@ def _numeric_bound_assumption_matches(
     if not (binder_tokens & bound_markers) or not (assumption_tokens & bound_markers):
         return False
     return bool(binder_tokens & assumption_tokens)
+
+
+def _equivalent_assumption_matches(
+    binder_expr: str,
+    assumption_text: str,
+    *,
+    binder_tokens: set[str],
+    assumption_tokens: set[str],
+) -> bool:
+    return _graph_degree_two_neighbor_equivalence(
+        binder_expr,
+        assumption_text,
+        binder_tokens=binder_tokens,
+        assumption_tokens=assumption_tokens,
+    )
+
+
+def _graph_degree_two_neighbor_equivalence(
+    binder_expr: str,
+    assumption_text: str,
+    *,
+    binder_tokens: set[str],
+    assumption_tokens: set[str],
+) -> bool:
+    """Recognize an explicit degree>=2 graph hypothesis in adjacency form."""
+
+    text = assumption_text.casefold()
+    if "degree" not in assumption_tokens or "vertex" not in assumption_tokens:
+        return False
+    if not (
+        re.search(r"\bat\s+least\s+2\b", text)
+        or re.search(r"\b2\s*(?:≤|<=|le)\b", text)
+        or "2" in assumption_tokens
+    ):
+        return False
+    if not ({"graph", "vertex"} & assumption_tokens):
+        return False
+    expr = binder_expr.casefold()
+    if not ("adj" in binder_tokens and "ne" in binder_tokens):
+        return False
+    if "exists" not in binder_tokens and "∃" not in binder_expr:
+        return False
+    return bool(
+        re.search(r"\bAdj\b", binder_expr)
+        and ("≠" in binder_expr or "!=" in binder_expr or r"\ne" in expr)
+    )
 
 
 def _expected_typeclasses(normalized_intent: Mapping[str, Any]) -> set[str]:

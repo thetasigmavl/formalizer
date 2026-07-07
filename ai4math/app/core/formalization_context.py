@@ -281,6 +281,8 @@ def _context_warnings(domain_tags: list[str], semantic_ir: Mapping[str, Any]) ->
     if isinstance(validation, Mapping):
         if validation.get("requires_human_ambiguity_resolution") is True:
             warnings.append("Human ambiguity resolution is required before trust.")
+    warnings.append("Candidate API hints are not verified APIs.")
+    warnings.append("Avoid APIs needing source-absent typeclass/instance assumptions.")
     return _bounded_unique(warnings, limit=MAX_LIST_ITEMS)
 
 
@@ -324,6 +326,9 @@ def _preferred_statement_shapes(
         shapes.append(
             "graph cycle: prefer verified SimpleGraph walk/cycle surface"
         )
+        shapes.append(
+            "graph degree: avoid source-absent finite/decidable instances"
+        )
     if "topology" in set(domain_tags) and _contains_any(text, ("compact", "continuous", "image")):
         shapes.append(
             "compact image: keep Continuous/IsCompact/Set.image visible"
@@ -353,6 +358,9 @@ def _validation_friendly_shapes(
         )
         if _verified_by_import_catalog(graph_cycle_shape):
             shapes.append(graph_cycle_shape)
+        shapes.append(
+            "degree>=2 may use two distinct adjacent neighbors to avoid extra instances"
+        )
     if set(domain_tags) & {"probability", "random_walk"}:
         shapes.append(
             "preserve law, recurrence/transience, dimension, almost-sure content"
@@ -393,7 +401,7 @@ def _context_text(
 def _mentions_graph_cycle(domain_tags: list[str], text: str) -> bool:
     return "graph_theory" in set(domain_tags) and _contains_any(
         text,
-        ("cycle", "circuit", "walk", "环"),
+        ("cycle", "circuit", "walk"),
     )
 
 

@@ -335,7 +335,7 @@ class LLMClientTests(unittest.TestCase):
         prompt = load_prompt("formalizer")
         normalized_text = " ".join(prompt.text.split())
 
-        self.assertEqual(prompt.version, "v15")
+        self.assertEqual(prompt.version, "v16")
         self.assertLess(len(prompt.text), 3500)
         self.assertIn("(Finset.range n).sum (fun k => ...)", prompt.text)
         self.assertIn("Avoid `∑ k in Finset.range n, ...`", prompt.text)
@@ -346,6 +346,7 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("validation_friendly_shapes", prompt.text)
         self.assertIn("preferred_statement_shapes", prompt.text)
         self.assertIn("validation risk", prompt.text)
+        self.assertIn("existential witness", prompt.text)
         self.assertIn(
             "not permission to invent field projections",
             normalized_text,
@@ -442,9 +443,21 @@ class LLMClientTests(unittest.TestCase):
         )
         self.assertTrue(
             any(
+                "two distinct adjacent neighbors" in item
+                for item in context.get("validation_friendly_shapes", [])
+            )
+        )
+        self.assertTrue(
+            any(
                 "SimpleGraph walk/cycle" in item
                 for item in context.get("preferred_statement_shapes", [])
             )
+        )
+        self.assertTrue(
+            any("Candidate API hints are not verified" in item for item in context["context_warnings"])
+        )
+        self.assertTrue(
+            any("source-absent typeclass" in item for item in context["context_warnings"])
         )
 
     def test_semantic_prompts_do_not_require_exact_import_mathlib(self) -> None:
@@ -473,7 +486,7 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(canonicalizer.version, "v3")
         self.assertEqual(normalizer.version, "v7")
         self.assertEqual(probability_normalizer.version, "v1")
-        self.assertEqual(repair.version, "v3")
+        self.assertEqual(repair.version, "v4")
         for prompt in (canonicalizer, normalizer):
             self.assertIn("Return JSON only", prompt.text)
             self.assertIn('"confidence"', prompt.text)
@@ -493,6 +506,7 @@ class LLMClientTests(unittest.TestCase):
         self.assertIn("normalizer_probability", probability_normalizer.path.name)
         self.assertIn("The theorem body must be by sorry", repair.text)
         self.assertIn("Do not add assumptions", repair.text)
+        self.assertIn("semantic_validation_rewrite", repair.text)
         self.assertIn('"candidates"', repair.text)
 
     def test_formalizer_candidate_imports_are_backward_compatible(self) -> None:

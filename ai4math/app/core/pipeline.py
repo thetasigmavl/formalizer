@@ -2799,11 +2799,31 @@ def _repair_timing_metadata(metadata: Mapping[str, Any]) -> JsonDict:
     if isinstance(decision, Mapping):
         decision_trigger = decision.get("trigger")
         decision_reason = decision.get("reason")
+    rounds = metadata.get("rounds")
+    no_op_rounds: list[Mapping[str, Any]] = []
+    if isinstance(rounds, list):
+        no_op_rounds = [
+            item
+            for item in rounds
+            if isinstance(item, Mapping) and item.get("no_op") is True
+        ]
     return {
         "repair_attempted": bool(metadata.get("attempted")),
         "repair_round_count": int(metadata.get("round_count") or 0),
         "repair_candidate_count": int(metadata.get("candidate_count") or 0),
         "repair_error": bool(metadata.get("repair_error", False)),
+        "repair_no_op_count": len(no_op_rounds),
+        "repair_ineffective_count": len(no_op_rounds),
+        **(
+            {
+                "repair_ineffective_reason": (
+                    "repair returned only candidates equivalent to an existing "
+                    "source fingerprint"
+                )
+            }
+            if no_op_rounds
+            else {}
+        ),
         **({"repair_decision_trigger": decision_trigger} if decision_trigger else {}),
         **({"repair_decision_reason": decision_reason} if decision_reason else {}),
     }

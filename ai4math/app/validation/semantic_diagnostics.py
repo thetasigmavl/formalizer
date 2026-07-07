@@ -367,7 +367,12 @@ def _quantifier_issues(features: Mapping[str, Any], lean_code: str) -> list[Sema
                 },
             )
         )
-    if expects_universal and lean_has_exists and not internal_probability_exists:
+    if (
+        expects_universal
+        and lean_has_exists
+        and not internal_probability_exists
+        and not _universal_intent_allows_existential_conclusion(features, lean_code)
+    ):
         issues.append(
             SemanticIssue(
                 category="wrong_quantifier",
@@ -378,6 +383,45 @@ def _quantifier_issues(features: Mapping[str, Any], lean_code: str) -> list[Sema
             )
         )
     return issues
+
+
+def _universal_intent_allows_existential_conclusion(
+    features: Mapping[str, Any],
+    lean_code: str,
+) -> bool:
+    """Accept forall-object theorems whose conclusion asserts a witness exists.
+
+    Many theorem statements have the form "for every object satisfying H, there
+    exists a witness/structure". The earlier surface check treated the
+    existential witness as contradicting words like "every", which made
+    semantically plausible Lean statements look like wrong-quantifier drift.
+    """
+
+    text = str(features.get("normalized_text") or "").lower()
+    if re.search(r"\bthere exists\b|\bexists\b|\bexistence\b|∃", text):
+        return True
+    if not features.get("lean_binders"):
+        return False
+    statement = _lean_statement_surface(lean_code)
+    if "∃" not in statement and not re.search(r"\bExists\b|\bexists\b", statement):
+        return False
+    existential_surface = bool(
+        re.search(
+            r"\b(?:has|have|contains?|contain|admits?|admit|possesses?|possess|"
+            r"includes?|include)\s+(?:a|an|some|at\s+least\s+one)\b",
+            text,
+        )
+        or re.search(r"\bthere\s+is\s+(?:a|an|some)\b", text)
+        or re.search(r"\bnonempty\b|\bnon-empty\b", text)
+    )
+    if not existential_surface:
+        return False
+    return bool(
+        "->" in statement
+        or "→" in statement
+        or re.search(r"∀\s+[A-Za-z_]", statement)
+        or re.search(r"\([^)]*:\s*[^)]*\)", statement)
+    )
 
 
 def _assumption_issues(

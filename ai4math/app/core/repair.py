@@ -208,9 +208,18 @@ def build_repair_error_report(
             "candidate_id": _candidate_id(candidate),
             "theorem_name": _safe_text(getattr(candidate, "theorem_name", "")),
             "confidence": _confidence(candidate),
+            "source_fingerprint": repair_source_fingerprint(
+                str(getattr(candidate, "lean_code", "") or "")
+            ),
         },
         "lean": _compact_lean_report(lean_result),
         "validation": _compact_validation_report(validation_report, candidate),
+        "repair_focus": _repair_focus(
+            lean_result=lean_result,
+            validation_report=validation_report,
+            categories=categories,
+            decision=decision,
+        ),
     }
 
 
@@ -389,12 +398,17 @@ def _compact_semantic_stage(value: Any) -> JsonDict:
         return {}
     return {
         "verdict": _safe_text(value.get("verdict")),
+        "effective_verdict": _safe_text(value.get("effective_verdict")),
         "label": _safe_text(value.get("label")),
         "score": value.get("score"),
+        "confidence": value.get("confidence"),
         "passed": value.get("passed"),
         "status": _safe_text(value.get("status")),
         "reason": _safe_text(value.get("reason") or value.get("reasoning"), max_length=500),
         "claim": _safe_text(value.get("claim"), max_length=500),
+        "backtranslation": _safe_text(value.get("backtranslation"), max_length=700),
+        "differences": _safe_text_list(value.get("differences"), limit=5, max_length=240),
+        "detected_drifts": _compact_issues(value.get("detected_drifts"), limit=5),
         "issues": _compact_issues(value.get("issues")),
     }
 
@@ -402,11 +416,15 @@ def _compact_semantic_stage(value: Any) -> JsonDict:
 def _compact_issue(value: Any) -> JsonDict | None:
     if not isinstance(value, Mapping):
         return None
-    return {
+    issue = {
         "category": _safe_text(value.get("category")),
         "severity": _safe_text(value.get("severity")),
         "message": _safe_text(value.get("message"), max_length=400),
     }
+    evidence = _compact_evidence(value.get("evidence"))
+    if evidence:
+        issue["evidence"] = evidence
+    return issue
 
 
 def _compact_issues(value: Any, *, limit: int = 8) -> list[JsonDict]:
@@ -432,6 +450,83 @@ def _compact_diagnostic_summary(value: Any) -> JsonDict:
             if issue.get("category")
         ][:10],
     }
+
+
+def _repair_focus(
+    *,
+    lean_result: Mapping[str, Any],
+    validation_report: Mapping[str, Any],
+    categories: Sequence[str],
+    decision: RepairDecision,
+) -> JsonDict:
+    unique_categories = _unique([str(category) for category in categories if category])
+    semantic_categories = [
+        category
+        for category in unique_categories
+        if category in REPAIRABLE_VALIDATION_CATEGORIES
+    ]
+    if semantic_categories:
+        primary = validation_report.get("primary_rejection_reason")
+        return {
+            "kind": "semantic_validation_rewrite",
+            "required_action": (
+                "Change the theorem statement semantics or statement shape so it "
+                "matches the canonical intent; do not only rename the theorem, "
+                "change imports, or reformat the same statement."
+            ),
+            "repairable_categories": semantic_categories[:12],
+            "primary_rejection_reason": _compact_issue(primary),
+            "source_candidate_must_change": True,
+            "same_fingerprint_is_ineffective": True,
+            "trigger": decision.trigger,
+        }
+    if lean_result:
+        return {
+            "kind": "lean_error_repair",
+            "required_action": (
+                "Fix the Lean statement using verified APIs without weakening or "
+                "strengthening the original theorem."
+            ),
+            "trigger": decision.trigger,
+        }
+    return {
+        "kind": "unknown_repair",
+        "required_action": "Preserve the canonical theorem and explain unresolved issues.",
+        "trigger": decision.trigger,
+    }
+
+
+def _compact_evidence(value: Any) -> Any:
+    if not isinstance(value, Mapping):
+        return None
+    allowed: JsonDict = {}
+    for key in (
+        "expected",
+        "actual",
+        "expected_term",
+        "actual_operator",
+        "expected_operator",
+        "lean_terms",
+        "domain_tags",
+        "missing_models",
+        "expected_markers",
+    ):
+        if key not in value:
+            continue
+        item = value.get(key)
+        if isinstance(item, str):
+            allowed[key] = _safe_text(item, max_length=220)
+        elif isinstance(item, list):
+            allowed[key] = _safe_text_list(item, limit=8, max_length=160)
+        elif item is not None:
+            allowed[key] = item
+    return allowed or None
+
+
+def _safe_text_list(value: Any, *, limit: int, max_length: int) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [_safe_text(item, max_length=max_length) for item in value[:limit]]
 
 
 def _issue_categories(report: Mapping[str, Any]) -> list[str]:

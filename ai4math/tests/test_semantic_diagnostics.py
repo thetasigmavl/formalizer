@@ -102,6 +102,16 @@ theorem odd_sum_positive_n (n : Nat) (hn : 0 < n) :
   sorry
 """
 
+UNIVERSAL_HAS_EXISTENTIAL_CONCLUSION_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem universal_has_existential_conclusion {α : Type*} (P Q : α -> Prop) :
+    (∀ x : α, P x) -> ∃ x : α, Q x := by
+  sorry
+"""
+
 
 class SemanticDiagnosticsTests(unittest.TestCase):
     def test_nat_int_mismatch_is_wrong_domain_warning(self) -> None:
@@ -328,6 +338,61 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         issue = _diagnostic_issue(result.to_dict(), "wrong_quantifier")
         self.assertEqual(issue["evidence"]["expected"], "exists")
         self.assertEqual(issue["evidence"]["actual"], "universal_binders")
+
+    def test_universal_statement_may_have_existential_conclusion(self) -> None:
+        result = run_semantic_diagnostics(
+            {
+                "domain": "unknown",
+                "variables": [],
+                "assumptions": [],
+                "claim": (
+                    "If every object satisfies P, then the structure contains "
+                    "at least one witness satisfying Q."
+                ),
+                "formal_choices": [],
+            },
+            UNIVERSAL_HAS_EXISTENTIAL_CONCLUSION_LEAN,
+        )
+
+        self.assertNotIn("wrong_quantifier", _diagnostic_categories(result.to_dict()))
+
+    def test_graph_cycle_existential_conclusion_is_not_quantifier_drift(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem graph_min_degree_contains_cycle {V : Type*} [Fintype V] [DecidableEq V]
+    (G : SimpleGraph V) :
+    (∀ v : V, 2 ≤ G.degree v) ->
+      ∃ n : Nat, 3 ≤ n ∧ ∃ c : ZMod n -> V,
+        Function.Injective c ∧ ∀ i : ZMod n, G.Adj (c i) (c (i + 1)) := by
+  sorry
+"""
+        result = run_semantic_diagnostics(
+            {
+                "domain": "graph_theory",
+                "variables": [],
+                "assumptions": [],
+                "claim": (
+                    "If every vertex in an undirected graph has degree at least "
+                    "2, then the graph must contain a cycle."
+                ),
+                "formal_choices": [],
+                "semantic_ir": {
+                    "domain_tags": ["graph_theory"],
+                    "conclusion": {
+                        "statement": (
+                            "If every vertex in an undirected graph has degree "
+                            "at least 2, then the graph must contain a cycle."
+                        )
+                    },
+                },
+            },
+            lean_code,
+        )
+
+        self.assertNotIn("wrong_quantifier", _diagnostic_categories(result.to_dict()))
 
     def test_finset_range_context_tags_ground_off_by_one_evidence(self) -> None:
         result = run_semantic_diagnostics(

@@ -74,6 +74,16 @@ theorem nat_eq_self (n : Nat) : n = n := by
   sorry
 """
 
+UNIVERSAL_EXISTENTIAL_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem universal_condition_has_witness {α : Type*} (P Q : α -> Prop) :
+    (∀ x : α, P x) -> ∃ x : α, Q x := by
+  sorry
+"""
+
 TRUE_PLACEHOLDER_LEAN = """\
 import Std
 
@@ -277,6 +287,106 @@ theorem graph_degree_condition_has_cycle
         )
 
         self.assertTrue(result.passed)
+
+    def test_graph_degree_assumption_allows_two_distinct_neighbors_shape(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem graph_degree_condition_has_cycle
+    {V : Type*} (G : SimpleGraph V)
+    (hdeg : ∀ v : V, ∃ u w : V, G.Adj v u ∧ G.Adj v w ∧ u ≠ w) :
+    ∃ v : V, ∃ p : G.Walk v v, p.IsCycle := by
+  sorry
+"""
+
+        result = check_hidden_assumptions(
+            normalized_intent={
+                "domain": "graph_theory",
+                "variables": [{"name": "G", "type": "SimpleGraph V", "role": "graph"}],
+                "assumptions": [
+                    "every vertex of an undirected graph has degree at least 2"
+                ],
+                "claim": "If every vertex has degree at least 2, then the graph contains a cycle.",
+            },
+            lean_code=lean_code,
+        )
+
+        self.assertTrue(result.passed)
+
+    def test_graph_neighbor_assumption_still_rejects_without_degree_source(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem graph_neighbor_condition_has_cycle
+    {V : Type*} (G : SimpleGraph V)
+    (hdeg : ∀ v : V, ∃ u w : V, G.Adj v u ∧ G.Adj v w ∧ u ≠ w) :
+    ∃ v : V, ∃ p : G.Walk v v, p.IsCycle := by
+  sorry
+"""
+
+        result = check_hidden_assumptions(
+            normalized_intent={
+                "domain": "graph_theory",
+                "variables": [{"name": "G", "type": "SimpleGraph V", "role": "graph"}],
+                "assumptions": ["G is an undirected graph"],
+                "claim": "The graph contains a cycle.",
+            },
+            lean_code=lean_code,
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.detected_drifts[0].category, "extra_assumption")
+
+    def test_universal_condition_with_existential_conclusion_can_reach_review(self) -> None:
+        canonical = (
+            "If every object satisfies P, then the structure contains at least "
+            "one witness satisfying Q."
+        )
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": canonical,
+                    "variables": ["α : Type*", "P Q : α -> Prop"],
+                    "assumptions": ["Every object satisfies P."],
+                    "claim": "There is a witness satisfying Q.",
+                    "ambiguities": [],
+                    "confidence": 0.88,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.9,
+                    "issues": [],
+                    "reasoning": "The universal hypothesis and existential conclusion are preserved.",
+                    "confidence": 0.9,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="universal-existential",
+                original_problem=canonical,
+                canonical_english=canonical,
+                normalized_intent={
+                    "domain": "unknown",
+                    "variables": [],
+                    "assumptions": [],
+                    "claim": canonical,
+                    "formal_choices": [],
+                    "ambiguities": [],
+                },
+                lean_code=UNIVERSAL_EXISTENTIAL_LEAN,
+                lean_check_result=passing_lean_result(UNIVERSAL_EXISTENTIAL_LEAN),
+            )
+        )
+
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertGreaterEqual(result.normalized_score, 0.75)
+        self.assertNotIn("wrong_quantifier", _issue_categories(result.report))
 
     def test_unmatched_hypothesis_still_fails_when_other_assumptions_exist(self) -> None:
         lean_code = """\

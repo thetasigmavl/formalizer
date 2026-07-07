@@ -477,6 +477,39 @@ class RepairRerankTests(unittest.TestCase):
             [BAD_LEAN.strip(), REPAIRED_LEAN.strip()],
         )
 
+    def test_no_op_semantic_repair_is_visible_in_timing_metadata(self) -> None:
+        duplicate_with_new_name = BAD_LEAN.replace("bad_initial", "renamed_duplicate")
+        provider = _provider(
+            formalizer_candidates=[
+                _candidate_response(theorem_name="bad_initial", lean_code=BAD_LEAN)
+            ],
+            repair_candidates=[
+                _candidate_response(
+                    theorem_name="renamed_duplicate",
+                    lean_code=duplicate_with_new_name,
+                )
+            ],
+        )
+        task = _run_pipeline(
+            provider=provider,
+            lean_checker=MappingLeanChecker({BAD_LEAN: LeanCheckStatus.PASS_WITH_SORRY}),
+            validator=FakeSemanticValidator(
+                {BAD_LEAN: ("REJECTED", 0.0, ["wrong_conclusion"])}
+            ),
+        )
+
+        self.assertEqual(_repair_call_count(provider), 1)
+        self.assertEqual(len(task.candidates), 1)
+        persistence_stage = next(
+            stage for stage in task.timings["stages"] if stage["name"] == "persistence"
+        )
+        self.assertTrue(persistence_stage["repair_attempted"])
+        self.assertEqual(persistence_stage["repair_candidate_count"], 0)
+        self.assertEqual(persistence_stage["repair_no_op_count"], 1)
+        self.assertEqual(persistence_stage["repair_ineffective_count"], 1)
+        self.assertIn("repair_ineffective_reason", persistence_stage)
+        self.assertEqual(task.status, TaskStatus.REJECTED)
+
     def test_original_remains_best_when_repair_is_worse(self) -> None:
         provider = _provider(
             formalizer_candidates=[
@@ -638,6 +671,9 @@ class RepairRerankTests(unittest.TestCase):
             "wrong_conclusion",
             validation["semantic_diagnostics"]["issue_categories"],
         )
+        self.assertEqual(report["repair_focus"]["kind"], "semantic_validation_rewrite")
+        self.assertTrue(report["repair_focus"]["source_candidate_must_change"])
+        self.assertIn("wrong_conclusion", report["repair_focus"]["repairable_categories"])
 
     def test_repair_error_report_structures_invalid_field_feedback(self) -> None:
         class StubCandidate:
