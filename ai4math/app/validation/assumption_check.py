@@ -86,6 +86,19 @@ def check_hidden_assumptions(
 
     expected_typeclasses = _expected_typeclasses(normalized_intent)
     for binder in binders:
+        if _is_finiteness_typeclass(binder.type_expr or ""):
+            if not _normalized_requires_finiteness(normalized_intent):
+                drifts.append(
+                    Drift(
+                        category="extra_assumption",
+                        message=(
+                            "Lean theorem adds a finiteness typeclass not found "
+                            "in normalized intent."
+                        ),
+                        evidence=binder.raw,
+                    )
+                )
+            continue
         actual_class = _typeclass_name(binder.type_expr or "")
         if actual_class is None:
             continue
@@ -516,6 +529,41 @@ def _expected_typeclasses(normalized_intent: Mapping[str, Any]) -> set[str]:
 def _typeclass_name(type_expr: str) -> str | None:
     match = re.search(r"\b(CommGroup|Group|Monoid|Semigroup)\b", type_expr)
     return match.group(1) if match else None
+
+
+def _is_finiteness_typeclass(type_expr: str) -> bool:
+    return bool(re.search(r"\b(?:Fintype|Finite)\b", type_expr))
+
+
+def _normalized_requires_finiteness(normalized_intent: Mapping[str, Any]) -> bool:
+    text_parts: list[str] = []
+    for key in ("domain", "claim"):
+        value = normalized_intent.get(key)
+        if isinstance(value, str):
+            text_parts.append(value)
+    for key in ("variables", "assumptions", "formal_choices", "ambiguities"):
+        value = normalized_intent.get(key)
+        if isinstance(value, list):
+            text_parts.extend(str(item) for item in value)
+    semantic_ir = normalized_intent.get("semantic_ir")
+    if isinstance(semantic_ir, Mapping):
+        for key in ("assumptions", "conclusion", "validation_expectations"):
+            value = semantic_ir.get(key)
+            if isinstance(value, str):
+                text_parts.append(value)
+            elif isinstance(value, list):
+                text_parts.extend(str(item) for item in value)
+            elif isinstance(value, Mapping):
+                text_parts.extend(str(item) for item in value.values())
+    text = " ".join(text_parts)
+    return _mentions_finiteness(text)
+
+
+def _mentions_finiteness(text: str) -> bool:
+    return bool(
+        re.search(r"\bfinite(?:ness)?\b", text, re.IGNORECASE)
+        or re.search(r"\bFintype\b|\bFinite\b", text)
+    )
 
 
 def _matching_expected_typeclass(actual: str, expected: set[str]) -> str | None:

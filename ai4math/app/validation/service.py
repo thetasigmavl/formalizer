@@ -198,7 +198,7 @@ class SemanticValidator:
         conservative_review_required = _conservative_review_required(
             request.normalized_intent,
             candidate_possible_issues=request.candidate_possible_issues,
-        )
+        ) or _diagnostic_conservative_review_required(diagnostics.to_dict())
         scoring = score_validation(
             hard_gates_passed=hard_gates.passed,
             hidden_assumption_passed=assumption_check.passed,
@@ -234,6 +234,9 @@ class SemanticValidator:
                 "soft_warning_review_floor": soft_warning_review_floor,
                 "blocking_semantic_drift": blocking_semantic_drift,
                 "conservative_review_required": conservative_review_required,
+                "diagnostic_conservative_review_required": (
+                    _diagnostic_conservative_review_required(diagnostics.to_dict())
+                ),
             },
             candidate_possible_issues=request.candidate_possible_issues,
         )
@@ -408,6 +411,26 @@ def _conservative_review_required(
             "trusted_retrieval_continuation_requires_human_review",
         )
     )
+
+
+def _diagnostic_conservative_review_required(diagnostics: Mapping[str, Any]) -> bool:
+    issues = diagnostics.get("diagnostic_issues")
+    if not isinstance(issues, list):
+        return False
+    for issue in issues:
+        if not isinstance(issue, Mapping):
+            continue
+        if issue.get("category") != "ambiguous_original":
+            continue
+        evidence = issue.get("evidence")
+        if isinstance(evidence, Mapping):
+            code = str(evidence.get("code") or "")
+            if code.startswith("underspecified_original_"):
+                return True
+        message = str(issue.get("message") or "").lower()
+        if "underspecified" in message or "lacks a finiteness" in message:
+            return True
+    return False
 
 
 def _issues_from_diagnostics(items: list[JsonDict]) -> list[SemanticIssue]:

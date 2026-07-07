@@ -341,6 +341,175 @@ theorem graph_neighbor_condition_has_cycle
         self.assertFalse(result.passed)
         self.assertEqual(result.detected_drifts[0].category, "extra_assumption")
 
+    def test_graph_cycle_missing_finiteness_is_review_warning(self) -> None:
+        canonical = (
+            "If every vertex in an undirected graph has degree at least 2, "
+            "then the graph must contain a cycle."
+        )
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem graph_degree_condition_has_cycle
+    {V : Type*} (G : SimpleGraph V)
+    (hdeg : ∀ v : V, ∃ u w : V, G.Adj v u ∧ G.Adj v w ∧ u ≠ w) :
+    ∃ v : V, ∃ p : G.Walk v v, p.IsCycle := by
+  sorry
+"""
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": canonical,
+                    "variables": ["V : Type*", "G : SimpleGraph V"],
+                    "assumptions": [
+                        "Every vertex in an undirected graph has degree at least 2."
+                    ],
+                    "claim": "The graph contains a cycle.",
+                    "ambiguities": [],
+                    "confidence": 0.9,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.9,
+                    "issues": [],
+                    "reasoning": "The graph degree hypothesis and cycle conclusion are preserved.",
+                    "confidence": 0.9,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="graph-cycle-underspecified",
+                original_problem=canonical,
+                canonical_english=canonical,
+                normalized_intent={
+                    "domain": "graph_theory",
+                    "variables": [{"name": "G", "type": "SimpleGraph V", "role": "graph"}],
+                    "assumptions": [
+                        "every vertex of an undirected graph has degree at least 2"
+                    ],
+                    "claim": canonical,
+                    "formal_choices": [],
+                    "ambiguities": [],
+                },
+                lean_code=lean_code,
+                lean_check_result=passing_lean_result(lean_code),
+                candidate_confidence=0.86,
+            )
+        )
+
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertTrue(result.hard_gates_passed)
+        self.assertTrue(result.hidden_assumption_passed)
+        categories = _issue_categories(result.report)
+        self.assertIn("ambiguous_original", categories)
+        evidence_text = str(result.report["semantic_diagnostics"]["diagnostic_issues"])
+        self.assertIn("underspecified_original_missing_graph_finiteness", evidence_text)
+        self.assertTrue(
+            result.report["policy_calibration"]["diagnostic_conservative_review_required"]
+        )
+
+    def test_source_absent_graph_fintype_is_extra_assumption(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem graph_degree_condition_has_cycle
+    {V : Type*} [Fintype V] (G : SimpleGraph V)
+    (hdeg : ∀ v : V, ∃ u w : V, G.Adj v u ∧ G.Adj v w ∧ u ≠ w) :
+    ∃ v : V, ∃ p : G.Walk v v, p.IsCycle := by
+  sorry
+"""
+
+        result = check_hidden_assumptions(
+            normalized_intent={
+                "domain": "graph_theory",
+                "variables": [{"name": "G", "type": "SimpleGraph V", "role": "graph"}],
+                "assumptions": [
+                    "every vertex of an undirected graph has degree at least 2"
+                ],
+                "claim": "If every vertex has degree at least 2, then the graph contains a cycle.",
+            },
+            lean_code=lean_code,
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.detected_drifts[0].category, "extra_assumption")
+        self.assertIn("finiteness typeclass", result.detected_drifts[0].message)
+
+    def test_finite_graph_cycle_fintype_is_allowed(self) -> None:
+        canonical = (
+            "If every vertex in a finite undirected graph has degree at least "
+            "2, then the graph must contain a cycle."
+        )
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem finite_graph_degree_condition_has_cycle
+    {V : Type*} [Fintype V] (G : SimpleGraph V)
+    (hdeg : ∀ v : V, ∃ u w : V, G.Adj v u ∧ G.Adj v w ∧ u ≠ w) :
+    ∃ v : V, ∃ p : G.Walk v v, p.IsCycle := by
+  sorry
+"""
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": canonical,
+                    "variables": ["V : Type*", "G : SimpleGraph V"],
+                    "assumptions": [
+                        "The graph is finite.",
+                        "Every vertex in the graph has degree at least 2.",
+                    ],
+                    "claim": "The graph contains a cycle.",
+                    "ambiguities": [],
+                    "confidence": 0.9,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.9,
+                    "issues": [],
+                    "reasoning": "The finite graph assumption, degree hypothesis, and cycle conclusion are preserved.",
+                    "confidence": 0.9,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="finite-graph-cycle",
+                original_problem=canonical,
+                canonical_english=canonical,
+                normalized_intent={
+                    "domain": "graph_theory",
+                    "variables": [{"name": "G", "type": "SimpleGraph V", "role": "graph"}],
+                    "assumptions": [
+                        "the graph is finite",
+                        "every vertex of an undirected graph has degree at least 2",
+                    ],
+                    "claim": canonical,
+                    "formal_choices": [],
+                    "ambiguities": [],
+                    "semantic_ir_warnings": [
+                        "deterministic_normalizer",
+                        "llm_normalizer_not_blocking",
+                    ],
+                },
+                lean_code=lean_code,
+                lean_check_result=passing_lean_result(lean_code),
+                candidate_confidence=0.86,
+            )
+        )
+
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertTrue(result.hard_gates_passed)
+        self.assertTrue(result.hidden_assumption_passed)
+        self.assertNotIn("ambiguous_original", _issue_categories(result.report))
+
     def test_universal_condition_with_existential_conclusion_can_reach_review(self) -> None:
         canonical = (
             "If every object satisfies P, then the structure contains at least "

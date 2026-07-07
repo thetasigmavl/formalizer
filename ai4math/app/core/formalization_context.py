@@ -9,6 +9,7 @@ formalization path for every domain.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -65,6 +66,12 @@ def build_formalization_context(
         [
             *_semantic_list(semantic_ir.get("ambiguity_notes")),
             *_string_list(normalized.get("ambiguities")),
+            *_domain_ambiguity_notes(
+                domain_tags,
+                canonical_english,
+                normalized,
+                semantic_ir,
+            ),
         ],
         limit=MAX_LIST_ITEMS,
     )
@@ -99,7 +106,12 @@ def build_formalization_context(
         ],
         limit=MAX_LIST_ITEMS,
     )
-    context_warnings = _context_warnings(domain_tags, semantic_ir)
+    context_warnings = _context_warnings(
+        domain_tags,
+        semantic_ir,
+        canonical_english=canonical_english,
+        normalized_intent=normalized,
+    )
 
     return _drop_empty(
         {
@@ -271,7 +283,13 @@ def _mathlib_hints(semantic_ir: Mapping[str, Any]) -> dict[str, list[str]]:
     return hints
 
 
-def _context_warnings(domain_tags: list[str], semantic_ir: Mapping[str, Any]) -> list[str]:
+def _context_warnings(
+    domain_tags: list[str],
+    semantic_ir: Mapping[str, Any],
+    *,
+    canonical_english: str = "",
+    normalized_intent: Mapping[str, Any] | None = None,
+) -> list[str]:
     warnings: list[str] = []
     for tag in domain_tags:
         hints = DOMAIN_RETRIEVAL_HINTS.get(tag)
@@ -281,9 +299,33 @@ def _context_warnings(domain_tags: list[str], semantic_ir: Mapping[str, Any]) ->
     if isinstance(validation, Mapping):
         if validation.get("requires_human_ambiguity_resolution") is True:
             warnings.append("Human ambiguity resolution is required before trust.")
+    if _graph_cycle_missing_finiteness_signal(
+        domain_tags,
+        _context_text(canonical_english, normalized_intent or {}, semantic_ir),
+    ):
+        warnings.append(
+            "Graph cycle/min-degree source lacks finite graph signal; do not add Fintype automatically."
+        )
     warnings.append("Candidate API hints are not verified APIs.")
     warnings.append("Avoid APIs needing source-absent typeclass/instance assumptions.")
     return _bounded_unique(warnings, limit=MAX_LIST_ITEMS)
+
+
+def _domain_ambiguity_notes(
+    domain_tags: list[str],
+    canonical_english: str,
+    normalized_intent: Mapping[str, Any],
+    semantic_ir: Mapping[str, Any],
+) -> list[str]:
+    text = _context_text(canonical_english, normalized_intent, semantic_ir)
+    if not _graph_cycle_missing_finiteness_signal(domain_tags, text):
+        return []
+    return [
+        (
+            "Original graph-cycle statement appears underspecified: finite graph "
+            "or an equivalent condition is not explicit."
+        )
+    ]
 
 
 def _forbidden_patterns(domain_tags: list[str]) -> list[str]:
@@ -402,6 +444,22 @@ def _mentions_graph_cycle(domain_tags: list[str], text: str) -> bool:
     return "graph_theory" in set(domain_tags) and _contains_any(
         text,
         ("cycle", "circuit", "walk"),
+    )
+
+
+def _graph_cycle_missing_finiteness_signal(domain_tags: list[str], text: str) -> bool:
+    if not _mentions_graph_cycle(domain_tags, text):
+        return False
+    if re.search(r"\bfinite(?:ness)?\b|\bfintype\b", text, re.IGNORECASE):
+        return False
+    return bool(
+        "degree" in text
+        and (
+            "at least 2" in text
+            or "at least two" in text
+            or "degree ≥ 2" in text
+            or "degree >= 2" in text
+        )
     )
 
 

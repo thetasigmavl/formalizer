@@ -151,6 +151,7 @@ def run_semantic_diagnostics(
     issues.extend(_fake_abstraction_issues(normalized_intent, features, lean_code))
     issues.extend(_missing_domain_object_model_issues(normalized_intent, lean_code))
     issues.extend(_ambiguity_issues(normalized_intent, grounded_context_summary, notes))
+    issues.extend(_graph_cycle_finiteness_ambiguity_issues(features, lean_code))
 
     issues = _dedupe_issues(issues)
     matched_concepts = _matched_concepts(features, lean_code)
@@ -959,6 +960,66 @@ def _ambiguity_issues(
             evidence=evidence,
         )
     ]
+
+
+def _graph_cycle_finiteness_ambiguity_issues(
+    features: Mapping[str, Any],
+    lean_code: str,
+) -> list[SemanticIssue]:
+    text = str(features.get("normalized_text") or "").lower()
+    if "graph_theory" not in text and "graph" not in text:
+        return []
+    if not _looks_like_min_degree_cycle_statement(text, lean_code):
+        return []
+    if _mentions_finite_graph_source(text):
+        return []
+    return [
+        SemanticIssue(
+            category="ambiguous_original",
+            severity="warning",
+            source="diagnostics",
+            message=(
+                "Original graph-cycle statement lacks a finiteness or equivalent "
+                "graph-domain condition; do not add finiteness automatically."
+            ),
+            evidence={
+                "code": "underspecified_original_missing_graph_finiteness",
+                "expected_source_signal": (
+                    "finite graph, Fintype, or another explicit condition making "
+                    "the minimum-degree cycle theorem valid"
+                ),
+                "lean_has_finiteness_typeclass": bool(
+                    re.search(r"\b(?:Fintype|Finite)\b", lean_code)
+                ),
+            },
+        )
+    ]
+
+
+def _looks_like_min_degree_cycle_statement(text: str, lean_code: str) -> bool:
+    statement = _lean_statement_surface(lean_code)
+    has_cycle = (
+        "cycle" in text
+        or "circuit" in text
+        or "IsCycle" in statement
+        or "Walk" in statement
+    )
+    has_min_degree = (
+        "degree" in text
+        and (
+            re.search(r"\bat\s+least\s+2\b", text)
+            or re.search(r"\bdegree[^.;,\n]{0,60}\b(?:2|two)\b", text)
+            or re.search(r"\b(?:2|two)[^.;,\n]{0,60}\bdegree\b", text)
+        )
+    )
+    return bool(has_cycle and has_min_degree)
+
+
+def _mentions_finite_graph_source(text: str) -> bool:
+    return bool(
+        re.search(r"\bfinite(?:ness)?\b", text)
+        or re.search(r"\bFintype\b|\bFinite\b", text)
+    )
 
 
 def _lean_typeclasses_from_binders(binders: Any) -> list[str]:
