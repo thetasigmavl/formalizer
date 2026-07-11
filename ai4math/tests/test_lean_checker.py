@@ -99,6 +99,8 @@ class FakeLeanRunner:
         cwd: Path,
         timeout_seconds: float,
     ) -> subprocess.CompletedProcess[str]:
+        if timeout_seconds <= 0:
+            raise AssertionError("Lean runner timeout must be positive")
         command_tuple = tuple(command)
         self.calls.append((command_tuple, cwd, timeout_seconds))
 
@@ -177,6 +179,51 @@ class FakeLeanRunner:
                 1,
                 stdout="",
                 stderr="Candidate.lean:1:0: error: unknown module prefix 'Mathlib.Data.Finset.Range'",
+            )
+
+        narrow_failure_markers = {
+            "narrow_instance_then_mathlib_pass": "failed to synthesize instance OfNat Mystery 1",
+            "narrow_type_mismatch_then_mathlib_pass": (
+                "application type mismatch: notation resolved with the incomplete import plan"
+            ),
+            "narrow_syntax_then_mathlib_pass": (
+                "syntax error: unexpected token from unresolved notation"
+            ),
+            "narrow_other_then_mathlib_pass": "unexpected checker failure under narrow imports",
+        }
+        if not candidate.startswith("import Mathlib\n"):
+            for marker, error in narrow_failure_markers.items():
+                if marker in candidate:
+                    return subprocess.CompletedProcess(
+                        list(command_tuple),
+                        1,
+                        stdout="",
+                        stderr=f"Candidate.lean:5:8: error: {error}",
+                    )
+
+        if "narrow_failure_then_mathlib_timeout" in candidate:
+            if candidate.startswith("import Mathlib\n"):
+                raise subprocess.TimeoutExpired(
+                    list(command_tuple),
+                    timeout_seconds,
+                    output=b"full stdout",
+                    stderr=b"full Mathlib timeout",
+                )
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:5:8: error: unknown identifier 'narrowOnly'",
+            )
+
+        if "narrow_failure_then_mathlib_crash" in candidate:
+            if candidate.startswith("import Mathlib\n"):
+                raise FileNotFoundError("lake")
+            return subprocess.CompletedProcess(
+                list(command_tuple),
+                1,
+                stdout="",
+                stderr="Candidate.lean:5:8: error: unknown identifier 'narrowOnly'",
             )
 
         if "mathlib_inferred_import_and_mathlib_fail" in candidate:
@@ -298,6 +345,7 @@ class LeanCheckerTests(unittest.TestCase):
         fast_path_enabled: bool | None = False,
         fast_path_fallback_enabled: bool | None = None,
         full_mathlib_fallback_timeout_seconds: float | None = None,
+        timeout_seconds: float = 30.0,
     ) -> tuple[LeanCheckResult, FakeLeanRunner]:
         runner = FakeLeanRunner()
         with tempfile.TemporaryDirectory() as project_dir:
@@ -311,6 +359,7 @@ class LeanCheckerTests(unittest.TestCase):
                 full_mathlib_fallback_timeout_seconds=(
                     full_mathlib_fallback_timeout_seconds
                 ),
+                timeout_seconds=timeout_seconds,
             ).check(lean_code)
         return result, runner
 
@@ -581,7 +630,7 @@ theorem fast_path_unknown_identifier_fallback : True := by
             ["init_fast_path", "generated"],
         )
 
-    def test_fast_path_unknown_identifier_does_not_fallback_for_explicit_init_only(self) -> None:
+    def test_fast_path_unknown_identifier_uses_authoritative_fallback_for_explicit_init(self) -> None:
         result, runner = self.check_with_fake_runner(
             """\
 import Init
@@ -594,15 +643,15 @@ theorem fast_path_unknown_identifier_fallback : True := by
             fast_path_enabled=True,
         )
 
-        self.assertFalse(result.passed)
-        self.assertEqual(result.status, LeanCheckStatus.UNKNOWN_IDENTIFIER)
-        self.assertEqual(len(runner.calls), 1)
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertEqual(len(runner.calls), 2)
         self.assertEqual(runner.calls[0][0][0], "lean")
         self.assertTrue(result.fast_path_attempted)
-        self.assertTrue(result.fast_path_used)
-        self.assertIsNone(result.fast_path_fallback_reason)
+        self.assertFalse(result.fast_path_used)
+        self.assertIn("UNKNOWN_IDENTIFIER", result.fast_path_fallback_reason or "")
 
-    def test_fast_path_timeout_syntax_nonzero_and_execution_error_remain_failed(self) -> None:
+    def test_fast_path_failures_continue_to_normal_import_strategy(self) -> None:
         cases = (
             ("fast_path_timeout_test", LeanCheckStatus.TIMEOUT, None),
             ("fast_path_syntax_error_test", LeanCheckStatus.SYNTAX_ERROR, 1),
@@ -624,15 +673,20 @@ theorem {theorem_name} : True := by
                     fast_path_enabled=True,
                 )
 
-                self.assertFalse(result.passed)
-                self.assertEqual(result.status, expected_status)
-                self.assertEqual(result.returncode, expected_returncode)
-                self.assertEqual(len(runner.calls), 1)
+                if theorem_name == "fast_path_file_not_found_test":
+                    self.assertTrue(result.passed)
+                    self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+                    self.assertEqual(len(runner.calls), 2)
+                else:
+                    self.assertFalse(result.passed)
+                    self.assertEqual(result.status, expected_status)
+                    self.assertEqual(result.returncode, expected_returncode)
+                    self.assertEqual(len(runner.calls), 3)
+                    self.assertTrue(result.full_mathlib_used)
                 self.assertEqual(runner.calls[0][0][0], "lean")
                 self.assertTrue(result.fast_path_attempted)
-                self.assertTrue(result.fast_path_used)
-                self.assertFalse(result.import_fallback_used)
-                self.assertIsNone(result.fast_path_fallback_reason)
+                self.assertFalse(result.fast_path_used)
+                self.assertIn(expected_status.value, result.fast_path_fallback_reason or "")
 
     def test_generated_import_strategy_passes_without_fallback(self) -> None:
         runner = FakeLeanRunner()
@@ -814,6 +868,49 @@ theorem simple_graph_walk_cycle_surface
         self.assertIn("Mathlib.Data.Set.Basic", result.checked_imports)
         self.assertGreaterEqual(result.elapsed_seconds, 0.0)
 
+    def test_real_lean_full_mathlib_fallback_inherits_positive_backend_timeout(self) -> None:
+        self._require_responsive_lake_project()
+        normal_timeout = 600.0
+        lean_code = """\
+import Std
+
+set_option autoImplicit false
+
+theorem complex_i_square : Complex.I * Complex.I = -1 := by
+  sorry
+"""
+
+        result = LeanChecker(
+            project_dir=PROJECT_DIR,
+            timeout_seconds=normal_timeout,
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+            full_mathlib_fallback_timeout_seconds=0.0,
+        ).check(lean_code)
+
+        self.assertTrue(result.passed, result.stderr)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertTrue(result.import_fallback_used)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertEqual(len(result.import_attempts), 2)
+        self.assertFalse(result.import_attempts[0]["passed"])
+        self.assertEqual(result.import_attempts[0]["imports"], ["Std"])
+        self.assertEqual(result.import_attempts[-1]["imports"], ["Mathlib"])
+        self.assertEqual(
+            result.import_attempts[-1]["timeout_seconds"],
+            normal_timeout,
+        )
+        self.assertEqual(
+            result.import_attempts[-1]["status"],
+            LeanCheckStatus.PASS_WITH_SORRY.value,
+        )
+        self.assertGreater(result.timeout_seconds, 0)
+        self.assertEqual(result.timeout_seconds, normal_timeout)
+        self.assertEqual(
+            result.full_mathlib_fallback_timeout_seconds,
+            normal_timeout,
+        )
+
     def test_universe_and_open_commands_do_not_block_catalog_inference(self) -> None:
         lean_code = """\
 import Mathlib
@@ -975,7 +1072,7 @@ theorem mathlib_inferred_import_fail_then_fallback (n : Nat) :
             LeanCheckStatus.PASS_WITH_SORRY.value,
         )
 
-    def test_full_mathlib_fallback_can_be_skipped_by_budget(self) -> None:
+    def test_full_mathlib_fallback_is_authoritative_even_with_zero_timeout_setting(self) -> None:
         result, runner = self.check_with_fake_runner(
             """\
 import Mathlib
@@ -989,17 +1086,47 @@ theorem mathlib_inferred_import_fail_then_fallback (n : Nat) :
             import_strategy="generated_with_mathlib_fallback",
             fast_path_enabled=False,
             full_mathlib_fallback_timeout_seconds=0.0,
+            timeout_seconds=37.0,
         )
 
-        self.assertFalse(result.passed)
-        self.assertFalse(result.import_fallback_used)
-        self.assertFalse(result.full_mathlib_used)
-        self.assertTrue(result.fallback_skipped_due_budget)
-        self.assertEqual(len(runner.calls), 1)
+        self.assertTrue(result.passed)
+        self.assertTrue(result.import_fallback_used)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertFalse(result.fallback_skipped_due_budget)
+        self.assertEqual(len(runner.calls), 2)
         self.assertFalse(runner.candidates[0].startswith("import Mathlib\n\n"))
-        self.assertEqual(result.import_attempts[-1]["status"], "SKIPPED")
-        self.assertTrue(result.import_attempts[-1]["fallback_skipped_due_budget"])
+        self.assertEqual(
+            result.import_attempts[-1]["status"],
+            LeanCheckStatus.PASS_WITH_SORRY.value,
+        )
         self.assertEqual(result.import_attempts[-1]["attempt"], "mathlib_fallback")
+        self.assertEqual(result.import_attempts[-1]["timeout_seconds"], 37.0)
+        self.assertEqual(runner.calls[-1][2], 37.0)
+        self.assertEqual(result.timeout_seconds, 37.0)
+        self.assertEqual(result.full_mathlib_fallback_timeout_seconds, 37.0)
+
+    def test_positive_full_mathlib_fallback_timeout_overrides_backend_timeout(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem mathlib_inferred_import_fail_then_fallback (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n ^ 2 := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+            full_mathlib_fallback_timeout_seconds=73.0,
+            timeout_seconds=31.0,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(runner.calls[0][2], 31.0)
+        self.assertEqual(runner.calls[-1][2], 73.0)
+        self.assertEqual(result.timeout_seconds, 73.0)
+        self.assertEqual(result.full_mathlib_fallback_timeout_seconds, 73.0)
 
     def test_mathlib_inferred_import_and_fallback_failure_remains_failed(self) -> None:
         result, runner = self.check_with_fake_runner(
@@ -1088,7 +1215,141 @@ theorem generated_import_fail_then_fallback : True := by
             LeanCheckStatus.PASS_WITH_SORRY.value,
         )
 
-    def test_generated_import_timeout_fails_closed_without_mathlib_fallback(self) -> None:
+    def test_narrow_instance_synthesis_failure_full_mathlib_passes(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Std
+
+set_option autoImplicit false
+
+theorem narrow_instance_then_mathlib_pass : True := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertTrue(result.import_fallback_used)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertEqual(
+            result.import_attempts[0]["status"],
+            LeanCheckStatus.INSTANCE_SYNTHESIS_FAILED.value,
+        )
+        self.assertEqual(result.import_attempts[-1]["imports"], ["Mathlib"])
+        self.assertTrue(runner.candidates[-1].startswith("import Mathlib\n"))
+
+    def test_narrow_type_mismatch_full_mathlib_passes(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Std
+
+set_option autoImplicit false
+
+theorem narrow_type_mismatch_then_mathlib_pass : True := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertEqual(
+            result.import_attempts[0]["status"],
+            LeanCheckStatus.TYPE_MISMATCH.value,
+        )
+        self.assertEqual(result.import_attempts[-1]["status"], "PASS_WITH_SORRY")
+        self.assertTrue(runner.candidates[-1].startswith("import Mathlib\n"))
+
+    def test_narrow_notation_syntax_failure_full_mathlib_passes(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Std
+
+set_option autoImplicit false
+
+theorem narrow_syntax_then_mathlib_pass : True := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertEqual(
+            result.import_attempts[0]["status"],
+            LeanCheckStatus.SYNTAX_ERROR.value,
+        )
+        self.assertEqual(result.import_attempts[-1]["status"], "PASS_WITH_SORRY")
+        self.assertTrue(runner.candidates[-1].startswith("import Mathlib\n"))
+
+    def test_narrow_other_error_full_mathlib_passes(self) -> None:
+        result, _runner = self.check_with_fake_runner(
+            """\
+import Std
+
+set_option autoImplicit false
+
+theorem narrow_other_then_mathlib_pass : True := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertEqual(
+            result.import_attempts[0]["status"],
+            LeanCheckStatus.OTHER_ERROR.value,
+        )
+
+    def test_full_mathlib_timeout_remains_timeout_after_narrow_failure(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Std
+
+set_option autoImplicit false
+
+theorem narrow_failure_then_mathlib_timeout : True := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.TIMEOUT)
+        self.assertTrue(result.import_fallback_used)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertTrue(result.fallback_timeout)
+        self.assertEqual(result.import_attempts[-1]["status"], "TIMEOUT")
+        self.assertTrue(runner.candidates[-1].startswith("import Mathlib\n"))
+
+    def test_full_mathlib_crash_remains_other_error_after_narrow_failure(self) -> None:
+        result, runner = self.check_with_fake_runner(
+            """\
+import Std
+
+set_option autoImplicit false
+
+theorem narrow_failure_then_mathlib_crash : True := by
+  sorry
+""",
+            import_strategy="generated_with_mathlib_fallback",
+            fast_path_enabled=False,
+        )
+
+        self.assertFalse(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.OTHER_ERROR)
+        self.assertTrue(result.import_fallback_used)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertEqual(result.import_attempts[-1]["status"], "OTHER_ERROR")
+        self.assertTrue(runner.candidates[-1].startswith("import Mathlib\n"))
+
+    def test_generated_import_timeout_continues_to_mathlib_authority(self) -> None:
         result, runner = self.check_with_fake_runner(
             """\
 import Std
@@ -1101,13 +1362,18 @@ theorem generated_timeout_then_fallback : True := by
             import_strategy="generated_with_mathlib_fallback",
         )
 
-        self.assertFalse(result.passed)
-        self.assertEqual(result.status, LeanCheckStatus.TIMEOUT)
-        self.assertFalse(result.import_fallback_used)
-        self.assertEqual(len(runner.calls), 1)
+        self.assertTrue(result.passed)
+        self.assertEqual(result.status, LeanCheckStatus.PASS_WITH_SORRY)
+        self.assertTrue(result.import_fallback_used)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertGreaterEqual(len(runner.calls), 2)
         self.assertEqual(
             result.import_attempts[0]["status"],
             LeanCheckStatus.TIMEOUT.value,
+        )
+        self.assertEqual(
+            result.import_attempts[-1]["status"],
+            LeanCheckStatus.PASS_WITH_SORRY.value,
         )
 
     def test_generated_import_strategy_returns_fallback_failure(self) -> None:
@@ -1125,8 +1391,9 @@ theorem generated_and_mathlib_fail : True := by
 
         self.assertFalse(result.passed)
         self.assertEqual(result.status, LeanCheckStatus.SYNTAX_ERROR)
-        self.assertFalse(result.import_fallback_used)
-        self.assertEqual(len(runner.calls), 1)
+        self.assertTrue(result.import_fallback_used)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertGreaterEqual(len(runner.calls), 2)
         self.assertEqual(
             result.import_attempts[-1]["status"],
             LeanCheckStatus.SYNTAX_ERROR.value,
@@ -1551,7 +1818,7 @@ theorem timeout_test : True := by
         self.assertEqual(result.stderr, "partial stderr")
         self.assertEqual(result.message, "Lean check timed out")
 
-    def test_generated_import_timeout_remains_failed_without_fallback(self) -> None:
+    def test_generated_and_full_mathlib_timeout_remains_failed(self) -> None:
         result, runner = self.check_with_fake_runner(
             """\
 import Std
@@ -1564,10 +1831,12 @@ theorem timeout_test : True := by
             import_strategy="generated_with_mathlib_fallback",
         )
 
-        self.assertEqual(len(runner.calls), 1)
+        self.assertGreaterEqual(len(runner.calls), 2)
         self.assertFalse(result.passed)
         self.assertEqual(result.status, LeanCheckStatus.TIMEOUT)
-        self.assertFalse(result.import_fallback_used)
+        self.assertTrue(result.import_fallback_used)
+        self.assertTrue(result.full_mathlib_used)
+        self.assertTrue(result.fallback_timeout)
         self.assertEqual(
             result.import_attempts[-1]["status"],
             LeanCheckStatus.TIMEOUT.value,

@@ -269,7 +269,11 @@ class BenchmarkRunnerTests(unittest.TestCase):
         )
         self.assertEqual(
             derive_actual_semantic_label(
-                {"issue_taxonomy": [{"category": "wrong_domain"}]},
+                {
+                    "issue_taxonomy": [
+                        {"category": "wrong_domain", "severity": "fail"}
+                    ]
+                },
                 validation_verdict="REJECTED",
                 lean_check_status="PASS_WITH_SORRY",
             ),
@@ -277,7 +281,11 @@ class BenchmarkRunnerTests(unittest.TestCase):
         )
         self.assertEqual(
             derive_actual_semantic_label(
-                {"issue_taxonomy": [{"category": "ambiguous_original"}]},
+                {
+                    "issue_taxonomy": [
+                        {"category": "ambiguous_original", "severity": "warning"}
+                    ]
+                },
                 validation_verdict="NEEDS_REPAIR",
                 lean_check_status="PASS_WITH_SORRY",
             ),
@@ -516,6 +524,17 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(metrics["semantic_known_mismatch_high_confidence_count"], 0)
         self.assertEqual(metrics["semantic_expected_category_match_rate"], 1.0)
         self.assertEqual(metrics["expected_validation_verdict_match_rate"], 1.0)
+        wrong_quantifier = next(
+            case
+            for case in report["per_case_results"]
+            if case["id"] == "p3d_nt_wrong_quantifier"
+        )
+        self.assertEqual(wrong_quantifier["expected_validation_verdict"], "REJECTED")
+        self.assertEqual(wrong_quantifier["validation_verdict"], "REJECTED")
+        self.assertIn(
+            "wrong_quantifier",
+            wrong_quantifier["actual_drift_categories"],
+        )
         for category, category_summary in metrics["semantic_per_category_summary"].items():
             with self.subTest(category=category):
                 self.assertEqual(category_summary["failed"], 0)

@@ -288,6 +288,69 @@ theorem graph_degree_condition_has_cycle
 
         self.assertTrue(result.passed)
 
+    def test_assumption_matching_is_stable_under_binder_order_and_surface_forms(self) -> None:
+        templates = (
+            ("0 < n", "0 < m", "(hm : 0 < m) (hn : 0 < n)"),
+            ("n > 0", "m > 0", "(hm : m > 0) (hn : n > 0)"),
+            ("n is positive", "m is positive", "(hm : 0 < m) (hn : 0 < n)"),
+        )
+        for first, second, binders in templates:
+            with self.subTest(first=first, second=second):
+                lean_code = f"""\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem reordered_assumptions (m n : Nat) {binders} :
+    n + m = n + m := by
+  sorry
+"""
+                result = check_hidden_assumptions(
+                    normalized_intent={
+                        "variables": [
+                            {"name": "n", "type": "Nat"},
+                            {"name": "m", "type": "Nat"},
+                        ],
+                        "assumptions": [first, second],
+                    },
+                    lean_code=lean_code,
+                )
+
+                self.assertTrue(result.passed)
+                self.assertEqual(result.detected_drifts, [])
+
+    def test_unproven_equivalent_assumption_is_warning_not_failure(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem membership_property
+    {α : Type*} (S : Set α) (P : α -> Prop)
+    (h : ∀ x : α, x ∈ S -> P x) :
+    ∀ x : α, x ∈ S -> P x := by
+  sorry
+"""
+        result = check_hidden_assumptions(
+            normalized_intent={
+                "variables": [
+                    {"name": "S", "type": "Set α"},
+                    {"name": "P", "type": "α -> Prop"},
+                ],
+                "assumptions": ["Every member selected from S satisfies P."],
+                "claim": "Every member selected from S satisfies P.",
+            },
+            lean_code=lean_code,
+        )
+
+        self.assertTrue(result.passed)
+        self.assertEqual(len(result.detected_drifts), 1)
+        self.assertEqual(result.detected_drifts[0].severity, "warning")
+        self.assertEqual(
+            result.detected_drifts[0].evidence["code"],
+            "uncertain_assumption_equivalence",
+        )
+
     def test_graph_degree_assumption_allows_two_distinct_neighbors_shape(self) -> None:
         lean_code = """\
 import Mathlib
@@ -341,7 +404,7 @@ theorem graph_neighbor_condition_has_cycle
         self.assertFalse(result.passed)
         self.assertEqual(result.detected_drifts[0].category, "extra_assumption")
 
-    def test_graph_cycle_missing_finiteness_is_review_warning(self) -> None:
+    def test_unproven_assumption_equivalence_is_review_warning(self) -> None:
         canonical = (
             "If every vertex in an undirected graph has degree at least 2, "
             "then the graph must contain a cycle."
@@ -404,11 +467,11 @@ theorem graph_degree_condition_has_cycle
         self.assertTrue(result.hard_gates_passed)
         self.assertTrue(result.hidden_assumption_passed)
         categories = _issue_categories(result.report)
-        self.assertIn("ambiguous_original", categories)
-        evidence_text = str(result.report["semantic_diagnostics"]["diagnostic_issues"])
-        self.assertIn("underspecified_original_missing_graph_finiteness", evidence_text)
+        self.assertIn("extra_assumption", categories)
+        evidence_text = str(result.report["hidden_assumption_check"]["detected_drifts"])
+        self.assertIn("uncertain_assumption_equivalence", evidence_text)
         self.assertTrue(
-            result.report["policy_calibration"]["diagnostic_conservative_review_required"]
+            result.report["policy_calibration"]["conservative_review_required"]
         )
 
     def test_source_absent_graph_fintype_is_extra_assumption(self) -> None:
@@ -437,8 +500,14 @@ theorem graph_degree_condition_has_cycle
         )
 
         self.assertFalse(result.passed)
-        self.assertEqual(result.detected_drifts[0].category, "extra_assumption")
-        self.assertIn("finiteness typeclass", result.detected_drifts[0].message)
+        finiteness_drifts = [
+            drift
+            for drift in result.detected_drifts
+            if "finiteness typeclass" in drift.message
+        ]
+        self.assertEqual(len(finiteness_drifts), 1)
+        self.assertEqual(finiteness_drifts[0].category, "extra_assumption")
+        self.assertEqual(finiteness_drifts[0].severity, "fail")
 
     def test_finite_graph_cycle_fintype_is_allowed(self) -> None:
         canonical = (
@@ -557,6 +626,115 @@ theorem finite_graph_degree_condition_has_cycle
         self.assertGreaterEqual(result.normalized_score, 0.75)
         self.assertNotIn("wrong_quantifier", _issue_categories(result.report))
 
+    def test_reliable_structured_quantifier_contradiction_is_rejected(self) -> None:
+        canonical = "There exists a natural number that equals itself."
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": "For every natural number n, n equals itself.",
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "ambiguities": [],
+                    "confidence": 0.9,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.9,
+                    "issues": [],
+                    "reasoning": "Soft critic output must not override diagnostics.",
+                    "confidence": 0.9,
+                },
+            }
+        )
+        normalized_intent = {
+            "domain": "number_theory",
+            "variables": [{"name": "source_n", "type": "Nat", "role": "object"}],
+            "assumptions": [],
+            "claim": canonical,
+            "formal_choices": [],
+            "ambiguities": [],
+            "semantic_ir": {
+                "quantifiers": [
+                    {
+                        "kind": "exists",
+                        "variables": ["source_n"],
+                        "scope": "Nat",
+                        "order": 1,
+                    }
+                ]
+            },
+        }
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="structured-quantifier-contradiction",
+                original_problem=canonical,
+                canonical_english=canonical,
+                normalized_intent=normalized_intent,
+                lean_code=NAT_EQ_SELF_LEAN,
+                lean_check_result=passing_lean_result(NAT_EQ_SELF_LEAN),
+            )
+        )
+
+        self.assertEqual(result.verdict, "REJECTED")
+        issue = next(
+            item
+            for item in result.report["issue_taxonomy"]
+            if item["category"] == "wrong_quantifier"
+        )
+        self.assertEqual(issue["severity"], "fail")
+        self.assertTrue(result.report["policy_calibration"]["blocking_semantic_drift"])
+
+    def test_surface_only_quantifier_mismatch_requires_human_review(self) -> None:
+        canonical = "There exists a natural number that equals itself."
+        provider = MockLLMProvider(
+            responses={
+                "backtranslator": {
+                    "natural_language": "For every natural number n, n equals itself.",
+                    "variables": ["n : Nat"],
+                    "assumptions": [],
+                    "claim": "n = n",
+                    "ambiguities": [],
+                    "confidence": 0.9,
+                },
+                "critic": {
+                    "label": "PASS",
+                    "score": 0.9,
+                    "issues": [],
+                    "reasoning": "The critic is soft evidence only.",
+                    "confidence": 0.9,
+                },
+            }
+        )
+
+        result = SemanticValidator(LLMClient(provider)).validate(
+            SemanticValidationInput(
+                candidate_id="surface-quantifier-warning",
+                original_problem=canonical,
+                canonical_english=canonical,
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "object"}],
+                    "assumptions": [],
+                    "claim": canonical,
+                    "formal_choices": ["Use existential quantifier for n"],
+                    "ambiguities": [],
+                },
+                lean_code=NAT_EQ_SELF_LEAN,
+                lean_check_result=passing_lean_result(NAT_EQ_SELF_LEAN),
+            )
+        )
+
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        issue = next(
+            item
+            for item in result.report["issue_taxonomy"]
+            if item["category"] == "wrong_quantifier"
+        )
+        self.assertEqual(issue["severity"], "warning")
+        self.assertFalse(result.report["policy_calibration"]["blocking_semantic_drift"])
+
     def test_unmatched_hypothesis_still_fails_when_other_assumptions_exist(self) -> None:
         lean_code = """\
 import Mathlib
@@ -631,7 +809,7 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
         self.assertTrue(result.passed)
         self.assertEqual(result.detected_drifts, [])
 
-    def test_critic_fail_prevents_high_confidence(self) -> None:
+    def test_critic_fail_without_deterministic_drift_requires_review(self) -> None:
         provider = MockLLMProvider(
             responses={
                 "critic": {
@@ -665,11 +843,17 @@ theorem group_candidate {G : Type*} [Group G] (a : G) :
         )
 
         self.assertEqual(result.report["critic"]["verdict"], "FAIL")
-        self.assertNotEqual(result.verdict, "HIGH_CONFIDENCE")
+        self.assertEqual(result.report["critic"]["effective_verdict"], "UNCERTAIN")
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
         self.assertIn("wrong_conclusion", _issue_categories(result.report))
-        self.assertEqual(
-            result.report["primary_rejection_reason"]["category"],
+        self.assertIsNone(result.report["primary_rejection_reason"])
+        self.assertNotIn(
             "wrong_conclusion",
+            result.report["review_summary"]["fail_categories"],
+        )
+        self.assertIn(
+            "wrong_conclusion",
+            result.report["review_summary"]["warning_categories"],
         )
 
     def test_simple_nat_eq_self_critic_false_fail_is_downgraded(self) -> None:
@@ -1585,7 +1769,7 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertIsNone(result.report["primary_rejection_reason"])
         self.assertIn("ambiguous_original", _issue_categories(result.report))
 
-    def test_topology_compact_space_range_roundtrip_pass_is_high_confidence(self) -> None:
+    def test_roundtrip_surface_difference_requires_review(self) -> None:
         provider = MockLLMProvider(
             responses={
                 "backtranslator": {
@@ -1645,10 +1829,10 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
             )
         )
 
-        self.assertEqual(result.report["roundtrip"]["verdict"], "PASS")
-        self.assertTrue(result.roundtrip_passed)
-        self.assertEqual(result.verdict, "HIGH_CONFIDENCE")
-        self.assertGreaterEqual(result.normalized_score, 0.9)
+        self.assertEqual(result.report["roundtrip"]["verdict"], "UNCERTAIN")
+        self.assertFalse(result.roundtrip_passed)
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertGreaterEqual(result.normalized_score, 0.75)
         self.assertEqual(result.report["critic"]["effective_verdict"], "PASS")
         self.assertIsNone(result.report["primary_rejection_reason"])
 
@@ -2435,7 +2619,7 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertEqual(result.verdict, "HUMAN_REVIEW")
         self.assertGreaterEqual(result.normalized_score, 0.75)
 
-    def test_scoring_policy_critic_fail_is_rejected_and_capped(self) -> None:
+    def test_scoring_policy_critic_fail_requires_review(self) -> None:
         result = score_validation(
             hard_gates_passed=True,
             hidden_assumption_passed=True,
@@ -2446,8 +2630,8 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
             lean_code=NAT_EQ_SELF_LEAN,
         )
 
-        self.assertEqual(result.verdict, "REJECTED")
-        self.assertLess(result.normalized_score, 0.55)
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
+        self.assertGreaterEqual(result.normalized_score, 0.75)
 
     def test_scoring_policy_blocking_drift_is_rejected_and_capped(self) -> None:
         result = score_validation(
@@ -2568,8 +2752,8 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         first = normalize_validation_record(record)
         second = normalize_validation_record(first)
         self.assertEqual(first, second)
-        self.assertEqual(first["verdict"], "HIGH_CONFIDENCE")
-        self.assertGreaterEqual(first["normalized_score"], 0.88)
+        self.assertEqual(first["verdict"], "HUMAN_REVIEW")
+        self.assertGreaterEqual(first["normalized_score"], 0.75)
         self.assertFalse(first["blocking_rejection_reasons"])
 
     def test_warning_only_metadata_does_not_block_reviewable_pass(self) -> None:
@@ -2592,8 +2776,7 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
             )
         )
 
-        self.assertIn(result.verdict, {"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
-        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
         self.assertGreaterEqual(result.normalized_score, 0.75)
         self.assertNotIn("missing_api", str(result.report["primary_rejection_reason"]))
 
@@ -2866,6 +3049,46 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
         self.assertGreaterEqual(result.normalized_score, 0.88)
         self.assertGreaterEqual(result.score, 0.88)
 
+    def test_variable_renaming_and_equivalent_square_surface_are_not_rejected(self) -> None:
+        lean_code = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem renamed_odd_sum (m : Nat) :
+    (Finset.range m).sum (fun j => 2 * j + 1) = m * m := by
+  sorry
+"""
+        result = SemanticValidator(LLMClient(MockLLMProvider())).validate(
+            SemanticValidationInput(
+                candidate_id="metamorphic-renamed-square",
+                original_problem="The sum of the first n odd numbers is n squared.",
+                canonical_english=(
+                    "For every natural number n, the sum of the first n odd numbers is n squared."
+                ),
+                normalized_intent={
+                    "domain": "number_theory",
+                    "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+                    "assumptions": [],
+                    "claim": "sum_{k=0}^{n-1} (2*k + 1) = n^2",
+                    "formal_choices": ["Use Finset.range n"],
+                    "ambiguities": [],
+                },
+                lean_code=lean_code,
+                lean_check_result=passing_lean_result(lean_code),
+            )
+        )
+
+        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertNotIn(
+            "wrong_conclusion",
+            result.report["review_summary"]["fail_categories"],
+        )
+        self.assertNotIn(
+            "wrong_object_model",
+            result.report["review_summary"]["fail_categories"],
+        )
+
     def test_true_false_empty_hard_domain_theorems_are_rejected(self) -> None:
         for lean_code in (TRUE_PLACEHOLDER_LEAN, FALSE_PLACEHOLDER_LEAN):
             with self.subTest(lean_code=lean_code):
@@ -3065,12 +3288,11 @@ theorem commgroup_candidate {G : Type*} [CommGroup G] (a : G) :
             )
         )
 
-        self.assertIn(result.verdict, {"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
-        self.assertNotEqual(result.verdict, "REJECTED")
+        self.assertEqual(result.verdict, "HUMAN_REVIEW")
         self.assertTrue(result.hard_gates_passed)
         self.assertTrue(result.roundtrip_passed)
         self.assertTrue(result.critic_passed)
-        self.assertGreaterEqual(result.normalized_score, 0.88)
+        self.assertGreaterEqual(result.normalized_score, 0.75)
         self.assertIsNone(result.report["primary_rejection_reason"])
 
 

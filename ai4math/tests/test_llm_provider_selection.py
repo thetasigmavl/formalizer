@@ -163,6 +163,11 @@ class LLMProviderSelectionTests(unittest.TestCase):
 
         self.assertEqual(settings.lean_full_mathlib_fallback_timeout_seconds, 45.0)
 
+        inherited = load_settings(
+            {"AI4MATH_LEAN_FULL_MATHLIB_FALLBACK_TIMEOUT_SECONDS": "0"}
+        )
+        self.assertEqual(inherited.lean_full_mathlib_fallback_timeout_seconds, 0.0)
+
         with self.assertRaisesRegex(
             ConfigurationError,
             "AI4MATH_LEAN_FULL_MATHLIB_FALLBACK_TIMEOUT_SECONDS",

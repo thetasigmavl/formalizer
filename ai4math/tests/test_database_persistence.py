@@ -331,7 +331,7 @@ class DatabasePersistenceTests(unittest.TestCase):
                     "TYPE_MISMATCH",
                 )
 
-    def test_validation_report_scoring_verdict_overrides_stale_rejected_top_level_verdict(
+    def test_validation_policy_overrides_stale_verdicts_without_promoting_uncertainty(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -392,14 +392,14 @@ class DatabasePersistenceTests(unittest.TestCase):
 
             fetched_candidate = repository.get_candidate(candidate_id)
             assert fetched_candidate is not None
-            self.assertEqual(fetched_candidate["validation_verdict"], "HIGH_CONFIDENCE")
+            self.assertEqual(fetched_candidate["validation_verdict"], "HUMAN_REVIEW")
 
             fetched_task = repository.get_task(task.task_id)
             assert fetched_task is not None
-            self.assertEqual(fetched_task["validation_verdict"], "HIGH_CONFIDENCE")
+            self.assertEqual(fetched_task["validation_verdict"], "HUMAN_REVIEW")
             self.assertEqual(
                 fetched_task["validation_report"]["scoring"]["verdict"],
-                "HIGH_CONFIDENCE",
+                "HUMAN_REVIEW",
             )
 
             repository.save_validation_run(

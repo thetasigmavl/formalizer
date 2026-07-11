@@ -132,8 +132,7 @@ def critic_issues(critic_report: Mapping[str, Any] | None) -> list[SemanticIssue
         or critic_report.get("verdict")
         or ""
     ).upper()
-    force_severity = "fail" if verdict == "FAIL" else None
-    default_severity = "warning" if verdict == "UNCERTAIN" else "info"
+    default_severity = "warning" if verdict in {"FAIL", "UNCERTAIN"} else "info"
     issues: list[SemanticIssue] = []
     raw_drifts = critic_report.get("detected_drifts")
     if isinstance(raw_drifts, list):
@@ -144,15 +143,14 @@ def critic_issues(critic_report: Mapping[str, Any] | None) -> list[SemanticIssue
                         drift,
                         source="critic",
                         default_severity=default_severity,
-                        force_severity=force_severity,
                     )
                 )
 
-    if verdict == "FAIL" and not any(issue.severity == "fail" for issue in issues):
+    if verdict == "FAIL" and not issues:
         issues.append(
             SemanticIssue(
                 category="critic_failure",
-                severity="fail",
+                severity="warning",
                 source="critic",
                 message=_first_reason(critic_report) or "Semantic critic returned FAIL.",
                 evidence=dict(critic_report),

@@ -122,7 +122,8 @@ diagnostics from one request cannot affect another. See
 The production latency optimization path is import minimization inside the
 subprocess checker: generated imports, curated catalog imports,
 Semantic-IR/retrieval domain imports, then an explicitly reported full
-`Mathlib` fallback only when policy allows it.
+`Mathlib` authority check whenever every narrow plan fails. Narrow-plan error
+classification is diagnostic metadata, not a final correctness verdict.
 
 ## Normalization Boundary
 

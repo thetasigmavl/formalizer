@@ -79,8 +79,6 @@ def _drifts_from_issues(issues: list[str]) -> list[JsonDict]:
         severity = (
             "info"
             if category in {"import_strategy", "style_issue"}
-            else "fail"
-            if category in {"wrong_conclusion", "extra_assumption"}
             else "warning"
         )
         drifts.append(

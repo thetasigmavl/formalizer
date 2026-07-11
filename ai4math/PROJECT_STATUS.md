@@ -387,10 +387,16 @@
   unsafe. If the candidate imports full `Mathlib`, the checker now first tries
   conservative narrow-import inference from surface syntax; an inferred attempt
   is accepted only if it independently returns `PASS_WITH_SORRY`. Otherwise the
-  checker runs the full `import Mathlib` fallback and returns the fallback
-  result. Sanitizer checks still run before any attempt and again inside the
-  backend. `TIMEOUT`, `SYNTAX_ERROR`, nonzero exits, `OTHER_ERROR`, and worker
-  crashes remain failures. This is not a guaranteed latency fix until an
+  checker runs the full `import Mathlib` fallback and returns that authoritative
+  result for every narrow non-pass classification, including instance, type,
+  notation/syntax, and other errors. Sanitizer checks still run before any
+  attempt and again inside the backend. A full-check `TIMEOUT`, nonzero exit, or
+  worker crash remains the corresponding failure.
+  `AI4MATH_LEAN_FULL_MATHLIB_FALLBACK_TIMEOUT_SECONDS=0` inherits the normal
+  positive Lean backend timeout; it neither disables the authority check nor
+  passes an immediate-zero timeout to the subprocess. Positive values remain
+  independent fallback overrides. This is not a guaranteed
+  latency fix until an
   operator-approved VPS/direct-check benchmark proves it for real candidates.
 - P2C.5 operator-run direct checker benchmark is completed/verified with the
   first VPS result for the experimental generated-import strategy. The run was
@@ -914,6 +920,14 @@
   warning/info categories, classify provider validation failures separately,
   reject deterministic semantic drift categories, and keep
   `ambiguous_original` warning-only unless paired with real mismatch evidence.
+  Warning-severity issues, critic-only FAIL results, round-trip disagreement,
+  and lexical/marker evidence now require human review rather than entering
+  blocking categories. Hidden-assumption checks hard-fail only reliably
+  established strengthening; unproven surface equivalence stays review-only.
+  Reliable structured outer-quantifier contradictions remain blocking, while
+  deterministic/incomplete or regex-only quantifier evidence remains warning
+  level; universal statements with existential conclusions are compared by
+  their outer contract rather than rejected for containing `∃`.
   Concept diagnostics now cover Nat/Int/Rat/Real, Finset range/sum,
   zero-based indexing, List/Set membership, equality/order/inequality,
   odd/even/square/power, and algebraic structure concepts including identity,

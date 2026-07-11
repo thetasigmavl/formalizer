@@ -281,8 +281,11 @@ normalized_score < 0.55       -> REJECTED
 >= 0.88                       -> HIGH_CONFIDENCE
 ```
 
-If hard gates fail, the verdict is `REJECTED`. If the critic returns `FAIL`,
-the final verdict must not be `HIGH_CONFIDENCE`.
+If hard gates fail, the verdict is `REJECTED`. A critic `FAIL`, round-trip
+`FAIL`, token overlap, keyword/domain marker, theorem name, or surface
+quantifier signal cannot independently reject a Lean-passing candidate. In the
+absence of deterministic fail evidence these signals force `HUMAN_REVIEW`,
+never `HIGH_CONFIDENCE`.
 
 ## P3A Mathlib-Grounded Semantic Validation
 
@@ -341,8 +344,8 @@ files by default.
 
 P3A.2 adds `aria_scorer_v0`, a lightweight deterministic diagnostics pass over
 the normalized intent, Lean statement text, and existing validation report. It
-extracts binder/type/domain/operator surface features and emits diagnostic
-warnings for simple mismatches such as Nat/Int/Real/Rat domain drift, Group vs
+extracts binder/type/domain/operator surface features and emits severity-tagged
+diagnostics for mismatches such as Nat/Int/Real/Rat domain drift, Group vs
 CommGroup strengthening, missing positive assumptions, obvious
 `Finset.range n` versus `Finset.range (n + 1)` indexing drift, missing surface
 claim terms, and unresolved normalized ambiguities.
@@ -356,18 +359,33 @@ semantic correctness, and cannot write trusted records. Its output appears as
 P3D promotes deterministic evidence for real semantic drift into blocking
 issue taxonomy categories: extra or missing assumptions, wrong domain, wrong
 quantifier, wrong conclusion, off-by-one indexing, stronger or weaker
-statements, and wrong object models. `ambiguous_original` remains a warning by
-default and does not alone reject; if an ambiguous original also has real
-semantic mismatch evidence, the mismatch category still rejects. Import-only
-and other soft warnings such as unresolved round-trip ambiguity, redundant
-assumptions, or equivalent formalization choices should not by themselves
-cause rejection when Lean passes, hard gates pass, the critic passes, and no
-blocking drift is detected; those cases should floor at `HUMAN_REVIEW`.
+statements, and wrong object models. Only `severity="fail"` deterministic
+issues enter blocking categories. `ambiguous_original` and every other warning
+remain non-blocking; if an ambiguous original also has independently proven
+semantic mismatch evidence, that fail issue still rejects. Import-only and
+other soft warnings such as unresolved round-trip ambiguity, uncertain
+assumption equivalence, or equivalent formalization choices cannot cause
+rejection when Lean and hard gates pass; those cases stay at `HUMAN_REVIEW`.
+
+Quantifier drift is blocking only when a reliable structured Semantic IR
+quantifier contract contradicts the outer quantifier of the Lean theorem.
+Deterministic/incomplete normalization and claim/formal-choice regexes are not
+reliable contracts and can emit only warning-level quantifier evidence. An
+outer universal theorem whose conclusion contains an existential witness is
+not a contradiction when the structured outer quantifier remains universal.
 
 Soft warnings include `ambiguous_original`, unresolved round-trip uncertainty,
 redundant assumptions, alternative equivalent formalization, and missing API
 surface that still preserves theorem shape. Hard failures still reject.
-and style-only issues remain non-blocking warning/info categories.
+Import- and style-only issues remain non-blocking warning/info categories.
+
+The hidden-assumption checker treats normalized assumptions as a completeness
+boundary. An explicitly added proposition or stronger typeclass is a hard
+failure only when the source structure establishes that it is absent and
+strength-changing. If the normalized assumption list is incomplete, or a
+different Lean surface may be equivalent but equivalence cannot be established,
+the checker emits a warning with an uncertainty evidence code and requires
+human review.
 
 P3D also adds a deterministic modifier-attachment diagnostic for phrases such
 as "first n positive odd integers". The positive modifier attaches to the odd
@@ -411,10 +429,10 @@ formalizations.
 
 Diagnostic issue evidence can now include resolved context tags and
 descriptions. Examples include `CommGroup` tags such as `commutative` and
-`stronger_than_group` for a Group-vs-CommGroup warning, `Monoid` tags such as
+`stronger_than_group` for a Group-vs-CommGroup issue, `Monoid` tags such as
 `no_inverse` for inverse claims modeled with only a monoid, `Finset.range`
-tags such as `finite_index_range` and `zero_based` for off-by-one range
-warnings, and `Nat`/`Int`/`Real`/`Rat` domain tags for wrong-domain warnings.
+tags such as `finite_index_range` and `zero_based` for off-by-one evidence, and
+`Nat`/`Int`/`Real`/`Rat` domain tags for wrong-domain evidence.
 Unresolved symbols are surfaced in the grounded summary for reviewer/debug
 visibility only; they are not warnings or failures by default.
 

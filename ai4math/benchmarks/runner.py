@@ -7,7 +7,7 @@ import json
 import re
 import sys
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -24,6 +24,7 @@ from app.lean.checker import LeanCheckResult
 from app.lean.parser import LeanCheckStatus
 from app.llm.client import LLMClient
 from app.llm.mock_provider import MockLLMProvider, MockResponse
+from app.llm.schemas import NormalizerResponse
 from app.probability_examples import (
     POLYA_RANDOM_WALK_CANONICAL,
     POLYA_RANDOM_WALK_PROBLEM,
@@ -35,6 +36,11 @@ from app.validation.hard_theorem_audit import audit_hard_theorem_dataset
 from app.validation.semantic_ir import (
     SemanticIRValidationError,
     validate_hard_theorem_benchmark_jsonl,
+)
+from app.validation.service import (
+    SemanticValidationInput,
+    SemanticValidationResult,
+    SemanticValidator,
 )
 
 
@@ -228,12 +234,40 @@ def create_pipeline_for_config(config: RunnerConfig) -> FormalizationPipeline:
             store=store,
             llm_client=llm_client,
             lean_checker=fake_lean_checker,
+            validator=_StructuredMockSemanticValidator(llm_client),
             retrieval_service=retrieval_service,
             repair_policy=RepairPolicy(enable_repair=False),
         )
 
     repository = create_default_repository()
     return FormalizationPipeline(repository=repository)
+
+
+class _StructuredMockSemanticValidator(SemanticValidator):
+    """Use optional structured intent emitted by benchmark-only mock fixtures."""
+
+    def validate(
+        self,
+        request: SemanticValidationInput,
+        *,
+        llm_cache: dict[str, Any] | None = None,
+    ) -> SemanticValidationResult:
+        prompt = (
+            "## Input JSON\nReturn JSON only. Do not wrap the response in Markdown "
+            "fences.\n\n"
+            + json.dumps(
+                {
+                    "canonical_english": request.canonical_english,
+                    "domain_hint": str(request.normalized_intent.get("domain") or ""),
+                }
+            )
+        )
+        mock_intent = NormalizerResponse.from_dict(
+            _normalizer_response("normalizer", prompt)
+        ).to_dict()
+        if isinstance(mock_intent.get("semantic_ir"), Mapping):
+            request = replace(request, normalized_intent=mock_intent)
+        return super().validate(request, llm_cache=llm_cache)
 
 
 def fake_lean_checker(lean_code: str) -> LeanCheckResult:
@@ -899,6 +933,46 @@ def _actual_drift_categories(validation_report: Mapping[str, Any]) -> list[str]:
     return categories
 
 
+def _blocking_drift_categories(validation_report: Mapping[str, Any]) -> list[str]:
+    categories: list[str] = []
+    for field_name in ("issue_taxonomy", "detected_drifts"):
+        items = validation_report.get(field_name)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            category = item.get("category")
+            if (
+                isinstance(category, str)
+                and str(item.get("severity") or "").lower() == "fail"
+                and category not in categories
+            ):
+                categories.append(category)
+    return categories
+
+
+def _diagnostic_warning_drift_categories(
+    validation_report: Mapping[str, Any],
+) -> list[str]:
+    categories: list[str] = []
+    items = validation_report.get("issue_taxonomy")
+    if not isinstance(items, list):
+        return categories
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        category = item.get("category")
+        if (
+            isinstance(category, str)
+            and str(item.get("source") or "").lower() == "diagnostics"
+            and str(item.get("severity") or "").lower() == "warning"
+            and category not in categories
+        ):
+            categories.append(category)
+    return categories
+
+
 def derive_actual_semantic_label(
     validation_report: Mapping[str, Any] | None,
     *,
@@ -914,9 +988,15 @@ def derive_actual_semantic_label(
         return HARD_GATE_FAILURE_LABEL
 
     categories = set(_actual_drift_categories(report))
+    blocking_categories = set(_blocking_drift_categories(report))
+    diagnostic_warning_categories = set(
+        _diagnostic_warning_drift_categories(report)
+    )
     if "ambiguous_original" in categories:
         return AMBIGUOUS_OR_UNDERSPECIFIED_LABEL
-    if categories.intersection(SEMANTIC_MISMATCH_CATEGORIES):
+    if (
+        blocking_categories | diagnostic_warning_categories
+    ).intersection(SEMANTIC_MISMATCH_CATEGORIES):
         return SEMANTIC_MISMATCH_LABEL
     if validation_verdict == "HIGH_CONFIDENCE":
         return SEMANTICALLY_CORRECT_LABEL
@@ -1000,8 +1080,9 @@ def _clean_human_review_semantic_pass(validation_report: Mapping[str, Any]) -> b
     hidden = validation_report.get("hidden_assumption_check")
     if isinstance(hidden, Mapping) and hidden.get("passed") is False:
         return False
-    policy = validation_report.get("policy_calibration")
-    if isinstance(policy, Mapping) and policy.get("blocking_semantic_drift") is True:
+    if set(_blocking_drift_categories(validation_report)).intersection(
+        SEMANTIC_MISMATCH_CATEGORIES
+    ):
         return False
     roundtrip = validation_report.get("roundtrip")
     critic = validation_report.get("critic")
@@ -1015,9 +1096,10 @@ def _clean_human_review_semantic_pass(validation_report: Mapping[str, Any]) -> b
         if isinstance(critic, Mapping)
         else ""
     )
-    return roundtrip_verdict in {"PASS", "UNCERTAIN"} and critic_verdict in {
+    return roundtrip_verdict in {"PASS", "UNCERTAIN", "FAIL"} and critic_verdict in {
         "PASS",
         "UNCERTAIN",
+        "FAIL",
     }
 
 
@@ -1186,16 +1268,6 @@ def _normalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
     if domain_hint == "probability" or _looks_like_probability_process(canonical_english):
         return _probability_normalizer_response(canonical_english)
     is_group = domain_hint == "group_theory" or _looks_like_group(canonical_english)
-    if fixture in {"nat_eq_self_false_critic", "order_correct"} or _looks_like_nat_eq_self(canonical_english):
-        return {
-            "domain": "number_theory",
-            "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
-            "assumptions": [],
-            "claim": "n = n" if fixture != "order_correct" else "n <= n",
-            "formal_choices": ["Use Nat for n"],
-            "ambiguities": [],
-            "confidence": 0.94,
-        }
     if fixture == "wrong_quantifier":
         return {
             "domain": "number_theory",
@@ -1205,6 +1277,24 @@ def _normalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
             "formal_choices": ["Use existential quantifier for n"],
             "ambiguities": [],
             "confidence": 0.9,
+            "semantic_ir": _mock_quantifier_semantic_ir(
+                canonical_statement=(
+                    "There exists a natural number n such that n = n."
+                ),
+                kind="exists",
+                variable_name="n",
+                variable_type="Nat",
+            ),
+        }
+    if fixture in {"nat_eq_self_false_critic", "order_correct"} or _looks_like_nat_eq_self(canonical_english):
+        return {
+            "domain": "number_theory",
+            "variables": [{"name": "n", "type": "Nat", "role": "quantity"}],
+            "assumptions": [],
+            "claim": "n = n" if fixture != "order_correct" else "n <= n",
+            "formal_choices": ["Use Nat for n"],
+            "ambiguities": [],
+            "confidence": 0.94,
         }
     if fixture in {"set_membership_correct", "list_membership_correct"}:
         collection_type = "Set Nat" if fixture == "set_membership_correct" else "List Nat"
@@ -1279,6 +1369,59 @@ def _normalizer_response(_prompt_name: str, prompt: str) -> JsonDict:
         "formal_choices": formal_choices,
         "ambiguities": ambiguities,
         "confidence": 0.91,
+    }
+
+
+def _mock_quantifier_semantic_ir(
+    *,
+    canonical_statement: str,
+    kind: str,
+    variable_name: str,
+    variable_type: str,
+) -> JsonDict:
+    return {
+        "theorem_id": "benchmark_structured_quantifier_contract",
+        "source_text": canonical_statement,
+        "canonical_statement": canonical_statement,
+        "domain_tags": ["number_theory"],
+        "variables": [
+            {
+                "name": variable_name,
+                "type": variable_type,
+                "role": "quantified_object",
+            }
+        ],
+        "quantifiers": [
+            {
+                "kind": kind,
+                "variables": [variable_name],
+                "scope": variable_type,
+                "order": 1,
+            }
+        ],
+        "assumptions": [],
+        "conclusion": {
+            "kind": "equality",
+            "statement": f"{variable_name} = {variable_name}",
+            "strength": "exact",
+            "variables": [variable_name],
+        },
+        "theorem_family": "quantified_equality",
+        "ambiguity_notes": [],
+        "mathlib_hints": {
+            "imports": ["Mathlib"],
+            "namespaces": [],
+            "structures": [],
+            "theorem_names": [],
+            "api_names": [],
+            "expression_hints": [],
+        },
+        "target_lean_shape_hints": [f"Use an outer {kind} quantifier"],
+        "validation_expectations": {
+            "expected_conclusion_kinds": ["equality"],
+        },
+        "version": "semantic_ir_v1",
+        "metadata": {"origin": "benchmark_mock_structured_fixture"},
     }
 
 
@@ -2574,6 +2717,11 @@ def _fixture_canonical_english(fixture: str | None) -> str | None:
         return (
             f"{MOCK_FIXTURE_MARKER} positive_odd_integers_correct. "
             "For every natural number n, the sum of the first n positive odd integers is n squared."
+        )
+    if fixture == "missing_assumption":
+        return (
+            f"{MOCK_FIXTURE_MARKER} missing_assumption. "
+            "For every positive natural number n, the sum of the first n odd numbers is n squared."
         )
     if fixture == "positive_integers_wrong_object":
         return (

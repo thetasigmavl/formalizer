@@ -23,7 +23,7 @@ TYPECLASS_STRENGTH = {
 class Drift:
     category: str
     message: str
-    evidence: str | None = None
+    evidence: Any | None = None
     severity: str = "fail"
 
     def to_dict(self) -> JsonDict:
@@ -65,6 +65,7 @@ def check_hidden_assumptions(
     binders = extract_theorem_binders(lean_code)
     drifts: list[Drift] = []
     normalized_assumptions = _normalized_assumptions(normalized_intent)
+    assumptions_complete = _normalized_assumptions_are_complete(normalized_intent)
 
     for binder in binders:
         if not _is_extra_prop_assumption(binder):
@@ -74,13 +75,37 @@ def check_hidden_assumptions(
             normalized_intent=normalized_intent,
         ):
             continue
-        if _is_allowed_explicit_assumption(binder, normalized_assumptions):
+        explicitly_excluded = _explicitly_excluded_positive_assumption(
+            binder,
+            normalized_intent,
+        )
+        match_status = _explicit_assumption_match_status(
+            binder,
+            normalized_assumptions,
+            assumptions_complete=assumptions_complete,
+        )
+        if match_status == "matched":
             continue
+        uncertain = match_status == "uncertain" and not explicitly_excluded
         drifts.append(
             Drift(
                 category="extra_assumption",
-                message="Lean theorem includes an extra proposition-valued assumption.",
-                evidence=binder.raw,
+                message=(
+                    "Lean proposition-valued binder may be an equivalent source "
+                    "assumption, but equivalence could not be established."
+                    if uncertain
+                    else "Lean theorem includes an extra proposition-valued assumption."
+                ),
+                evidence=(
+                    {
+                        "code": "uncertain_assumption_equivalence",
+                        "binder": binder.raw,
+                        "normalized_assumptions_complete": assumptions_complete,
+                    }
+                    if uncertain
+                    else binder.raw
+                ),
+                severity="warning" if uncertain else "fail",
             )
         )
 
@@ -88,6 +113,7 @@ def check_hidden_assumptions(
     for binder in binders:
         if _is_finiteness_typeclass(binder.type_expr or ""):
             if not _normalized_requires_finiteness(normalized_intent):
+                uncertain = not assumptions_complete
                 drifts.append(
                     Drift(
                         category="extra_assumption",
@@ -95,7 +121,16 @@ def check_hidden_assumptions(
                             "Lean theorem adds a finiteness typeclass not found "
                             "in normalized intent."
                         ),
-                        evidence=binder.raw,
+                        evidence=(
+                            {
+                                "code": "uncertain_finiteness_assumption",
+                                "binder": binder.raw,
+                                "normalized_assumptions_complete": False,
+                            }
+                            if uncertain
+                            else binder.raw
+                        ),
+                        severity="warning" if uncertain else "fail",
                     )
                 )
             continue
@@ -105,11 +140,21 @@ def check_hidden_assumptions(
         expected_class = _matching_expected_typeclass(actual_class, expected_typeclasses)
         if expected_class is None:
             if actual_class in {"CommGroup", "Group"} and not expected_typeclasses:
+                uncertain = not assumptions_complete
                 drifts.append(
                     Drift(
                         category="extra_assumption",
                         message="Lean theorem adds a group typeclass not found in normalized intent.",
-                        evidence=binder.raw,
+                        evidence=(
+                            {
+                                "code": "uncertain_typeclass_assumption",
+                                "binder": binder.raw,
+                                "normalized_assumptions_complete": False,
+                            }
+                            if uncertain
+                            else binder.raw
+                        ),
+                        severity="warning" if uncertain else "fail",
                     )
                 )
             continue
@@ -255,6 +300,44 @@ def _positive_assumption_variable(type_expr: str) -> str | None:
     return None
 
 
+def _explicitly_excluded_positive_assumption(
+    binder: Binder,
+    normalized_intent: Mapping[str, Any],
+) -> bool:
+    variable_name = _positive_assumption_variable(binder.type_expr or "")
+    if variable_name is None:
+        return False
+    claim_parts = [str(normalized_intent.get("claim") or "")]
+    semantic_ir = normalized_intent.get("semantic_ir") or normalized_intent.get(
+        "expected_ir"
+    )
+    if isinstance(semantic_ir, Mapping):
+        conclusion = semantic_ir.get("conclusion")
+        if isinstance(conclusion, Mapping):
+            claim_parts.append(str(conclusion.get("statement") or ""))
+        elif isinstance(conclusion, str):
+            claim_parts.append(conclusion)
+    claim = " ".join(claim_parts)
+    name = re.escape(variable_name)
+    explicitly_unrestricted = bool(
+        re.search(
+            rf"\b(?:every|all)\s+natural\s+numbers?\s+{name}\b",
+            claim,
+            re.IGNORECASE,
+        )
+    )
+    if not explicitly_unrestricted:
+        return False
+    return not bool(
+        re.search(
+            rf"\bpositive\b[^.;,\n]{{0,40}}\b{name}\b|"
+            rf"\b{name}\b[^.;,\n]{{0,40}}\bpositive\b",
+            claim,
+            re.IGNORECASE,
+        )
+    )
+
+
 def _normalized_positive_integer_variables(
     normalized_intent: Mapping[str, Any],
 ) -> set[str]:
@@ -336,41 +419,74 @@ def _normalized_assumptions(normalized_intent: Mapping[str, Any]) -> list[Any]:
     return list(assumptions) if isinstance(assumptions, list) else []
 
 
-def _is_allowed_explicit_assumption(
+def _normalized_assumptions_are_complete(
+    normalized_intent: Mapping[str, Any],
+) -> bool:
+    if not isinstance(normalized_intent.get("assumptions"), list):
+        return False
+    normalization = normalized_intent.get("normalization")
+    if isinstance(normalization, Mapping):
+        if str(normalization.get("mode") or "").lower() == "deterministic":
+            return False
+    warnings = normalized_intent.get("semantic_ir_warnings")
+    if isinstance(warnings, str):
+        warning_text = warnings.lower()
+    elif isinstance(warnings, list):
+        warning_text = " ".join(str(item) for item in warnings).lower()
+    else:
+        warning_text = ""
+    return not any(
+        marker in warning_text
+        for marker in (
+            "deterministic_normalizer",
+            "assumption incomplete",
+            "assumptions incomplete",
+            "missing assumptions",
+            "malformed semantic",
+            "invalid semantic",
+        )
+    )
+
+
+def _explicit_assumption_match_status(
     binder: Binder,
     normalized_assumptions: list[Any],
-) -> bool:
-    if not binder.type_expr or not normalized_assumptions:
-        return False
+    *,
+    assumptions_complete: bool,
+) -> str:
+    if not binder.type_expr:
+        return "unmatched" if assumptions_complete else "uncertain"
+    if not normalized_assumptions:
+        return "unmatched" if assumptions_complete else "uncertain"
     binder_tokens = _assumption_tokens(binder.type_expr)
     if not binder_tokens:
-        return False
+        return "uncertain"
+    proposition_candidates = 0
     for assumption in normalized_assumptions:
         assumption_text = _assumption_text(assumption)
         if not assumption_text:
             continue
+        if _assumption_looks_propositional(assumption_text):
+            proposition_candidates += 1
         assumption_tokens = _assumption_tokens(assumption_text)
         if not assumption_tokens:
             continue
+        if _positive_assumption_matches(binder.type_expr, assumption_text):
+            return "matched"
         if _numeric_bound_assumption_matches(
             binder.type_expr,
             assumption_text,
             binder_tokens=binder_tokens,
             assumption_tokens=assumption_tokens,
         ):
-            return True
-        if _equivalent_assumption_matches(
-            binder.type_expr,
-            assumption_text,
-            binder_tokens=binder_tokens,
-            assumption_tokens=assumption_tokens,
+            return "matched"
+        if _normalized_assumption_surface(binder.type_expr) == _normalized_assumption_surface(
+            assumption_text
         ):
-            return True
-        shared = binder_tokens & assumption_tokens
-        required_overlap = 2 if len(assumption_tokens) <= 5 else 3
-        if len(shared) >= required_overlap:
-            return True
-    return False
+            return "matched"
+    if proposition_candidates:
+        return "uncertain"
+    return "unmatched" if assumptions_complete else "uncertain"
 
 
 def _assumption_text(value: Any) -> str:
@@ -444,6 +560,52 @@ def _assumption_tokens(value: str) -> set[str]:
     return tokens
 
 
+def _positive_assumption_matches(binder_expr: str, assumption_text: str) -> bool:
+    binder_variable = _positive_assumption_variable(binder_expr)
+    if binder_variable is None:
+        return False
+    assumption_variable = _positive_assumption_variable(assumption_text)
+    if assumption_variable is not None:
+        return binder_variable == assumption_variable
+    return bool(
+        re.search(
+            rf"\b{re.escape(binder_variable)}\b[^.;,\n]{{0,40}}\bpositive\b",
+            assumption_text,
+            re.IGNORECASE,
+        )
+        or re.search(
+            rf"\bpositive\b[^.;,\n]{{0,40}}\b{re.escape(binder_variable)}\b",
+            assumption_text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _normalized_assumption_surface(value: str) -> str:
+    text = value.casefold()
+    for old, new in {
+        "≤": "<=",
+        "≥": ">=",
+        "→": "->",
+        "∀": "forall",
+        "∃": "exists",
+    }.items():
+        text = text.replace(old, new)
+    return re.sub(r"\s+", "", text)
+
+
+def _assumption_looks_propositional(value: str) -> bool:
+    lowered = value.casefold()
+    return bool(
+        any(marker in value for marker in ("<", ">", "≤", "≥", "=", "∈", "∣", "∧", "∨", "¬"))
+        or re.search(
+            r"\b(?:positive|negative|at least|at most|every|forall|exists|"
+            r"degree|adjacent|distinct|finite|nonempty|non-empty)\b",
+            lowered,
+        )
+    )
+
+
 def _numeric_bound_assumption_matches(
     binder_expr: str,
     assumption_text: str,
@@ -459,52 +621,6 @@ def _numeric_bound_assumption_matches(
     if not (binder_tokens & bound_markers) or not (assumption_tokens & bound_markers):
         return False
     return bool(binder_tokens & assumption_tokens)
-
-
-def _equivalent_assumption_matches(
-    binder_expr: str,
-    assumption_text: str,
-    *,
-    binder_tokens: set[str],
-    assumption_tokens: set[str],
-) -> bool:
-    return _graph_degree_two_neighbor_equivalence(
-        binder_expr,
-        assumption_text,
-        binder_tokens=binder_tokens,
-        assumption_tokens=assumption_tokens,
-    )
-
-
-def _graph_degree_two_neighbor_equivalence(
-    binder_expr: str,
-    assumption_text: str,
-    *,
-    binder_tokens: set[str],
-    assumption_tokens: set[str],
-) -> bool:
-    """Recognize an explicit degree>=2 graph hypothesis in adjacency form."""
-
-    text = assumption_text.casefold()
-    if "degree" not in assumption_tokens or "vertex" not in assumption_tokens:
-        return False
-    if not (
-        re.search(r"\bat\s+least\s+2\b", text)
-        or re.search(r"\b2\s*(?:≤|<=|le)\b", text)
-        or "2" in assumption_tokens
-    ):
-        return False
-    if not ({"graph", "vertex"} & assumption_tokens):
-        return False
-    expr = binder_expr.casefold()
-    if not ("adj" in binder_tokens and "ne" in binder_tokens):
-        return False
-    if "exists" not in binder_tokens and "∃" not in binder_expr:
-        return False
-    return bool(
-        re.search(r"\bAdj\b", binder_expr)
-        and ("≠" in binder_expr or "!=" in binder_expr or r"\ne" in expr)
-    )
 
 
 def _expected_typeclasses(normalized_intent: Mapping[str, Any]) -> set[str]:

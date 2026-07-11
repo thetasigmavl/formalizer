@@ -379,16 +379,24 @@ Production now recommends
 `AI4MATH_LEAN_IMPORT_STRATEGY=generated_with_mathlib_fallback`: the checker
 tries safe generated imports first and accepts only `PASS_WITH_SORRY`, then
 tries catalog-minimized imports and semantic-domain/retrieval imports when the
-candidate still imports full `Mathlib`. It falls back to full `Mathlib` only
-when the preceding failure is consistent with missing imports or unknown
-identifiers. Syntax/type/timeout-style failures return without burning a full
-`Mathlib` retry. Operators can roll back with
+candidate still imports full `Mathlib`. Every non-passing narrow attempt is
+speculative: the checker continues to a full `import Mathlib` authority check
+regardless of whether the narrow failure was classified as an import error,
+unknown identifier, instance synthesis failure, type mismatch, notation/syntax
+failure, or another Lean error. The final status comes from the full check;
+its timeout or crash remains a timeout or crash. Operators can roll back with
 `AI4MATH_LEAN_IMPORT_STRATEGY=mathlib`.
+
+`AI4MATH_LEAN_FULL_MATHLIB_FALLBACK_TIMEOUT_SECONDS` controls only the
+authoritative fallback duration. A positive value is an independent fallback
+timeout; `0` inherits the normal positive `AI4MATH_LEAN_TIMEOUT_SECONDS`. Zero
+does not disable fallback and is never passed to the Lean subprocess.
 
 Lean check reports must expose `import_attempts`, attempted imports, status,
 elapsed time, reason, stderr/stdout summaries, `import_fallback_used`, and
-`full_mathlib_used`. Full `Mathlib` fallback is allowed, but it is a measured
-diagnostic path rather than a silent default.
+`full_mathlib_used`. Full `Mathlib` fallback is an explicitly measured authority
+path rather than a silent default. Sanitizer/prohibited-code rejection still
+occurs before any Lean backend invocation.
 
 The formalizer treats `normalized_intent.semantic_ir` as the primary semantic
 contract when it exists: objects/domains, quantifier order, assumptions,

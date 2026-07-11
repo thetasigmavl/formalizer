@@ -162,16 +162,8 @@ class SemanticValidator:
             diagnostics=diagnostics.to_dict(),
             candidate_possible_issues=request.candidate_possible_issues,
         )
-        effective_roundtrip_verdict = (
-            critic_calibration.effective_roundtrip_verdict
-            if critic_calibration.downgraded
-            else (roundtrip.verdict if roundtrip else None)
-        )
-        effective_roundtrip_confidence = (
-            critic_calibration.effective_roundtrip_confidence
-            if critic_calibration.downgraded
-            else (roundtrip.confidence if roundtrip else None)
-        )
+        effective_roundtrip_verdict = roundtrip.verdict if roundtrip else None
+        effective_roundtrip_confidence = roundtrip.confidence if roundtrip else None
         effective_critic_verdict = (
             critic_calibration.effective_verdict
             if critic_calibration.downgraded
@@ -182,10 +174,8 @@ class SemanticValidator:
             if critic_calibration.downgraded
             else (critic.score if critic else None)
         )
-        blocking_semantic_drift = (
-            _has_blocking_critic_drift(critic, critic_calibration)
-            or _has_blocking_diagnostic_drift(diagnostics.to_dict())
-            or _has_blocking_candidate_issue(request.candidate_possible_issues)
+        blocking_semantic_drift = _has_blocking_diagnostic_drift(
+            diagnostics.to_dict()
         )
         soft_warning_review_floor = _soft_warning_review_floor_applies(
             hard_gates=hard_gates,
@@ -198,7 +188,12 @@ class SemanticValidator:
         conservative_review_required = _conservative_review_required(
             request.normalized_intent,
             candidate_possible_issues=request.candidate_possible_issues,
-        ) or _diagnostic_conservative_review_required(diagnostics.to_dict())
+        ) or _soft_evidence_requires_review(
+            assumption_check=assumption_check,
+            roundtrip=roundtrip,
+            effective_critic_verdict=effective_critic_verdict,
+            diagnostics=diagnostics.to_dict(),
+        )
         scoring = score_validation(
             hard_gates_passed=hard_gates.passed,
             hidden_assumption_passed=assumption_check.passed,
@@ -289,9 +284,6 @@ def _build_report(
     policy_calibration: Mapping[str, Any] | None = None,
     candidate_possible_issues: Sequence[str] = (),
 ) -> JsonDict:
-    detected_drifts = [drift.to_dict() for drift in assumption_check.detected_drifts]
-    if critic is not None:
-        detected_drifts.extend(critic.detected_drifts)
     soft_validation_not_run_reason = _soft_validation_not_run_reason(
         hard_gates=hard_gates,
         assumption_check=assumption_check,
@@ -301,6 +293,12 @@ def _build_report(
         critic_calibration,
         not_run_reason=soft_validation_not_run_reason,
     )
+    detected_drifts = [drift.to_dict() for drift in assumption_check.detected_drifts]
+    critic_drifts = critic_report.get("detected_drifts")
+    if isinstance(critic_drifts, list):
+        detected_drifts.extend(
+            dict(drift) for drift in critic_drifts if isinstance(drift, Mapping)
+        )
     issue_taxonomy = _base_issue_taxonomy(
         hard_gates=hard_gates,
         assumption_check=assumption_check,
@@ -324,6 +322,13 @@ def _build_report(
     possible_issue_notes = _candidate_possible_issue_notes(candidate_possible_issues)
     if possible_issue_notes:
         warnings = _unique_messages([*warnings, *possible_issue_notes])
+    if roundtrip is not None and roundtrip.verdict == "FAIL":
+        warnings = _unique_messages(
+            [
+                *warnings,
+                "Round-trip backtranslation disagreed; this soft signal requires human review.",
+            ]
+        )
     return {
         "hard_gates": hard_gates.to_dict(),
         "hidden_assumption_check": assumption_check.to_dict(),
@@ -402,7 +407,7 @@ def _conservative_review_required(
         + " "
         + possible_issue_text
     )
-    return any(
+    return bool(candidate_possible_issues) or any(
         marker in joined
         for marker in (
             "normalizer_probability_enrichment_failed",
@@ -420,34 +425,35 @@ def _diagnostic_conservative_review_required(diagnostics: Mapping[str, Any]) -> 
     for issue in issues:
         if not isinstance(issue, Mapping):
             continue
-        if issue.get("category") != "ambiguous_original":
-            continue
-        evidence = issue.get("evidence")
-        if isinstance(evidence, Mapping):
-            code = str(evidence.get("code") or "")
-            if code.startswith("underspecified_original_"):
-                return True
-        message = str(issue.get("message") or "").lower()
-        if "underspecified" in message or "lacks a finiteness" in message:
+        if str(issue.get("severity") or "").lower() == "warning":
             return True
     return False
+
+
+def _soft_evidence_requires_review(
+    *,
+    assumption_check: AssumptionCheckResult,
+    roundtrip: RoundTripResult | None,
+    effective_critic_verdict: str | None,
+    diagnostics: Mapping[str, Any],
+) -> bool:
+    if any(drift.severity == "warning" for drift in assumption_check.detected_drifts):
+        return True
+    if roundtrip is not None and roundtrip.verdict != "PASS":
+        return True
+    if effective_critic_verdict is not None and effective_critic_verdict != "PASS":
+        return True
+    return _diagnostic_conservative_review_required(diagnostics)
 
 
 def _issues_from_diagnostics(items: list[JsonDict]) -> list[SemanticIssue]:
     issues: list[SemanticIssue] = []
     for item in items:
-        category = str(item.get("category") or "")
-        force_severity = (
-            "fail"
-            if category in BLOCKING_SEMANTIC_CATEGORIES
-            else None
-        )
         issues.append(
             issue_from_drift(
                 item,
                 source="diagnostics",
                 default_severity="warning",
-                force_severity=force_severity,
             )
         )
     return issues
@@ -508,39 +514,6 @@ BLOCKING_SEMANTIC_CATEGORIES = {
     "wrong_conclusion",
 }
 
-BLOCKING_REASON_KEYWORDS = {
-    "additional assumption",
-    "commgroup",
-    "conclusion",
-    "domain",
-    "extra assumption",
-    "missing assumption",
-    "off by one",
-    "off-by-one",
-    "quantifier",
-    "stronger",
-    "weaker",
-    "wrong",
-}
-
-LOW_RISK_POSSIBLE_ISSUE_KEYWORDS = {
-    "ambiguous",
-    "api",
-    "equivalent",
-    "format",
-    "import",
-    "low risk",
-    "minor",
-    "name",
-    "naming",
-    "mathlib",
-    "modeling",
-    "missing_api",
-    "notation",
-    "style",
-    "warning",
-}
-
 
 def _calibrate_critic_result(
     *,
@@ -573,7 +546,11 @@ def _calibrate_critic_result(
         diagnostics=diagnostics,
         candidate_possible_issues=candidate_possible_issues,
     )
-    if not _can_downgrade_critic_fail(evidence):
+    if not (
+        hard_gates.passed
+        and assumption_check.passed
+        and not evidence.get("deterministic_fail_categories")
+    ):
         return CriticCalibrationResult(**base, evidence=evidence)
 
     return CriticCalibrationResult(
@@ -582,14 +559,9 @@ def _calibrate_critic_result(
         effective_verdict="UNCERTAIN",
         original_score=critic.score,
         effective_score=max(float(critic.score), 0.5),
-        effective_roundtrip_verdict="PASS",
-        effective_roundtrip_confidence=max(
-            float(roundtrip.confidence if roundtrip else 0.0),
-            float(evidence.get("roundtrip_effective_confidence_floor") or 0.0),
-        ),
         reason=(
-            "Semantic critic returned FAIL, but Lean hard gates passed and "
-            "round-trip text plus deterministic diagnostics showed no hard drift."
+            "Semantic critic returned FAIL without deterministic structural "
+            "evidence; the disagreement requires human review."
         ),
         evidence=evidence,
     )
@@ -611,11 +583,6 @@ def _critic_downgrade_evidence(
     )
     critic_categories = _drift_categories(critic.detected_drifts)
     diagnostic_categories = _diagnostic_categories(diagnostics)
-    contradiction = _critic_contradiction_guard_applies(
-        critic=critic,
-        critic_categories=critic_categories,
-        diagnostic_categories=diagnostic_categories,
-    )
     possible_issues = [str(issue) for issue in candidate_possible_issues]
     return {
         "hard_gates_passed": hard_gates.passed,
@@ -627,69 +594,11 @@ def _critic_downgrade_evidence(
         "roundtrip_token_overlap": similarity["token_overlap"],
         "roundtrip_normalized_exact": similarity["normalized_exact"],
         "roundtrip_highly_consistent": similarity["highly_consistent"],
-        "roundtrip_effective_confidence_floor": (
-            1.0 if similarity["normalized_exact"] else 0.9
-        ),
         "roundtrip_differences": list(roundtrip.differences if roundtrip else []),
         "critic_detected_drift_categories": critic_categories,
-        "critic_detected_drift_categories_after_guard": (
-            [] if contradiction else critic_categories
-        ),
-        "critic_self_contradiction_guard": contradiction,
-        "critic_ambiguous_original_only": _critic_has_only_ambiguous_original_drifts(
-            critic
-        ),
-        "critic_reasons_import_strategy_only": _messages_are_import_strategy_only(
-            [*critic.reasons, critic.reasoning]
-        ),
-        "critic_reasons_low_risk": _messages_are_low_risk(
-            [*critic.reasons, critic.reasoning]
-        ),
-        "diagnostic_drift_categories": diagnostic_categories,
+        "deterministic_fail_categories": diagnostic_categories,
         "candidate_possible_issues": possible_issues,
-        "candidate_possible_issues_low_risk": _possible_issues_are_low_risk(
-            possible_issues
-        ),
     }
-
-
-def _can_downgrade_critic_fail(evidence: Mapping[str, Any]) -> bool:
-    if evidence.get("critic_self_contradiction_guard"):
-        return bool(
-            evidence.get("hard_gates_passed")
-            and evidence.get("hidden_assumption_passed")
-            and not evidence.get("diagnostic_drift_categories")
-            and (
-                evidence.get("critic_reasons_import_strategy_only")
-                or (
-                    evidence.get("roundtrip_highly_consistent")
-                    and not evidence.get("roundtrip_differences")
-                )
-            )
-        )
-    if evidence.get("critic_ambiguous_original_only"):
-        return bool(
-            evidence.get("hard_gates_passed")
-            and evidence.get("hidden_assumption_passed")
-            and not evidence.get("diagnostic_drift_categories")
-        )
-    if evidence.get("critic_reasons_import_strategy_only"):
-        return bool(
-            evidence.get("hard_gates_passed")
-            and evidence.get("hidden_assumption_passed")
-            and not evidence.get("critic_detected_drift_categories_after_guard")
-            and not evidence.get("diagnostic_drift_categories")
-        )
-    return bool(
-        evidence.get("hard_gates_passed")
-        and evidence.get("hidden_assumption_passed")
-        and evidence.get("roundtrip_highly_consistent")
-        and not evidence.get("critic_detected_drift_categories_after_guard")
-        and not evidence.get("diagnostic_drift_categories")
-        and not evidence.get("roundtrip_differences")
-        and evidence.get("critic_reasons_low_risk")
-        and evidence.get("candidate_possible_issues_low_risk")
-    )
 
 
 def _roundtrip_similarity(
@@ -775,68 +684,14 @@ def _diagnostic_categories(diagnostics: Mapping[str, Any]) -> list[str]:
         if (
             isinstance(category, str)
             and category in BLOCKING_SEMANTIC_CATEGORIES
-            and str(issue.get("severity") or "").lower() != "info"
+            and str(issue.get("severity") or "").lower() == "fail"
         ):
             categories.append(category)
     return _ordered_unique(categories)
 
 
-def _messages_are_low_risk(messages: Sequence[str]) -> bool:
-    if not messages:
-        return True
-    for message in messages:
-        lowered = str(message).lower()
-        if any(keyword in lowered for keyword in BLOCKING_REASON_KEYWORDS):
-            return False
-    return True
-
-
-def _possible_issues_are_low_risk(possible_issues: Sequence[str]) -> bool:
-    if not possible_issues:
-        return True
-    for issue in possible_issues:
-        lowered = str(issue).lower()
-        if any(keyword in lowered for keyword in BLOCKING_REASON_KEYWORDS):
-            return False
-        if not any(keyword in lowered for keyword in LOW_RISK_POSSIBLE_ISSUE_KEYWORDS):
-            return False
-    return True
-
-
-def _messages_are_import_strategy_only(messages: Sequence[str]) -> bool:
-    meaningful = [str(message) for message in messages if str(message).strip()]
-    if not meaningful:
-        return False
-    return all(_looks_like_import_strategy_message(message) for message in meaningful)
-
-
-def _critic_has_only_ambiguous_original_drifts(critic: CriticValidationResult) -> bool:
-    categories = [
-        str(drift.get("category"))
-        for drift in critic.detected_drifts
-        if isinstance(drift.get("category"), str)
-    ]
-    return bool(categories) and set(categories).issubset({"ambiguous_original"})
-
-
-def _has_blocking_critic_drift(
-    critic: CriticValidationResult | None,
-    calibration: CriticCalibrationResult,
-) -> bool:
-    if critic is None or calibration.downgraded:
-        return False
-    return bool(_drift_categories(critic.detected_drifts))
-
-
 def _has_blocking_diagnostic_drift(diagnostics: Mapping[str, Any]) -> bool:
     return bool(_diagnostic_categories(diagnostics))
-
-
-def _has_blocking_candidate_issue(possible_issues: Sequence[str]) -> bool:
-    return any(
-        str(issue).strip() in BLOCKING_SEMANTIC_CATEGORIES
-        for issue in possible_issues
-    )
 
 
 def _soft_warning_review_floor_applies(
@@ -882,89 +737,14 @@ def _critic_report_with_calibration(
     return report
 
 
-def _critic_has_positive_semantic_evidence(critic: CriticValidationResult) -> bool:
-    text = " ".join([*critic.reasons, critic.reasoning]).lower()
-    positive_patterns = (
-        "correctly represents",
-        "correctly formalizes",
-        "faithfully represents",
-        "matches the normalized intent",
-        "matches the original",
-        "does not change theorem meaning",
-        "does not change the theorem meaning",
-        "does not alter theorem meaning",
-        "no semantic difference",
-        "no semantic drift",
-        "theorem correctly represents",
-    )
-    return any(pattern in text for pattern in positive_patterns)
-
-
-def _critic_contradiction_guard_applies(
-    *,
-    critic: CriticValidationResult,
-    critic_categories: Sequence[str],
-    diagnostic_categories: Sequence[str],
-) -> bool:
-    if not _critic_has_positive_semantic_evidence(critic):
-        return False
-    if any(
-        category
-        in {
-            "extra_assumption",
-            "missing_assumption",
-            "wrong_quantifier",
-            "off_by_one",
-            "stronger_statement",
-            "weaker_statement",
-            "wrong_object_model",
-            "wrong_conclusion",
-        }
-        for category in critic_categories
-    ):
-        return False
-    if diagnostic_categories:
-        return False
-    return bool(
-        not critic_categories
-        or set(critic_categories).issubset({"wrong_domain"})
-        or all(
-            _looks_like_import_strategy_message(str(drift.get("message") or ""))
-            for drift in critic.detected_drifts
-        )
-    )
-
-
 def _downgraded_critic_drifts(drifts: Sequence[Mapping[str, Any]]) -> list[JsonDict]:
     downgraded: list[JsonDict] = []
     for drift in drifts:
         item = dict(drift)
-        if item.get("category") in {"wrong_domain", "wrong_conclusion"}:
-            message = str(item.get("message") or item.get("category") or "")
-            if _looks_like_import_strategy_message(message):
-                item["category"] = "critic_failure"
         item["severity"] = "warning"
         item["downgraded"] = True
         downgraded.append(item)
     return downgraded
-
-
-def _looks_like_import_strategy_message(message: str) -> bool:
-    lowered = message.lower()
-    if "import" not in lowered and "mathlib" not in lowered:
-        return False
-    markers = (
-        "exactly import mathlib",
-        "specific mathlib import",
-        "specific mathlib imports",
-        "narrow import",
-        "narrow imports",
-        "import strategy",
-        "full mathlib",
-        "instead of import mathlib",
-        "rather than import mathlib",
-    )
-    return any(marker in lowered for marker in markers)
 
 
 def _review_summary_with_calibration(

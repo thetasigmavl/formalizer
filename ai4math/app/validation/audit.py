@@ -435,7 +435,8 @@ def _actual_semantic_label(report: Mapping[str, Any], verdict: str) -> str:
     if isinstance(hard_gates, Mapping) and hard_gates.get("passed") is False:
         return "hard_gate_failure"
     categories = set(_detected_categories(report))
-    if categories.intersection(
+    fail_categories = set(_issue_categories_by_severity(report)["fail"])
+    if fail_categories.intersection(
         {
             "lean_typecheck",
             "statement_shape",
@@ -447,7 +448,7 @@ def _actual_semantic_label(report: Mapping[str, Any], verdict: str) -> str:
         return "hard_gate_failure"
     if "ambiguous_original" in categories:
         return "ambiguous_or_underspecified"
-    if categories.intersection(
+    if fail_categories.intersection(
         {
             "erased_core_mathematical_content",
             "extra_assumption",
@@ -466,8 +467,7 @@ def _actual_semantic_label(report: Mapping[str, Any], verdict: str) -> str:
         return "semantic_mismatch"
     if verdict == "HIGH_CONFIDENCE":
         return "semantically_correct"
-    critic = report.get("critic")
-    if verdict == "HUMAN_REVIEW" and isinstance(critic, Mapping) and critic.get("downgraded"):
+    if verdict == "HUMAN_REVIEW" and not fail_categories:
         return "semantically_correct"
     return "unknown"
 

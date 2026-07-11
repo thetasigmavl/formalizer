@@ -32,6 +32,16 @@ theorem sum_first_n_positive_odd_numbers (n : Nat) :
   sorry
 """
 
+ODD_SUM_WRONG_CONCLUSION_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem wrong_odd_sum_conclusion (n : Nat) :
+    (Finset.range n).sum (fun k => 2 * k + 1) = n := by
+  sorry
+"""
+
 ODD_SUM_POSITIVE_N_LEAN = """\
 import Mathlib.Data.Nat.Basic
 import Mathlib.Data.Finset.Range
@@ -208,7 +218,7 @@ class SemanticValidationAuditTests(unittest.TestCase):
                         "For every natural number n, the sum of the first n odd numbers is n squared."
                     ),
                     normalized_intent=ODD_SUM_INTENT,
-                    lean_code=ODD_SUM_LEAN,
+                    lean_code=ODD_SUM_WRONG_CONCLUSION_LEAN,
                     expected_categories=("wrong_conclusion",),
                     critic_response={
                         "label": "FAIL",

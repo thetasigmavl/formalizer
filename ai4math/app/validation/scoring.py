@@ -17,43 +17,16 @@ REVIEWABLE_SCORE_FLOOR = 0.75
 HIGH_CONFIDENCE_SCORE_FLOOR = 0.88
 ACCEPTABLE_REVIEW_VERDICTS = frozenset({"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
 REVIEWABLE_VALIDATION_VERDICTS = frozenset({"HUMAN_REVIEW", "HIGH_CONFIDENCE"})
-REVIEWABLE_ROUNDTRIP_VERDICTS = frozenset({"PASS", "UNCERTAIN"})
+SOFT_VALIDATION_VERDICTS = frozenset({"PASS", "UNCERTAIN", "FAIL"})
+REVIEWABLE_ROUNDTRIP_VERDICTS = SOFT_VALIDATION_VERDICTS
 VALIDATION_SCORE_THRESHOLDS = {
     "rejected": 0.55,
     "reviewable_floor": REVIEWABLE_SCORE_FLOOR,
     "high_confidence": HIGH_CONFIDENCE_SCORE_FLOOR,
 }
-BLOCKING_REJECTION_REASONS = frozenset(
-    {
-        "auto_implicit",
-        "critic_failure",
-        "erased_core_mathematical_content",
-        "extra_assumption",
-        "fake_uninterpreted_predicate",
-        "hard_gate_failure",
-        "lean_typecheck",
-        "malformed_theorem_statement",
-        "missing_assumption",
-        "off_by_one",
-        "proof_placeholder",
-        "provider_validation_error",
-        "schematic_hard_domain_formalization",
-        "statement_shape",
-        "stronger_statement",
-        "weaker_statement",
-        "wrong_conclusion",
-        "wrong_domain",
-        "wrong_object_model",
-        "wrong_quantifier",
-        "fatal_provider_error",
-        "fatal_worker_error",
-        "missing_reviewable_candidate",
-    }
-)
 BLOCKING_VALIDATION_CATEGORIES = frozenset(
     {
         "auto_implicit",
-        "critic_failure",
         "erased_core_mathematical_content",
         "extra_assumption",
         "fake_uninterpreted_predicate",
@@ -73,25 +46,6 @@ BLOCKING_VALIDATION_CATEGORIES = frozenset(
         "wrong_quantifier",
     }
 )
-BLOCKING_WARNING_DRIFT_CATEGORIES = frozenset(
-    {
-        "extra_assumption",
-        "missing_assumption",
-        "off_by_one",
-        "stronger_statement",
-        "weaker_statement",
-        "wrong_conclusion",
-        "wrong_domain",
-        "wrong_object_model",
-        "wrong_quantifier",
-    }
-)
-BLOCKING_REJECTION_MESSAGES = {
-    "No generated Lean candidate passed the checker",
-    "No generated Lean candidate passed semantic validation",
-}
-
-
 @dataclass(frozen=True)
 class ScoreBreakdown:
     round_trip: float
@@ -208,7 +162,13 @@ def normalize_validation_record(validation: Mapping[str, Any]) -> JsonDict:
         else _report_scoring_score(report)
     )
     final_verdict = verdict
-    if not policy["blocking_rejection_reasons"] and explicit_final_verdict is not None:
+    if (
+        not policy["blocking_rejection_reasons"]
+        and not policy["conservative_review_required"]
+        and policy["roundtrip_verdict"] == "PASS"
+        and policy["critic_verdict"] == "PASS"
+        and explicit_final_verdict is not None
+    ):
         if _verdict_rank(explicit_final_verdict) > _verdict_rank(final_verdict):
             final_verdict = explicit_final_verdict
     if final_verdict == "REJECTED":
@@ -434,19 +394,6 @@ def _apply_validation_policy(
             )
         return capped_score, "REJECTED", adjustments
 
-    if critic_verdict == "FAIL":
-        capped_score = min(raw_score, REJECTED_SCORE_CAP)
-        if capped_score != raw_score:
-            adjustments.append(
-                {
-                    "kind": "critic_reject_cap",
-                    "floor_or_cap": REJECTED_SCORE_CAP,
-                    "raw_normalized_score": raw_score,
-                    "reason": "A failed semantic critic is blocking unless explicitly downgraded.",
-                }
-            )
-        return capped_score, "REJECTED", adjustments
-
     clean_review_floor = _review_floor_applies(
         hard_gates_passed=hard_gates_passed,
         hidden_assumption_passed=hidden_assumption_passed,
@@ -469,8 +416,8 @@ def _apply_validation_policy(
         hard_gates_passed
         and hidden_assumption_passed
         and not blocking_semantic_drift
-        and roundtrip_verdict in {"PASS", "UNCERTAIN"}
-        and critic_verdict in {"PASS", "UNCERTAIN"}
+        and roundtrip_verdict in SOFT_VALIDATION_VERDICTS
+        and critic_verdict in SOFT_VALIDATION_VERDICTS
     )
     if apply_review_floor:
         review_floor = REVIEWABLE_SCORE_FLOOR
@@ -541,29 +488,9 @@ def _review_floor_applies(
         return False
     if blocking_semantic_drift:
         return False
-    if roundtrip_verdict not in {"PASS", "UNCERTAIN"}:
+    if roundtrip_verdict not in SOFT_VALIDATION_VERDICTS:
         return False
-    if critic_verdict not in {"PASS", "UNCERTAIN"}:
-        return False
-    return True
-
-
-def _is_high_confidence_candidate(
-    *,
-    score: float,
-    roundtrip_verdict: str | None,
-    critic_verdict: str | None,
-    roundtrip_confidence: float | None,
-    critic_score: float | None,
-    candidate_confidence: float | None = None,
-) -> bool:
-    if score < HIGH_CONFIDENCE_SCORE_FLOOR:
-        return False
-    if roundtrip_verdict not in {"PASS", "UNCERTAIN"}:
-        return False
-    if critic_verdict not in {"PASS", "UNCERTAIN"}:
-        return False
-    if roundtrip_verdict == "UNCERTAIN" or critic_verdict == "UNCERTAIN":
+    if critic_verdict not in SOFT_VALIDATION_VERDICTS:
         return False
     return True
 
@@ -738,12 +665,6 @@ def _report_scoring_verdict(report: Mapping[str, Any]) -> str | None:
 
 
 def _report_has_blocking_drift(report: Mapping[str, Any]) -> bool:
-    policy = report.get("policy_calibration")
-    if isinstance(policy, Mapping):
-        if policy.get("blocking_semantic_drift") is True:
-            return True
-        if policy.get("blocking_semantic_drift") is False:
-            return False
     issues = report.get("issue_taxonomy")
     if isinstance(issues, list):
         for issue in issues:
@@ -757,6 +678,45 @@ def _report_has_blocking_drift(report: Mapping[str, Any]) -> bool:
     ):
         return True
     return False
+
+
+def _report_requires_review_for_soft_evidence(report: Mapping[str, Any]) -> bool:
+    for key in ("issue_taxonomy", "detected_drifts"):
+        items = report.get(key)
+        if not isinstance(items, list):
+            continue
+        if any(
+            isinstance(item, Mapping)
+            and str(item.get("severity") or "").lower() == "warning"
+            for item in items
+        ):
+            return True
+
+    diagnostics = report.get("semantic_diagnostics")
+    if isinstance(diagnostics, Mapping):
+        items = diagnostics.get("diagnostic_issues")
+        if isinstance(items, list) and any(
+            isinstance(item, Mapping)
+            and str(item.get("severity") or "").lower() == "warning"
+            for item in items
+        ):
+            return True
+
+    roundtrip = report.get("roundtrip")
+    if isinstance(roundtrip, Mapping):
+        verdict = str(roundtrip.get("verdict") or "").upper()
+        if verdict in SOFT_VALIDATION_VERDICTS and verdict != "PASS":
+            return True
+
+    critic = report.get("critic")
+    if isinstance(critic, Mapping):
+        verdict = str(
+            critic.get("effective_verdict") or critic.get("verdict") or ""
+        ).upper()
+        if verdict in SOFT_VALIDATION_VERDICTS and verdict != "PASS":
+            return True
+
+    return bool(report.get("warnings") or report.get("possible_issues"))
 
 
 def _validation_record_hard_gates_passed(
@@ -903,7 +863,7 @@ def _normalize_validation_policy(
     conservative_review_required = bool(
         isinstance(policy, Mapping)
         and policy.get("conservative_review_required")
-    )
+    ) or _report_requires_review_for_soft_evidence(report)
     passed_lean = bool(
         record.get("lean_typecheck_passed")
         if record.get("lean_typecheck_passed") is not None
@@ -924,16 +884,13 @@ def _normalize_validation_policy(
         and hidden_assumption_passed
         and not blocking_semantic_drift
         and roundtrip_verdict in REVIEWABLE_ROUNDTRIP_VERDICTS
-        and critic_verdict in {"PASS", "UNCERTAIN"}
+        and critic_verdict in SOFT_VALIDATION_VERDICTS
     )
     blocking_rejection_reasons = _blocking_rejection_reasons(
-        record=record,
         report=report,
         hard_gates_passed=hard_gates_passed,
         hidden_assumption_passed=hidden_assumption_passed,
         blocking_semantic_drift=blocking_semantic_drift,
-        critic_verdict=critic_verdict,
-        roundtrip_verdict=roundtrip_verdict,
     )
     if reviewable:
         reviewable = not blocking_rejection_reasons
@@ -988,13 +945,10 @@ def _report_critic_rank(report: Mapping[str, Any]) -> int:
 
 def _blocking_rejection_reasons(
     *,
-    record: Mapping[str, Any],
     report: Mapping[str, Any],
     hard_gates_passed: bool,
     hidden_assumption_passed: bool,
     blocking_semantic_drift: bool,
-    critic_verdict: str | None,
-    roundtrip_verdict: str | None,
 ) -> list[str]:
     reasons: list[str] = []
     if not hard_gates_passed:
@@ -1003,10 +957,6 @@ def _blocking_rejection_reasons(
         reasons.append("hidden_assumption_failure")
     if blocking_semantic_drift:
         reasons.extend(_blocking_issue_categories(report))
-    if critic_verdict == "FAIL":
-        reasons.append("critic_failure")
-    if roundtrip_verdict not in {None, "PASS", "UNCERTAIN"}:
-        reasons.append("roundtrip_failure")
     return _unique([reason for reason in reasons if reason])
 
 
@@ -1043,33 +993,7 @@ def _is_blocking_issue(item: Mapping[str, Any]) -> bool:
     if category not in BLOCKING_VALIDATION_CATEGORIES:
         return False
     severity = str(item.get("severity") or "").lower()
-    if severity == "fail":
-        return True
-    return severity == "warning" and category in BLOCKING_WARNING_DRIFT_CATEGORIES
-
-
-def _issue_categories(report: Mapping[str, Any]) -> list[str]:
-    categories: list[str] = []
-    for key in ("issue_taxonomy", "detected_drifts"):
-        raw_items = report.get(key)
-        if not isinstance(raw_items, list):
-            continue
-        for item in raw_items:
-            if isinstance(item, Mapping):
-                category = item.get("category")
-                if category:
-                    categories.append(str(category))
-    primary = report.get("primary_rejection_reason")
-    if isinstance(primary, Mapping) and primary.get("category"):
-        categories.append(str(primary["category"]))
-    semantic = report.get("semantic_diagnostics")
-    if isinstance(semantic, Mapping):
-        raw_issues = semantic.get("diagnostic_issues")
-        if isinstance(raw_issues, list):
-            for issue in raw_issues:
-                if isinstance(issue, Mapping) and issue.get("category"):
-                    categories.append(str(issue["category"]))
-    return _unique(categories)
+    return severity == "fail"
 
 
 def _normalize_candidate_validation(candidate: Any) -> JsonDict:
@@ -1125,13 +1049,10 @@ def _normalize_candidate_validation(candidate: Any) -> JsonDict:
         and normalized["validation_verdict"] in REVIEWABLE_VALIDATION_VERDICTS
     )
     normalized["blocking_rejection_reasons"] = _blocking_rejection_reasons(
-        record=normalized,
         report=normalized_report if isinstance(normalized_report, Mapping) else {},
         hard_gates_passed=normalized["hard_gates_passed"],
         hidden_assumption_passed=normalized["hidden_assumption_passed"],
         blocking_semantic_drift=normalized["blocking_semantic_drift"],
-        critic_verdict=critic_verdict,
-        roundtrip_verdict=roundtrip_verdict,
     )
     return normalized
 

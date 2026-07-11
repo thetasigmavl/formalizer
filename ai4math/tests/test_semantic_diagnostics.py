@@ -112,9 +112,47 @@ theorem universal_has_existential_conclusion {α : Type*} (P Q : α -> Prop) :
   sorry
 """
 
+EXISTENTIAL_NAT_LEAN = """\
+import Mathlib
+
+set_option autoImplicit false
+
+theorem existential_nat_statement :
+    ∃ k : Nat, k = k := by
+  sorry
+"""
+
+
+def structured_quantifier_intent(
+    kind: str,
+    *,
+    claim: str,
+    variable_name: str = "n",
+) -> dict[str, object]:
+    return {
+        "domain": "number_theory",
+        "variables": [
+            {"name": variable_name, "type": "Nat", "role": "quantified_object"}
+        ],
+        "assumptions": [],
+        "claim": claim,
+        "formal_choices": [],
+        "ambiguities": [],
+        "semantic_ir": {
+            "quantifiers": [
+                {
+                    "kind": kind,
+                    "variables": [variable_name],
+                    "scope": "Nat",
+                    "order": 1,
+                }
+            ]
+        },
+    }
+
 
 class SemanticDiagnosticsTests(unittest.TestCase):
-    def test_nat_int_mismatch_is_wrong_domain_warning(self) -> None:
+    def test_nat_int_mismatch_is_blocking_wrong_domain(self) -> None:
         result = run_semantic_diagnostics(
             {
                 "domain": "number_theory",
@@ -129,7 +167,7 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         self.assertIn("wrong_domain", _diagnostic_categories(result.to_dict()))
         issue = _diagnostic_issue(result.to_dict(), "wrong_domain")
         self.assertEqual(issue["source"], "diagnostics")
-        self.assertEqual(issue["severity"], "warning")
+        self.assertEqual(issue["severity"], "fail")
         self.assertEqual(issue["evidence"]["expected"], "Nat")
         self.assertEqual(issue["evidence"]["actual"], ["Int"])
         self.assertLess(result.score, 1.0)
@@ -199,7 +237,7 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         self.assertEqual(report["extracted_features"]["lean_domains_or_types"], ["Nat"])
         self.assertNotIn("wrong_domain", _diagnostic_categories(report))
 
-    def test_group_commgroup_is_stronger_statement_warning(self) -> None:
+    def test_group_commgroup_is_blocking_stronger_statement(self) -> None:
         result = run_semantic_diagnostics(
             {
                 "domain": "group_theory",
@@ -212,6 +250,10 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         )
 
         self.assertIn("stronger_statement", _diagnostic_categories(result.to_dict()))
+        self.assertEqual(
+            _diagnostic_issue(result.to_dict(), "stronger_statement")["severity"],
+            "fail",
+        )
 
     def test_commgroup_context_tags_ground_stronger_statement_evidence(self) -> None:
         result = run_semantic_diagnostics(
@@ -233,7 +275,7 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         self.assertIn("commutative", evidence_text)
         self.assertIn("stronger_than_group", result.grounded_context_summary["relevant_semantic_tags"])
 
-    def test_group_monoid_inverse_claim_is_wrong_object_model_warning(self) -> None:
+    def test_group_monoid_inverse_claim_is_blocking_wrong_object_model(self) -> None:
         result = run_semantic_diagnostics(
             {
                 "domain": "group_theory",
@@ -247,6 +289,10 @@ class SemanticDiagnosticsTests(unittest.TestCase):
 
         categories = _diagnostic_categories(result.to_dict())
         self.assertTrue({"wrong_object_model", "weaker_statement"}.intersection(categories))
+        self.assertEqual(
+            _diagnostic_issue(result.to_dict(), "wrong_object_model")["severity"],
+            "fail",
+        )
 
     def test_monoid_context_tags_ground_inverse_model_evidence(self) -> None:
         result = run_semantic_diagnostics(
@@ -267,7 +313,7 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         self.assertIn("no_inverse", evidence_text)
         self.assertIn("monoid", evidence_text)
 
-    def test_positive_assumption_missing_is_warning(self) -> None:
+    def test_explicit_positive_assumption_missing_is_blocking(self) -> None:
         result = run_semantic_diagnostics(
             {
                 "domain": "number_theory",
@@ -280,8 +326,12 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         )
 
         self.assertIn("missing_assumption", _diagnostic_categories(result.to_dict()))
+        self.assertEqual(
+            _diagnostic_issue(result.to_dict(), "missing_assumption")["severity"],
+            "fail",
+        )
 
-    def test_finset_range_off_by_one_is_warning(self) -> None:
+    def test_finset_range_off_by_one_is_blocking(self) -> None:
         result = run_semantic_diagnostics(
             {
                 "domain": "number_theory",
@@ -294,6 +344,10 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         )
 
         self.assertIn("off_by_one", _diagnostic_categories(result.to_dict()))
+        self.assertEqual(
+            _diagnostic_issue(result.to_dict(), "off_by_one")["severity"],
+            "fail",
+        )
 
     def test_positive_odd_integer_modifier_does_not_require_positive_n(self) -> None:
         result = run_semantic_diagnostics(
@@ -338,6 +392,79 @@ class SemanticDiagnosticsTests(unittest.TestCase):
         issue = _diagnostic_issue(result.to_dict(), "wrong_quantifier")
         self.assertEqual(issue["evidence"]["expected"], "exists")
         self.assertEqual(issue["evidence"]["actual"], "universal_binders")
+        self.assertEqual(issue["severity"], "warning")
+
+    def test_reliable_exists_contract_rejects_universal_candidate(self) -> None:
+        result = run_semantic_diagnostics(
+            structured_quantifier_intent(
+                "exists",
+                claim="There exists a natural number such that it equals itself.",
+            ),
+            NAT_LEAN,
+        )
+
+        issue = _diagnostic_issue(result.to_dict(), "wrong_quantifier")
+        self.assertEqual(issue["severity"], "fail")
+        self.assertEqual(issue["evidence"]["expected"], "exists")
+        self.assertEqual(issue["evidence"]["actual"], "forall")
+
+    def test_reliable_forall_contract_rejects_outer_existential_candidate(self) -> None:
+        result = run_semantic_diagnostics(
+            structured_quantifier_intent(
+                "forall",
+                claim="Every natural number equals itself.",
+            ),
+            EXISTENTIAL_NAT_LEAN,
+        )
+
+        issue = _diagnostic_issue(result.to_dict(), "wrong_quantifier")
+        self.assertEqual(issue["severity"], "fail")
+        self.assertEqual(issue["evidence"]["expected"], "forall")
+        self.assertEqual(issue["evidence"]["actual"], "exists")
+
+    def test_reliable_forall_contract_allows_existential_conclusion(self) -> None:
+        intent = structured_quantifier_intent(
+            "forall",
+            claim=(
+                "For every structure satisfying the condition, there exists a witness."
+            ),
+            variable_name="structure",
+        )
+        result = run_semantic_diagnostics(
+            intent,
+            UNIVERSAL_HAS_EXISTENTIAL_CONCLUSION_LEAN,
+        )
+
+        self.assertNotIn("wrong_quantifier", _diagnostic_categories(result.to_dict()))
+
+    def test_reliable_quantifier_comparison_ignores_names_order_and_theorem_name(self) -> None:
+        candidates = (
+            """\
+import Mathlib
+set_option autoImplicit false
+theorem renamed_a (z m : Nat) : z = z := by
+  sorry
+""",
+            """\
+import Mathlib
+set_option autoImplicit false
+theorem unrelated_name (m : Nat) (z : Nat) : z = z := by
+  sorry
+""",
+        )
+        intent = structured_quantifier_intent(
+            "exists",
+            claim="There exists a natural number that equals itself.",
+            variable_name="source_variable",
+        )
+        for candidate in candidates:
+            with self.subTest(candidate=candidate.splitlines()[2]):
+                issue = _diagnostic_issue(
+                    run_semantic_diagnostics(intent, candidate).to_dict(),
+                    "wrong_quantifier",
+                )
+                self.assertEqual(issue["severity"], "fail")
+                self.assertEqual(issue["evidence"]["actual"], "forall")
 
     def test_universal_statement_may_have_existential_conclusion(self) -> None:
         result = run_semantic_diagnostics(
@@ -497,7 +624,8 @@ theorem graph_min_degree_contains_cycle {V : Type*} [Fintype V] [DecidableEq V]
             if issue["category"] == "off_by_one"
         ]
         self.assertEqual(len(issues), 1)
-        self.assertEqual(result.warnings.count("Lean range appears off by one."), 1)
+        self.assertEqual(issues[0]["severity"], "fail")
+        self.assertNotIn("Lean range appears off by one.", result.warnings)
 
     def test_grounded_context_summary_surfaces_resolved_tags_and_unresolved_info(self) -> None:
         mathlib_context = {

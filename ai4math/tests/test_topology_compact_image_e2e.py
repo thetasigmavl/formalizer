@@ -183,7 +183,7 @@ def _responses_for_case(case: str) -> dict[str, object]:
             "variables": ["X", "Y", "f"],
             "assumptions": ["X is compact", "Y is Hausdorff", "f is continuous"],
             "claim": "The image/range of f is compact.",
-            "ambiguities": ["Set.range f is the Mathlib form of the image f(X)."],
+            "ambiguities": [],
             "confidence": 0.995,
         }
         critic = {

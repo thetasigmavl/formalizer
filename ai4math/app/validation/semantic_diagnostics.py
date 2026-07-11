@@ -6,6 +6,7 @@ Mathlib, Loogle, network services, or environment files.
 
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping
@@ -147,11 +148,11 @@ def run_semantic_diagnostics(
     issues.extend(_assumption_issues(features, lean_code, existing_categories, notes))
     issues.extend(_indexing_issues(features, lean_code, context))
     issues.extend(_surface_conclusion_issues(features, lean_code))
+    issues.extend(_structured_conclusion_issues(normalized_intent, lean_code))
     issues.extend(_placeholder_conclusion_issues(normalized_intent, features, lean_code))
     issues.extend(_fake_abstraction_issues(normalized_intent, features, lean_code))
     issues.extend(_missing_domain_object_model_issues(normalized_intent, lean_code))
     issues.extend(_ambiguity_issues(normalized_intent, grounded_context_summary, notes))
-    issues.extend(_graph_cycle_finiteness_ambiguity_issues(features, lean_code))
 
     issues = _dedupe_issues(issues)
     matched_concepts = _matched_concepts(features, lean_code)
@@ -194,6 +195,9 @@ def _extract_features(normalized_intent: Mapping[str, Any], lean_code: str) -> J
         "normalized_formal_choices": _string_list(normalized_intent.get("formal_choices")),
         "normalized_claim_terms": _normalized_claim_terms(normalized_intent, normalized_text),
         "normalized_modifier_attachments": _modifier_attachments(normalized_intent),
+        "normalized_quantifier_contract": _normalized_quantifier_contract(
+            normalized_intent
+        ),
         "normalized_text": normalized_text,
     }
 
@@ -252,7 +256,7 @@ def _domain_issues(
             issues.append(
                 SemanticIssue(
                     category="wrong_domain",
-                    severity="warning",
+                    severity="fail",
                     source="diagnostics",
                     message="Lean domain differs from normalized intent.",
                     evidence=evidence,
@@ -285,7 +289,7 @@ def _typeclass_issues(
             issues.append(
                 SemanticIssue(
                     category="stronger_statement",
-                    severity="warning",
+                    severity="fail",
                     source="diagnostics",
                     message="Lean uses a stronger typeclass than normalized intent.",
                     evidence=evidence,
@@ -303,7 +307,7 @@ def _typeclass_issues(
             issues.append(
                 SemanticIssue(
                     category="weaker_statement",
-                    severity="warning",
+                    severity="fail",
                     source="diagnostics",
                     message="Lean uses a weaker typeclass than normalized intent.",
                     evidence=evidence,
@@ -329,7 +333,7 @@ def _typeclass_issues(
             issues.append(
                 SemanticIssue(
                     category="wrong_object_model",
-                    severity="warning",
+                    severity="fail",
                     source="diagnostics",
                     message="Lean object model lacks inverse structure required by the claim.",
                     evidence=evidence,
@@ -340,18 +344,49 @@ def _typeclass_issues(
 
 def _quantifier_issues(features: Mapping[str, Any], lean_code: str) -> list[SemanticIssue]:
     text = str(features.get("normalized_text") or "").lower()
-    expects_exists = bool(
+    statement = _lean_statement_surface(lean_code)
+    quantifier_contract = features.get("normalized_quantifier_contract")
+    contract_kind = (
+        str(quantifier_contract.get("kind") or "")
+        if isinstance(quantifier_contract, Mapping)
+        else ""
+    )
+    reliable_contract = bool(
+        isinstance(quantifier_contract, Mapping)
+        and quantifier_contract.get("reliable")
+    )
+    candidate_outer_kind = _candidate_outer_quantifier(features, lean_code)
+    if reliable_contract and contract_kind in {"exists", "forall"}:
+        if candidate_outer_kind == contract_kind:
+            return []
+        return [
+            SemanticIssue(
+                category="wrong_quantifier",
+                severity="fail",
+                source="diagnostics",
+                message=(
+                    "Reliable structured quantifier contract conflicts with the "
+                    "outer quantifier in the Lean theorem statement."
+                ),
+                evidence={
+                    "expected": contract_kind,
+                    "actual": candidate_outer_kind or "no_outer_quantifier",
+                    "contract": dict(quantifier_contract),
+                },
+            )
+        ]
+    expects_exists = contract_kind == "exists" or bool(
         re.search(r"\bthere exists\b|\bexists\b|\bexistence\b|∃", text)
     )
-    expects_universal = bool(
+    expects_universal = contract_kind == "forall" or bool(
         re.search(r"\bfor every\b|\bfor all\b|\bevery\b|\bany\b|∀", text)
     )
-    lean_has_exists = bool(re.search(r"∃|\bExists\b|\bexists\b", lean_code))
+    lean_has_exists = bool(re.search(r"∃|\bExists\b|\bexists\b", statement))
     lean_has_binder_universal = bool(features.get("lean_binders"))
     issues: list[SemanticIssue] = []
     internal_probability_exists = _probability_internal_exists_is_modeled(
         features,
-        lean_code,
+        statement,
     )
     if internal_probability_exists:
         expects_universal = False
@@ -365,6 +400,9 @@ def _quantifier_issues(features: Mapping[str, Any], lean_code: str) -> list[Sema
                 evidence={
                     "expected": "exists",
                     "actual": "universal_binders" if lean_has_binder_universal else "no_exists",
+                    "contract": dict(quantifier_contract)
+                    if isinstance(quantifier_contract, Mapping)
+                    else None,
                 },
             )
         )
@@ -372,7 +410,7 @@ def _quantifier_issues(features: Mapping[str, Any], lean_code: str) -> list[Sema
         expects_universal
         and lean_has_exists
         and not internal_probability_exists
-        and not _universal_intent_allows_existential_conclusion(features, lean_code)
+        and not _universal_intent_allows_existential_conclusion(features, statement)
     ):
         issues.append(
             SemanticIssue(
@@ -380,10 +418,47 @@ def _quantifier_issues(features: Mapping[str, Any], lean_code: str) -> list[Sema
                 severity="warning",
                 source="diagnostics",
                 message="Normalized intent expects a universal statement but Lean surface uses an existential quantifier.",
-                evidence={"expected": "forall", "actual": "exists"},
+                evidence={
+                    "expected": "forall",
+                    "actual": "exists",
+                    "contract": dict(quantifier_contract)
+                    if isinstance(quantifier_contract, Mapping)
+                    else None,
+                },
             )
         )
     return issues
+
+
+def _candidate_outer_quantifier(
+    features: Mapping[str, Any],
+    lean_code: str,
+) -> str | None:
+    if features.get("lean_binders"):
+        return "forall"
+    conclusion = _lean_top_level_conclusion_surface(lean_code)
+    if re.match(r"^\s*\(*\s*(?:∃|Exists\b|exists\b)", conclusion):
+        return "exists"
+    if re.match(r"^\s*\(*\s*(?:∀|forall\b)", conclusion):
+        return "forall"
+    return None
+
+
+def _lean_top_level_conclusion_surface(lean_code: str) -> str:
+    statement = _lean_statement_surface(lean_code)
+    marker = re.search(r"(?<![A-Za-z0-9_'])theorem(?![A-Za-z0-9_'])", statement)
+    start = marker.end() if marker else 0
+    stack: list[str] = []
+    closing = {"(": ")", "{": "}", "[": "]"}
+    for index in range(start, len(statement)):
+        char = statement[index]
+        if char in closing:
+            stack.append(closing[char])
+        elif stack and char == stack[-1]:
+            stack.pop()
+        elif char == ":" and not stack:
+            return statement[index + 1 :].strip()
+    return ""
 
 
 def _universal_intent_allows_existential_conclusion(
@@ -434,6 +509,7 @@ def _assumption_issues(
     assumptions = _string_list(features.get("normalized_assumptions"))
     modifier_attachments = _string_list(features.get("normalized_modifier_attachments"))
     issues: list[SemanticIssue] = []
+    checked_positive_variables: set[str] = set()
     for assumption in assumptions:
         if _mentions_positive_assumption(assumption) and not _lean_has_positive_assumption(
             lean_code
@@ -441,12 +517,31 @@ def _assumption_issues(
             issues.append(
                 SemanticIssue(
                     category="missing_assumption",
-                    severity="warning",
+                    severity="fail",
                     source="diagnostics",
                     message="Positive assumption is not visible in Lean.",
                     evidence={"expected": assumption, "actual": None},
                 )
             )
+
+    for variable_name in _explicit_positive_claim_variables(features):
+        if variable_name in checked_positive_variables:
+            continue
+        checked_positive_variables.add(variable_name)
+        if _lean_has_positive_assumption_for_var(lean_code, variable_name):
+            continue
+        issues.append(
+            SemanticIssue(
+                category="missing_assumption",
+                severity="fail",
+                source="diagnostics",
+                message="An explicit positive-variable condition is missing from Lean.",
+                evidence={
+                    "code": "explicit_positive_variable_missing",
+                    "variable": variable_name,
+                },
+            )
+        )
 
     if "positive_odd_integers" in modifier_attachments:
         notes.append(
@@ -457,22 +552,57 @@ def _assumption_issues(
     return issues
 
 
+def _explicit_positive_claim_variables(features: Mapping[str, Any]) -> list[str]:
+    if "positive_odd_integers" in _string_list(
+        features.get("normalized_modifier_attachments")
+    ):
+        return []
+    text = str(features.get("normalized_text") or "")
+    normalized_names = {
+        str(item.get("name") or "")
+        for item in features.get("normalized_variables", [])
+        if isinstance(item, Mapping) and item.get("name")
+    }
+    if not normalized_names:
+        return []
+    variables: list[str] = []
+    patterns = (
+        r"\bpositive\s+(?:natural\s+number|integer|int)\s+([A-Za-z_][A-Za-z0-9_']*)\b",
+        r"\bpositive\s+([A-Za-z_][A-Za-z0-9_']*)\b",
+    )
+    for pattern in patterns:
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            variable = match.group(1)
+            if variable in normalized_names and variable not in variables:
+                variables.append(variable)
+    return variables
+
+
 def _indexing_issues(
     features: Mapping[str, Any],
     lean_code: str,
     context: Mapping[str, Any],
 ) -> list[SemanticIssue]:
     text = str(features.get("normalized_text") or "").lower()
-    expects_range_n = "finset.range n" in text or "zero-based" in text
+    expects_range_n = bool(
+        "finset.range n" in text
+        or "zero-based" in text
+        or re.search(r"\bfirst\s+[A-Za-z_][A-Za-z0-9_']*\b", text)
+    )
     if not expects_range_n:
         return []
-    if re.search(r"Finset\.range\s*\(\s*n\s*\+\s*1\s*\)", lean_code) or re.search(
-        r"Finset\.range\s*\(\s*1\s*\+\s*n\s*\)",
+    off_by_one_match = re.search(
+        r"Finset\.range\s*\(\s*(?P<variable>[A-Za-z_][A-Za-z0-9_']*)\s*\+\s*1\s*\)",
         lean_code,
-    ):
+    ) or re.search(
+        r"Finset\.range\s*\(\s*1\s*\+\s*(?P<variable>[A-Za-z_][A-Za-z0-9_']*)\s*\)",
+        lean_code,
+    )
+    if off_by_one_match:
+        variable = off_by_one_match.group("variable")
         evidence: JsonDict = {
-            "expected": "Finset.range n",
-            "actual": "Finset.range (n + 1)",
+            "expected": f"Finset.range {variable}",
+            "actual": f"Finset.range ({variable} + 1)",
         }
         range_context = _context_reference(context, "Finset.range")
         if range_context is not None:
@@ -480,7 +610,7 @@ def _indexing_issues(
         return [
             SemanticIssue(
                 category="off_by_one",
-                severity="warning",
+                severity="fail",
                 source="diagnostics",
                 message="Lean range appears off by one.",
                 evidence=evidence,
@@ -522,7 +652,7 @@ def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> l
         issues.append(
             SemanticIssue(
                 category="wrong_conclusion",
-                severity="warning",
+                severity="fail",
                 source="diagnostics",
                 message="Lean surface uses product where the normalized claim expects a sum.",
                 evidence={
@@ -533,6 +663,295 @@ def _surface_conclusion_issues(features: Mapping[str, Any], lean_code: str) -> l
             )
         )
     return issues
+
+
+def _structured_conclusion_issues(
+    normalized_intent: Mapping[str, Any],
+    lean_code: str,
+) -> list[SemanticIssue]:
+    issues: list[SemanticIssue] = []
+    conclusion = _lean_conclusion_surface(lean_code)
+    actual_equality = _split_top_level_equality(conclusion)
+    expected_equality = _split_top_level_equality(
+        str(normalized_intent.get("claim") or "")
+    )
+    if actual_equality is not None:
+        expected_signature = _expected_polynomial_rhs_signature(
+            normalized_intent,
+            expected_equality,
+        )
+        actual_signature = _polynomial_signature(actual_equality[1])
+        if (
+            expected_signature is not None
+            and actual_signature is not None
+            and expected_signature != actual_signature
+        ):
+            issues.append(
+                SemanticIssue(
+                    category="wrong_conclusion",
+                    severity="fail",
+                    source="diagnostics",
+                    message="Lean equality has a different polynomial right-hand side.",
+                    evidence={
+                        "code": "symbolic_equality_rhs_mismatch",
+                        "expected_signature": list(expected_signature),
+                        "actual_signature": list(actual_signature),
+                    },
+                )
+            )
+
+    expected_element = _expected_aggregate_element_expression(normalized_intent)
+    actual_element = _lean_aggregate_element_expression(lean_code)
+    if expected_element is not None and actual_element is not None:
+        expected_signature = _polynomial_signature(expected_element)
+        actual_signature = _polynomial_signature(actual_element)
+        if (
+            expected_signature is not None
+            and actual_signature is not None
+            and expected_signature != actual_signature
+        ):
+            issues.append(
+                SemanticIssue(
+                    category="wrong_object_model",
+                    severity="fail",
+                    source="diagnostics",
+                    message="Lean finite aggregate uses a different element expression.",
+                    evidence={
+                        "code": "aggregate_element_expression_mismatch",
+                        "expected_signature": list(expected_signature),
+                        "actual_signature": list(actual_signature),
+                    },
+                )
+            )
+
+    issues.extend(_extra_element_binder_issues(normalized_intent, lean_code))
+    return issues
+
+
+def _expected_polynomial_rhs_signature(
+    normalized_intent: Mapping[str, Any],
+    expected_equality: tuple[str, str] | None,
+) -> tuple[tuple[int, int], ...] | None:
+    if expected_equality is not None:
+        symbolic = _polynomial_signature(expected_equality[1])
+        if symbolic is not None:
+            return symbolic
+
+    text_parts = [str(normalized_intent.get("claim") or "")]
+    semantic_ir = normalized_intent.get("semantic_ir") or normalized_intent.get(
+        "expected_ir"
+    )
+    if isinstance(semantic_ir, Mapping):
+        conclusion = semantic_ir.get("conclusion")
+        if isinstance(conclusion, Mapping):
+            text_parts.append(str(conclusion.get("statement") or ""))
+        elif isinstance(conclusion, str):
+            text_parts.append(conclusion)
+    text = " ".join(text_parts).casefold()
+    squared = re.search(
+        r"\b(?:is|equals?)\s+(?P<variable>[a-z][a-z0-9_']*)\s+squared\b",
+        text,
+    ) or re.search(
+        r"\b(?:the\s+)?square\s+of\s+(?P<variable>[a-z][a-z0-9_']*)\b",
+        text,
+    )
+    if squared is None:
+        return None
+    return ((2, 1),)
+
+
+def _split_top_level_equality(expression: str) -> tuple[str, str] | None:
+    stack: list[str] = []
+    opening = {"(": ")", "[": "]", "{": "}"}
+    closing = set(opening.values())
+    for index, char in enumerate(expression):
+        if char in opening:
+            stack.append(opening[char])
+            continue
+        if char in closing:
+            if stack and stack[-1] == char:
+                stack.pop()
+            continue
+        if char != "=" or stack:
+            continue
+        before = expression[index - 1] if index else ""
+        after = expression[index + 1] if index + 1 < len(expression) else ""
+        if before in {":", "<", ">", "!", "="} or after in {">", "="}:
+            continue
+        left = expression[:index].strip()
+        right = expression[index + 1 :].strip()
+        if left and right:
+            return left, right
+    return None
+
+
+def _polynomial_signature(expression: str) -> tuple[tuple[int, int], ...] | None:
+    source = re.sub(r"\s+", "", str(expression or "")).replace("^", "**")
+    if not source or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*|[A-Za-z0-9_+'*()\-]+", source):
+        return None
+    try:
+        node = ast.parse(source, mode="eval").body
+    except (SyntaxError, ValueError):
+        return None
+
+    names = {item.id for item in ast.walk(node) if isinstance(item, ast.Name)}
+    if len(names) > 1:
+        return None
+    polynomial = _polynomial_from_ast(node)
+    if polynomial is None:
+        return None
+    return tuple(sorted((degree, coefficient) for degree, coefficient in polynomial.items() if coefficient))
+
+
+def _polynomial_from_ast(node: ast.AST) -> dict[int, int] | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, int):
+        return {0: int(node.value)}
+    if isinstance(node, ast.Name):
+        return {1: 1}
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        value = _polynomial_from_ast(node.operand)
+        if value is None:
+            return None
+        sign = -1 if isinstance(node.op, ast.USub) else 1
+        return {degree: sign * coefficient for degree, coefficient in value.items()}
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
+        left = _polynomial_from_ast(node.left)
+        right = _polynomial_from_ast(node.right)
+        if left is None or right is None:
+            return None
+        sign = -1 if isinstance(node.op, ast.Sub) else 1
+        result = dict(left)
+        for degree, coefficient in right.items():
+            result[degree] = result.get(degree, 0) + sign * coefficient
+        return result
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+        left = _polynomial_from_ast(node.left)
+        right = _polynomial_from_ast(node.right)
+        if left is None or right is None:
+            return None
+        result: dict[int, int] = {}
+        for left_degree, left_coefficient in left.items():
+            for right_degree, right_coefficient in right.items():
+                degree = left_degree + right_degree
+                result[degree] = (
+                    result.get(degree, 0) + left_coefficient * right_coefficient
+                )
+        return result
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+        if not isinstance(node.right, ast.Constant) or not isinstance(node.right.value, int):
+            return None
+        exponent = int(node.right.value)
+        if exponent < 0 or exponent > 6:
+            return None
+        base = _polynomial_from_ast(node.left)
+        if base is None:
+            return None
+        result = {0: 1}
+        for _ in range(exponent):
+            product: dict[int, int] = {}
+            for left_degree, left_coefficient in result.items():
+                for right_degree, right_coefficient in base.items():
+                    degree = left_degree + right_degree
+                    product[degree] = (
+                        product.get(degree, 0)
+                        + left_coefficient * right_coefficient
+                    )
+            result = product
+        return result
+    return None
+
+
+def _expected_aggregate_element_expression(
+    normalized_intent: Mapping[str, Any],
+) -> str | None:
+    claim = str(normalized_intent.get("claim") or "")
+    symbolic = re.search(
+        r"\bsum_\{[^}]*\}\^\{[^}]*\}\s*\((?P<expression>[^()]*)\)",
+        claim,
+        re.IGNORECASE,
+    )
+    if symbolic:
+        return symbolic.group("expression").strip()
+    if re.search(
+        r"\bfirst\s+[A-Za-z_][A-Za-z0-9_']*\s+(?:positive\s+)?odd\s+"
+        r"(?:numbers?|integers?)\b",
+        claim,
+        re.IGNORECASE,
+    ):
+        return "2*k+1"
+    for choice in _string_list(normalized_intent.get("formal_choices")):
+        match = re.search(
+            r"\b(?:kth|term)\b[^.;\n]{0,100}?\bis\s+(?P<expression>[^.;\n]+)",
+            choice,
+            re.IGNORECASE,
+        )
+        if match:
+            return match.group("expression").strip()
+    return None
+
+
+def _lean_aggregate_element_expression(lean_code: str) -> str | None:
+    statement = _lean_statement_surface(lean_code)
+    match = re.search(
+        r"\.(?:sum|prod)\s*\(\s*fun\s+[A-Za-z_][A-Za-z0-9_']*\s*=>\s*(?P<expression>[^()\n]+?)\s*\)",
+        statement,
+    )
+    return match.group("expression").strip() if match else None
+
+
+def _extra_element_binder_issues(
+    normalized_intent: Mapping[str, Any],
+    lean_code: str,
+) -> list[SemanticIssue]:
+    expected_by_type: dict[str, int] = {}
+    for variable in _normalized_variables(normalized_intent):
+        type_expr = re.sub(r"\s+", " ", str(variable.get("type") or "")).strip()
+        role = str(variable.get("role") or "").lower()
+        if not type_expr or type_expr in {"Type", "Type*", "Group"}:
+            continue
+        if any(marker in role for marker in ("object", "group", "space", "type")):
+            continue
+        expected_by_type[type_expr] = expected_by_type.get(type_expr, 0) + 1
+    if not expected_by_type:
+        return []
+
+    actual_names_by_type: dict[str, list[str]] = {}
+    for binder in extract_theorem_binders(lean_code):
+        type_expr = re.sub(r"\s+", " ", str(binder.type_expr or "")).strip()
+        if binder.bracket not in {"()", "{}"} or type_expr not in expected_by_type:
+            continue
+        actual_names_by_type.setdefault(type_expr, []).extend(binder.names)
+
+    conclusion = _lean_conclusion_surface(lean_code)
+    extras: list[JsonDict] = []
+    for type_expr, names in actual_names_by_type.items():
+        expected_count = expected_by_type[type_expr]
+        if len(names) <= expected_count:
+            continue
+        used_names = [
+            name
+            for name in names
+            if re.search(rf"\b{re.escape(name)}\b", conclusion)
+        ]
+        if len(used_names) > expected_count:
+            extras.append(
+                {
+                    "type": type_expr,
+                    "expected_count": expected_count,
+                    "actual_names_in_conclusion": used_names,
+                }
+            )
+    if not extras:
+        return []
+    return [
+        SemanticIssue(
+            category="wrong_conclusion",
+            severity="fail" if _normalized_structure_is_reliable(normalized_intent) else "warning",
+            source="diagnostics",
+            message="Lean conclusion depends on extra element binders absent from normalized intent.",
+            evidence={"code": "extra_conclusion_element_binder", "extras": extras},
+        )
+    ]
 
 
 def _probability_semantic_mode(features: Mapping[str, Any]) -> bool:
@@ -783,14 +1202,14 @@ def _missing_domain_object_model_issues(
     return [
         SemanticIssue(
             category="wrong_domain",
-            severity="fail",
+            severity="warning",
             source="diagnostics",
             message="Lean statement lacks the object model expected for the normalized domain.",
             evidence=evidence,
         ),
         SemanticIssue(
             category="erased_core_mathematical_content",
-            severity="fail",
+            severity="warning",
             source="diagnostics",
             message="Core domain content appears absent from the Lean statement.",
             evidence=evidence,
@@ -960,66 +1379,6 @@ def _ambiguity_issues(
             evidence=evidence,
         )
     ]
-
-
-def _graph_cycle_finiteness_ambiguity_issues(
-    features: Mapping[str, Any],
-    lean_code: str,
-) -> list[SemanticIssue]:
-    text = str(features.get("normalized_text") or "").lower()
-    if "graph_theory" not in text and "graph" not in text:
-        return []
-    if not _looks_like_min_degree_cycle_statement(text, lean_code):
-        return []
-    if _mentions_finite_graph_source(text):
-        return []
-    return [
-        SemanticIssue(
-            category="ambiguous_original",
-            severity="warning",
-            source="diagnostics",
-            message=(
-                "Original graph-cycle statement lacks a finiteness or equivalent "
-                "graph-domain condition; do not add finiteness automatically."
-            ),
-            evidence={
-                "code": "underspecified_original_missing_graph_finiteness",
-                "expected_source_signal": (
-                    "finite graph, Fintype, or another explicit condition making "
-                    "the minimum-degree cycle theorem valid"
-                ),
-                "lean_has_finiteness_typeclass": bool(
-                    re.search(r"\b(?:Fintype|Finite)\b", lean_code)
-                ),
-            },
-        )
-    ]
-
-
-def _looks_like_min_degree_cycle_statement(text: str, lean_code: str) -> bool:
-    statement = _lean_statement_surface(lean_code)
-    has_cycle = (
-        "cycle" in text
-        or "circuit" in text
-        or "IsCycle" in statement
-        or "Walk" in statement
-    )
-    has_min_degree = (
-        "degree" in text
-        and (
-            re.search(r"\bat\s+least\s+2\b", text)
-            or re.search(r"\bdegree[^.;,\n]{0,60}\b(?:2|two)\b", text)
-            or re.search(r"\b(?:2|two)[^.;,\n]{0,60}\bdegree\b", text)
-        )
-    )
-    return bool(has_cycle and has_min_degree)
-
-
-def _mentions_finite_graph_source(text: str) -> bool:
-    return bool(
-        re.search(r"\bfinite(?:ness)?\b", text)
-        or re.search(r"\bFintype\b|\bFinite\b", text)
-    )
 
 
 def _lean_typeclasses_from_binders(binders: Any) -> list[str]:
@@ -1307,6 +1666,79 @@ def _normalized_domains(normalized_intent: Mapping[str, Any], text: str) -> list
     return _ordered_unique(domains)
 
 
+def _normalized_quantifier_contract(
+    normalized_intent: Mapping[str, Any],
+) -> JsonDict:
+    semantic_ir = normalized_intent.get("semantic_ir") or normalized_intent.get(
+        "expected_ir"
+    )
+    if isinstance(semantic_ir, Mapping):
+        quantifiers = semantic_ir.get("quantifiers")
+        if isinstance(quantifiers, list):
+            ordered = sorted(
+                (
+                    item
+                    for item in quantifiers
+                    if isinstance(item, Mapping)
+                    and str(item.get("kind") or "").lower() in {"forall", "exists"}
+                ),
+                key=lambda item: int(item.get("order") or 0),
+            )
+            if ordered:
+                return {
+                    "kind": str(ordered[0].get("kind") or "").lower(),
+                    "variables": list(ordered[0].get("variables") or []),
+                    "reliable": _normalized_structure_is_reliable(normalized_intent),
+                    "source": "semantic_ir.quantifiers",
+                }
+
+    choices = " ".join(_string_list(normalized_intent.get("formal_choices"))).lower()
+    claim = str(normalized_intent.get("claim") or "").lower()
+    if "existential quantifier" in choices and re.search(
+        r"\bthere exists\b|\bexists\b|∃", claim
+    ):
+        return {
+            "kind": "exists",
+            "reliable": False,
+            "source": "explicit_formal_choice_surface",
+        }
+    if "universal quantifier" in choices and re.search(
+        r"\bfor every\b|\bfor all\b|∀", claim
+    ):
+        return {
+            "kind": "forall",
+            "reliable": False,
+            "source": "explicit_formal_choice_surface",
+        }
+    return {"kind": None, "reliable": False, "source": "surface_heuristic"}
+
+
+def _normalized_structure_is_reliable(
+    normalized_intent: Mapping[str, Any],
+) -> bool:
+    normalization = normalized_intent.get("normalization")
+    if isinstance(normalization, Mapping):
+        if str(normalization.get("mode") or "").lower() == "deterministic":
+            return False
+    warnings = normalized_intent.get("semantic_ir_warnings")
+    if isinstance(warnings, str):
+        warning_text = warnings.lower()
+    elif isinstance(warnings, list):
+        warning_text = " ".join(str(item) for item in warnings).lower()
+    else:
+        warning_text = ""
+    return not any(
+        marker in warning_text
+        for marker in (
+            "deterministic_normalizer",
+            "incomplete",
+            "invalid",
+            "malformed",
+            "missing semantic",
+        )
+    )
+
+
 def _normalized_variables(normalized_intent: Mapping[str, Any]) -> list[JsonDict]:
     variables = normalized_intent.get("variables")
     if not isinstance(variables, list):
@@ -1520,8 +1952,12 @@ def _lean_has_positive_assumption(lean_code: str) -> bool:
 
 
 def _diagnostic_score(issues: list[SemanticIssue]) -> float:
+    failure_count = sum(1 for issue in issues if issue.severity == "fail")
     warning_count = sum(1 for issue in issues if issue.severity == "warning")
-    return max(0.0, min(1.0, 1.0 - 0.15 * warning_count))
+    return max(
+        0.0,
+        min(1.0, 1.0 - 0.5 * failure_count - 0.15 * warning_count),
+    )
 
 
 def _dedupe_issues(issues: list[SemanticIssue]) -> list[SemanticIssue]:

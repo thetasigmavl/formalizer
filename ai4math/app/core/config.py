@@ -50,6 +50,7 @@ class AppSettings:
     lean_import_strategy: str = DEFAULT_LEAN_IMPORT_STRATEGY
     lean_checker_fast_path_enabled: bool = True
     lean_checker_fast_path_fallback_enabled: bool = True
+    # Zero inherits lean_timeout_seconds; positive values override it for fallback.
     lean_full_mathlib_fallback_timeout_seconds: float = 120.0
     lean_worker_command: str | None = None
     lean_worker_startup_timeout_seconds: float = 30.0
